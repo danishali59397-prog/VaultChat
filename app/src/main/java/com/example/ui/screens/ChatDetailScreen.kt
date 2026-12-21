@@ -1,12 +1,17 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -26,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,33 +60,43 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.LooksOne
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -131,7 +147,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -141,6 +159,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.core.media.rememberSafeMediaPicker
+import com.example.ui.VoicePreviewState
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.BuiltInSticker
@@ -170,8 +190,10 @@ import com.example.ui.components.MastiDeckDialog
 import com.example.ui.components.MoodVibeBar
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.ParticleBurstOverlay
+import com.example.ui.components.QuickDoodleDialog
 import com.example.ui.components.RapidFirePollBubble
 import com.example.ui.components.SecretScratchNoteBubble
+import com.example.ui.components.SharedBucketListDialog
 import com.example.ui.components.SoundEmojiBar
 import com.example.ui.components.StickerCreatorDialog
 import com.example.ui.components.StickerPickerPanel
@@ -179,6 +201,7 @@ import com.example.ui.components.ThemeEventPill
 import com.example.ui.components.VaultAvatar
 import com.example.ui.components.VaultBadge
 import com.example.ui.components.ViewOnceMediaDialog
+import com.example.ui.components.VoiceWaveformSeekbar
 import com.example.ui.components.WaveformStrip
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianVoid
@@ -190,9 +213,12 @@ import com.example.ui.theme.VaultCrimson
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultSlateBlue
 import com.example.ui.theme.VaultTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -201,6 +227,7 @@ import kotlin.math.roundToInt
 @Composable
 fun ChatDetailScreen(
   contact: VaultContact?,
+  allContacts: List<VaultContact> = emptyList(),
   messages: List<ChatMessage>,
   hasOlderMessages: Boolean,
   chatTheme: ChatThemeConfig,
@@ -208,11 +235,15 @@ fun ChatDetailScreen(
   voluntaryMood: VoluntaryMoodVibe,
   isRecordingVoice: Boolean,
   isVoiceLocked: Boolean,
+  isRecordingPaused: Boolean = false,
+  voicePreview: VoicePreviewState? = null,
   recordingWaveform: List<Float>,
   recordingElapsedSec: Int,
   playingMessageId: String?,
+  playbackProgress: Float = 0f,
   voiceSpeed: VoiceSpeed,
   silentSoundEmojis: Boolean,
+  isOnline: Boolean = true,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
   onLoadOlderMessages: () -> Unit,
@@ -229,10 +260,17 @@ fun ChatDetailScreen(
   onBack: () -> Unit,
   onSuppressAutoLock: () -> Unit,
   onSaveDraft: (String) -> Unit,
-  onSendText: (String, String?, String?) -> Unit,
+  onSendText: (String, String?, String?, Boolean) -> Unit,
   onScheduleText: (String, Long, String?, String?) -> Unit,
   onEditMessage: (String, String) -> Unit,
   onDeleteMessageForEveryone: (String) -> Unit,
+  onBatchDeleteMessages: (List<String>) -> Unit = {},
+  onBatchStarMessages: (List<String>, Boolean) -> Unit = { _, _ -> },
+  onForwardMessages: (String, String, List<ChatMessage>) -> Unit = { _, _, _ -> },
+  onSendDoodleBytes: (ByteArray) -> Unit = {},
+  onAddBucketItem: (String) -> Unit = {},
+  onToggleBucketItem: (String) -> Unit = {},
+  onDeleteBucketItem: (String) -> Unit = {},
   onToggleReaction: (String, String) -> Unit,
   onTogglePin: (String) -> Unit,
   onToggleStar: (String) -> Unit,
@@ -248,9 +286,16 @@ fun ChatDetailScreen(
   onShredViewOnce: (String) -> Unit,
   onToggleVoiceRecord: (Boolean) -> Unit,
   onLockVoiceRecord: () -> Unit,
+  onPauseOrResumeVoiceRecord: () -> Unit = {},
+  onStopVoiceForPreview: (Boolean) -> Unit = {},
+  onTogglePreviewPlay: () -> Unit = {},
+  onSeekPreview: (Float) -> Unit = {},
+  onSendVoicePreview: () -> Unit = {},
+  onDiscardVoicePreview: () -> Unit = {},
   onCancelVoiceRecord: () -> Unit,
   onCycleVoiceSpeed: () -> Unit,
   onToggleVoicePlay: (ChatMessage) -> Unit,
+  onSeekVoiceMessage: (String, Float) -> Unit = { _, _ -> },
   onUpdateTimer: (AutoDestructTimer) -> Unit,
   onUpdateTransport: (TransportMode) -> Unit,
   onSimulateIncoming: () -> Unit,
@@ -275,8 +320,17 @@ fun ChatDetailScreen(
   var showMastiDeck by remember { mutableStateOf(false) }
   var showMoodStrip by remember { mutableStateOf(false) }
   var showAttachmentSheet by remember { mutableStateOf(false) }
+  var showDoodleDialog by remember { mutableStateOf(false) }
+  var showBucketListDialog by remember { mutableStateOf(false) }
+  var showSendOptionsMenu by remember { mutableStateOf(false) }
+  var showForwardDialog by remember { mutableStateOf(false) }
+  var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
   var editingTarget by remember { mutableStateOf<ChatMessage?>(null) }
   var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
+
+  BackHandler(enabled = selectedMessageIds.isNotEmpty()) {
+    selectedMessageIds = emptySet()
+  }
 
   var burstStyle by remember { mutableStateOf<ParticleBurstStyle?>(null) }
   var burstToken by remember { mutableIntStateOf(0) }
@@ -291,6 +345,59 @@ fun ChatDetailScreen(
   var viewOnceArmed by remember { mutableStateOf(false) }
   var pendingStickerUri by remember { mutableStateOf<Uri?>(null) }
   var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+  // In-chat encrypted search state (filtered strictly on Dispatchers.Default)
+  var showSearchBar by remember { mutableStateOf(false) }
+  var searchQuery by remember { mutableStateOf("") }
+  var searchMatchIndex by remember { mutableIntStateOf(0) }
+
+  // Slide-up-to-lock drag hint state
+  val micLockOffsetY = remember { Animatable(0f) }
+  val density = LocalDensity.current
+  val view = LocalView.current
+  val lockSlideThresholdPx = with(density) { 64.dp.toPx() }
+  var pendingMicDragHint by remember { mutableStateOf(false) }
+
+  val searchMatches by produceState<List<Int>>(initialValue = emptyList(), searchQuery, messages) {
+    val q = searchQuery.trim()
+    if (q.isEmpty()) {
+      value = emptyList()
+      searchMatchIndex = 0
+    } else {
+      val computed = withContext(Dispatchers.Default) {
+        messages.mapIndexedNotNull { idx, msg ->
+          if (!msg.isDeleted && msg.type == MessageType.TEXT &&
+            msg.decryptedBody.contains(q, ignoreCase = true)
+          ) idx else null
+        }
+      }
+      value = computed
+      searchMatchIndex = if (computed.isEmpty()) 0 else computed.lastIndex
+    }
+  }
+
+  val activeSearchMessageId = remember(searchMatches, searchMatchIndex, messages) {
+    val listIdx = searchMatches.getOrNull(searchMatchIndex) ?: return@remember null
+    messages.getOrNull(listIdx)?.id
+  }
+
+  val jumpToSearchMatch: (Int) -> Unit = { targetMatchPos ->
+    if (searchMatches.isNotEmpty()) {
+      val safePos = ((targetMatchPos % searchMatches.size) + searchMatches.size) % searchMatches.size
+      searchMatchIndex = safePos
+      val msgIdx = searchMatches[safePos]
+      val headerOffset = if (hasOlderMessages) 2 else 1
+      scope.launch { listState.animateScrollToItem(msgIdx + headerOffset) }
+    }
+  }
+
+  LaunchedEffect(searchMatches) {
+    if (showSearchBar && searchQuery.isNotBlank() && searchMatches.isNotEmpty()) {
+      val msgIdx = searchMatches[searchMatchIndex.coerceIn(0, searchMatches.lastIndex)]
+      val headerOffset = if (hasOlderMessages) 2 else 1
+      listState.animateScrollToItem(msgIdx + headerOffset)
+    }
+  }
 
   val triggerBurst: (ParticleBurstStyle) -> Unit = { style ->
     burstStyle = style
@@ -363,58 +470,36 @@ fun ChatDetailScreen(
     if (isNearBottom) showNewMessagePill = false
   }
 
-  val mediaPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) {
-      runCatching {
-        val mime = context.contentResolver.getType(uri).orEmpty()
-        val isVideo = mime.startsWith("video/")
-        onSendMedia(uri, isVideo, viewOnceArmed)
-        viewOnceArmed = false
-      }.onFailure {
-        onShowToast("Could not read selected media")
-      }
-    }
-  }
+  val mediaPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri ->
+      val mime = context.contentResolver.getType(uri).orEmpty()
+      val isVideo = mime.startsWith("video/")
+      onSendMedia(uri, isVideo, viewOnceArmed)
+      viewOnceArmed = false
+    },
+    onFailure = onShowToast
+  )
 
-  val videoPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) {
-      runCatching {
-        onSendMedia(uri, true, viewOnceArmed)
-        viewOnceArmed = false
-      }.onFailure {
-        onShowToast("Could not read selected video")
-      }
-    }
-  }
+  val videoPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri ->
+      onSendMedia(uri, true, viewOnceArmed)
+      viewOnceArmed = false
+    },
+    onFailure = onShowToast
+  )
 
-  val audioFilePicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument()
-  ) { uri ->
-    if (uri != null) {
-      runCatching {
-        onSendAudio(uri, viewOnceArmed)
-        viewOnceArmed = false
-      }.onFailure {
-        onShowToast("Could not read selected audio file")
-      }
-    }
-  }
+  val audioFilePicker = rememberSafeMediaPicker(
+    onUriSelected = { uri ->
+      onSendAudio(uri, viewOnceArmed)
+      viewOnceArmed = false
+    },
+    onFailure = onShowToast
+  )
 
-  val anyFilePicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument()
-  ) { uri ->
-    if (uri != null) {
-      runCatching {
-        onSendFile(uri)
-      }.onFailure {
-        onShowToast("Could not read selected file")
-      }
-    }
-  }
+  val anyFilePicker = rememberSafeMediaPicker(
+    onUriSelected = { uri -> onSendFile(uri) },
+    onFailure = onShowToast
+  )
 
   val cameraCaptureLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.TakePicturePreview()
@@ -440,11 +525,10 @@ fun ChatDetailScreen(
     }
   }
 
-  val stickerPhotoPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) pendingStickerUri = uri
-  }
+  val stickerPhotoPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri -> pendingStickerUri = uri },
+    onFailure = onShowToast
+  )
 
   val micPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission()
@@ -462,11 +546,10 @@ fun ChatDetailScreen(
     }
   }
 
-  val wallpaperPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) pendingWallpaperUri = uri
-  }
+  val wallpaperPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri -> pendingWallpaperUri = uri },
+    onFailure = onShowToast
+  )
 
   Box(modifier = modifier.fillMaxSize()) {
     ChatWallpaperLayer(
@@ -480,12 +563,74 @@ fun ChatDetailScreen(
         .navigationBarsPadding()
         .imePadding()
     ) {
-      // Top Glass Header
+      // Top Glass Header (switches cleanly into Multi-Select contextual toolbar)
       Surface(
-        color = palette.surface.copy(alpha = 0.9f),
-        border = BorderStroke(0.5.dp, palette.glassBorder),
+        color = if (selectedMessageIds.isNotEmpty()) palette.surfaceElevated else palette.surface.copy(alpha = 0.9f),
+        border = BorderStroke(0.5.dp, if (selectedMessageIds.isNotEmpty()) palette.accent.copy(alpha = 0.5f) else palette.glassBorder),
         modifier = Modifier.fillMaxWidth()
       ) {
+        if (selectedMessageIds.isNotEmpty()) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 6.dp, vertical = 8.dp)
+              .testTag("chat_multiselect_toolbar"),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            IconButton(onClick = { selectedMessageIds = emptySet() }, modifier = Modifier.testTag("multiselect_close")) {
+              Icon(Icons.Rounded.Close, contentDescription = "Exit selection", tint = TextPrimary)
+            }
+            Text(
+              text = "${selectedMessageIds.size} selected",
+              style = MaterialTheme.typography.titleMedium,
+              color = palette.accent,
+              modifier = Modifier.weight(1f)
+            )
+            IconButton(
+              onClick = {
+                val chosen = messages.filter { it.id in selectedMessageIds }
+                  .sortedBy { it.createdAt }
+                  .joinToString("\n") { it.decryptedBody }
+                runCatching {
+                  val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                  cm?.setPrimaryClip(ClipData.newPlainText("VaultChat", chosen))
+                  onShowToast("Copied ${selectedMessageIds.size} message(s)")
+                }.onFailure { onShowToast("Could not copy messages") }
+                selectedMessageIds = emptySet()
+              },
+              modifier = Modifier.testTag("multiselect_copy")
+            ) {
+              Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy selected", tint = TextPrimary)
+            }
+            IconButton(
+              onClick = {
+                val ids = selectedMessageIds.toList()
+                val allStarred = messages.filter { it.id in selectedMessageIds }.all { it.isStarred }
+                onBatchStarMessages(ids, !allStarred)
+                selectedMessageIds = emptySet()
+              },
+              modifier = Modifier.testTag("multiselect_star")
+            ) {
+              Icon(Icons.Rounded.Star, contentDescription = "Star selected", tint = VaultAmber)
+            }
+            IconButton(
+              onClick = { showForwardDialog = true },
+              modifier = Modifier.testTag("multiselect_forward")
+            ) {
+              Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = "Forward selected", tint = palette.accent)
+            }
+            IconButton(
+              onClick = {
+                val ids = selectedMessageIds.toList()
+                selectedMessageIds = emptySet()
+                onBatchDeleteMessages(ids)
+              },
+              modifier = Modifier.testTag("multiselect_delete")
+            ) {
+              Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete selected", tint = VaultCrimson)
+            }
+          }
+        } else {
         Row(
           modifier = Modifier
             .fillMaxWidth()
@@ -552,6 +697,21 @@ fun ChatDetailScreen(
             Spacer(modifier = Modifier.weight(1f))
           }
 
+          IconButton(
+            onClick = {
+              showSearchBar = !showSearchBar
+              if (!showSearchBar) searchQuery = ""
+            },
+            modifier = Modifier.testTag("chat_search_toggle")
+          ) {
+            Icon(
+              Icons.Rounded.Search,
+              contentDescription = "Search chat messages",
+              tint = if (showSearchBar) palette.accent else TextSecondary,
+              modifier = Modifier.size(21.dp)
+            )
+          }
+
           IconButton(onClick = { inspectCiphertext = !inspectCiphertext }, modifier = Modifier.testTag("chat_cipher_toggle")) {
             Icon(
               Icons.Rounded.Code,
@@ -575,7 +735,7 @@ fun ChatDetailScreen(
               onDismissRequest = { showTimerMenu = false },
               containerColor = palette.surfaceElevated
             ) {
-              AutoDestructTimer.entries.forEach { timer ->
+              AutoDestructTimer.quickChoices.forEach { timer ->
                 val selected = contact?.autoDestruct == timer
                 DropdownMenuItem(
                   text = {
@@ -609,6 +769,17 @@ fun ChatDetailScreen(
                 onClick = {
                   showOverflowMenu = false
                   showWallpaperDialog = true
+                }
+              )
+              DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null, tint = VaultEmerald) },
+                text = {
+                  val bCount = contact?.bucketList?.size ?: 0
+                  Text("Shared Bucket List ($bCount)", color = TextPrimary)
+                },
+                onClick = {
+                  showOverflowMenu = false
+                  showBucketListDialog = true
                 }
               )
               DropdownMenuItem(
@@ -682,6 +853,106 @@ fun ChatDetailScreen(
                   showDeleteDialog = true
                 }
               )
+            }
+          }
+        }
+        }
+      }
+
+      // Offline encrypted outbox banner
+      AnimatedVisibility(visible = !isOnline) {
+        Surface(
+          color = VaultAmber.copy(alpha = 0.14f),
+          border = BorderStroke(0.5.dp, VaultAmber.copy(alpha = 0.45f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chat_offline_banner")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(15.dp))
+            Text(
+              text = "Offline · encrypted messages queue & auto-send on reconnect",
+              style = MaterialTheme.typography.labelSmall,
+              color = VaultAmber,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+
+      // Collapsible Encrypted In-Chat Search Bar
+      AnimatedVisibility(visible = showSearchBar) {
+        Surface(
+          color = palette.surfaceElevated.copy(alpha = 0.94f),
+          border = BorderStroke(0.5.dp, palette.accent.copy(alpha = 0.35f)),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chat_search_bar")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f)) {
+              if (searchQuery.isEmpty()) {
+                Text(
+                  text = "Search encrypted chat…",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = TextTertiary
+                )
+              }
+              BasicTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("chat_search_input")
+              )
+            }
+            if (searchQuery.isNotBlank()) {
+              Text(
+                text = if (searchMatches.isEmpty()) "0" else "${searchMatchIndex + 1} / ${searchMatches.size}",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = if (searchMatches.isEmpty()) VaultCrimson else palette.accent,
+                modifier = Modifier.padding(horizontal = 6.dp)
+              )
+              IconButton(
+                enabled = searchMatches.isNotEmpty(),
+                onClick = { jumpToSearchMatch(searchMatchIndex - 1) },
+                modifier = Modifier.testTag("chat_search_prev")
+              ) {
+                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match", tint = TextPrimary)
+              }
+              IconButton(
+                enabled = searchMatches.isNotEmpty(),
+                onClick = { jumpToSearchMatch(searchMatchIndex + 1) },
+                modifier = Modifier.testTag("chat_search_next")
+              ) {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match", tint = TextPrimary)
+              }
+            }
+            IconButton(
+              onClick = {
+                searchQuery = ""
+                showSearchBar = false
+              },
+              modifier = Modifier.testTag("chat_search_close")
+            ) {
+              Icon(Icons.Rounded.Close, contentDescription = "Close search", tint = TextSecondary, modifier = Modifier.size(18.dp))
             }
           }
         }
@@ -799,12 +1070,23 @@ fun ChatDetailScreen(
             MessageBubble(
               message = message,
               chatTheme = chatTheme,
-              isHighlighted = highlightedMessageId == message.id,
+              isHighlighted = highlightedMessageId == message.id || activeSearchMessageId == message.id,
+              isSelected = message.id in selectedMessageIds,
+              isMultiSelectActive = selectedMessageIds.isNotEmpty(),
+              searchQuery = if (showSearchBar) searchQuery.trim() else "",
               showCiphertext = inspectCiphertext,
               isPlayingVoice = playingMessageId == message.id,
+              playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
               voiceSpeed = voiceSpeed,
               nowMs = nowTick,
               loadDecryptedBitmap = loadDecryptedBitmap,
+              onToggleSelect = {
+                selectedMessageIds = if (message.id in selectedMessageIds) {
+                  selectedMessageIds - message.id
+                } else {
+                  selectedMessageIds + message.id
+                }
+              },
               onSwipeReply = { replyTarget = message },
               onDoubleTapHeart = {
                 onToggleReaction(message.id, "❤️")
@@ -826,11 +1108,18 @@ fun ChatDetailScreen(
                 onRevealSecretNote(message.id)
                 triggerBurst(ParticleBurstStyle.SPARKLES)
               },
-              onLongPress = { if (!message.isDeleted) actionTarget = message },
+              onLongPress = {
+                if (selectedMessageIds.isNotEmpty()) {
+                  selectedMessageIds = selectedMessageIds + message.id
+                } else if (!message.isDeleted) {
+                  actionTarget = message
+                }
+              },
               onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
               onReplaySoundEmoji = onReplaySoundEmoji,
               onOpenViewOnce = { activeViewOnceMessage = message },
               onToggleVoicePlay = { onToggleVoicePlay(message) },
+              onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
               onCycleVoiceSpeed = onCycleVoiceSpeed
             )
           }
@@ -894,44 +1183,154 @@ fun ChatDetailScreen(
           onResendCustomSticker = onResendCustomSticker,
           onCreateFromPhotoClick = {
             onSuppressAutoLock()
-            stickerPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            stickerPhotoPicker.launch("image/*", "photo picker")
           }
         )
       }
 
-      // Live Waveform Voice Recording Strip
+      // Live Waveform Voice Recording Strip (Pause/Resume, Lock, Discard, Stop-to-Preview)
       AnimatedVisibility(visible = isRecordingVoice) {
         Surface(
-          color = VaultCrimson.copy(alpha = 0.14f),
-          border = BorderStroke(0.5.dp, VaultCrimson.copy(alpha = 0.45f)),
+          color = if (isRecordingPaused) VaultAmber.copy(alpha = 0.14f) else VaultCrimson.copy(alpha = 0.14f),
+          border = BorderStroke(0.5.dp, (if (isRecordingPaused) VaultAmber else VaultCrimson).copy(alpha = 0.45f)),
           modifier = Modifier.fillMaxWidth()
         ) {
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .padding(horizontal = 10.dp, vertical = 8.dp),
+              .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             IconButton(onClick = onCancelVoiceRecord, modifier = Modifier.testTag("voice_cancel_button")) {
-              Icon(Icons.Rounded.Close, contentDescription = "Cancel recording", tint = TextSecondary, modifier = Modifier.size(20.dp))
+              Icon(Icons.Rounded.DeleteForever, contentDescription = "Discard recording", tint = VaultCrimson, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onPauseOrResumeVoiceRecord, modifier = Modifier.testTag("voice_pause_resume_button")) {
+              Icon(
+                imageVector = if (isRecordingPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                contentDescription = if (isRecordingPaused) "Resume recording" else "Pause recording",
+                tint = if (isRecordingPaused) VaultAmber else TextPrimary,
+                modifier = Modifier.size(22.dp)
+              )
             }
             Text(
               text = "0:${recordingElapsedSec.toString().padStart(2, '0')}",
               style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
-              color = VaultCrimson
+              color = if (isRecordingPaused) VaultAmber else VaultCrimson
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            WaveformStrip(samples = recordingWaveform, activeColor = VaultCrimson, isActive = true, modifier = Modifier.weight(1f))
             Spacer(modifier = Modifier.width(6.dp))
+            WaveformStrip(
+              samples = recordingWaveform,
+              activeColor = if (isRecordingPaused) VaultAmber else VaultCrimson,
+              isActive = !isRecordingPaused,
+              modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
             IconButton(onClick = onLockVoiceRecord, modifier = Modifier.testTag("voice_lock_button")) {
               Icon(
                 imageVector = if (isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                 contentDescription = stringResource(R.string.voice_lock_desc),
                 tint = if (isVoiceLocked) palette.accent else TextSecondary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
               )
             }
-            if (viewOnceArmed) VaultBadge(label = "1×", tint = VaultAmber)
+            Surface(
+              onClick = {
+                val once = viewOnceArmed
+                viewOnceArmed = false
+                onStopVoiceForPreview(once)
+              },
+              shape = CircleShape,
+              color = palette.accent,
+              modifier = Modifier
+                .size(40.dp)
+                .testTag("voice_stop_preview_button")
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Stop, contentDescription = "Stop and preview", tint = ObsidianVoid, modifier = Modifier.size(20.dp))
+              }
+            }
+          }
+        }
+      }
+
+      // Voice Note Preview Bar (Listen, Scrub, Speed, Discard, or Send Encrypted)
+      AnimatedVisibility(visible = !isRecordingVoice && voicePreview != null) {
+        voicePreview?.let { preview ->
+          val totalSec = (preview.durationMs / 1000L).coerceAtLeast(1L)
+          Surface(
+            color = palette.surfaceElevated.copy(alpha = 0.96f),
+            border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.55f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("voice_preview_bar")
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              IconButton(onClick = onDiscardVoicePreview, modifier = Modifier.testTag("voice_preview_discard")) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = "Discard voice preview", tint = VaultCrimson, modifier = Modifier.size(20.dp))
+              }
+              Surface(
+                onClick = onTogglePreviewPlay,
+                shape = CircleShape,
+                color = palette.accent.copy(alpha = 0.2f),
+                modifier = Modifier
+                  .size(42.dp)
+                  .testTag("voice_preview_play")
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = if (preview.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = if (preview.isPlaying) "Pause preview" else "Play preview",
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp)
+                  )
+                }
+              }
+              Spacer(modifier = Modifier.width(6.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                VoiceWaveformSeekbar(
+                  samples = preview.waveform,
+                  progress = preview.progress,
+                  activeColor = if (preview.isViewOnce) VaultAmber else palette.accent,
+                  onSeekFraction = onSeekPreview
+                )
+                Text(
+                  text = if (preview.isViewOnce) "Preview · 1× · 0:${totalSec.toString().padStart(2, '0')}" else "Preview · 0:${totalSec.toString().padStart(2, '0')}",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = if (preview.isViewOnce) VaultAmber else TextSecondary
+                )
+              }
+              Surface(
+                onClick = onCycleVoiceSpeed,
+                shape = RoundedCornerShape(8.dp),
+                color = ObsidianVoid.copy(alpha = 0.65f),
+                border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                modifier = Modifier.padding(horizontal = 4.dp)
+              ) {
+                Text(
+                  text = voiceSpeed.label,
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
+                  color = palette.accent,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+              }
+              Surface(
+                onClick = onSendVoicePreview,
+                shape = CircleShape,
+                color = palette.accent,
+                modifier = Modifier
+                  .size(44.dp)
+                  .testTag("voice_preview_send")
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send encrypted voice note", tint = ObsidianVoid, modifier = Modifier.size(20.dp))
+                }
+              }
+            }
           }
         }
       }
@@ -1132,60 +1531,149 @@ fun ChatDetailScreen(
             Spacer(modifier = Modifier.width(6.dp))
 
             if (draftField.text.isNotBlank()) {
-              Surface(
-                onClick = {
-                  val payload = draftField.text
-                  val rId = replyTarget?.id
-                  val rText = replyTarget?.let { replyPreviewTextFor(it) }
-                  draftField = TextFieldValue("")
-                  replyTarget = null
-                  onSaveDraft("")
-                  onSendText(payload, rId, rText)
-                  detectBurstStyle(payload)?.let(triggerBurst)
-                },
-                shape = CircleShape,
-                color = palette.accent,
-                modifier = Modifier
-                  .size(48.dp)
-                  .testTag("chat_send_button")
-              ) {
-                Box(contentAlignment = Alignment.Center) {
+              Box {
+                Box(
+                  modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent)
+                    .combinedClickable(
+                      onClick = {
+                        val payload = draftField.text
+                        val rId = replyTarget?.id
+                        val rText = replyTarget?.let { replyPreviewTextFor(it) }
+                        draftField = TextFieldValue("")
+                        replyTarget = null
+                        onSaveDraft("")
+                        onSendText(payload, rId, rText, false)
+                        detectBurstStyle(payload)?.let(triggerBurst)
+                      },
+                      onLongClick = {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        showSendOptionsMenu = true
+                      }
+                    )
+                    .testTag("chat_send_button"),
+                  contentAlignment = Alignment.Center
+                ) {
                   Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.chat_send), tint = ObsidianVoid, modifier = Modifier.size(21.dp))
+                }
+                DropdownMenu(
+                  expanded = showSendOptionsMenu,
+                  onDismissRequest = { showSendOptionsMenu = false },
+                  containerColor = palette.surfaceElevated
+                ) {
+                  DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.accent) },
+                    text = { Text("Send Silently (no sound/vibe)", color = TextPrimary) },
+                    onClick = {
+                      showSendOptionsMenu = false
+                      val payload = draftField.text
+                      val rId = replyTarget?.id
+                      val rText = replyTarget?.let { replyPreviewTextFor(it) }
+                      draftField = TextFieldValue("")
+                      replyTarget = null
+                      onSaveDraft("")
+                      onSendText(payload, rId, rText, true)
+                    },
+                    modifier = Modifier.testTag("send_silently_option")
+                  )
+                  DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = VaultAmber) },
+                    text = { Text("Schedule Message", color = TextPrimary) },
+                    onClick = {
+                      showSendOptionsMenu = false
+                      showScheduleDialog = true
+                    },
+                    modifier = Modifier.testTag("send_schedule_option")
+                  )
                 }
               }
             } else {
-              Surface(
-                onClick = {
-                  runCatching {
-                    if (isRecordingVoice) {
-                      val once = viewOnceArmed
-                      viewOnceArmed = false
-                      onToggleVoiceRecord(once)
-                    } else {
-                      val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                      if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
-                        onSuppressAutoLock()
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                      }
-                    }
-                  }.onFailure {
-                    onShowToast("Microphone unavailable")
+              Box(contentAlignment = Alignment.Center) {
+                if (pendingMicDragHint || (isRecordingVoice && !isVoiceLocked)) {
+                  Surface(
+                    shape = CircleShape,
+                    color = palette.surfaceElevated,
+                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                      .offset { IntOffset(0, (-58).dp.roundToPx() + micLockOffsetY.value.roundToInt().coerceAtLeast(-20)) }
+                  ) {
+                    Icon(
+                      imageVector = if (isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.KeyboardArrowUp,
+                      contentDescription = "Slide up to lock recording",
+                      tint = palette.accent,
+                      modifier = Modifier.padding(6.dp).size(16.dp)
+                    )
                   }
-                },
-                shape = CircleShape,
-                color = if (isRecordingVoice) VaultCrimson else palette.surfaceElevated,
-                border = BorderStroke(1.dp, if (isRecordingVoice) VaultCrimson else palette.accent.copy(alpha = 0.45f)),
-                modifier = Modifier
-                  .size(48.dp)
-                  .testTag("chat_voice_button")
-              ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    contentDescription = if (isRecordingVoice) stringResource(R.string.chat_stop_voice) else stringResource(R.string.chat_record_voice),
-                    tint = if (isRecordingVoice) ObsidianVoid else palette.accent,
-                    modifier = Modifier.size(21.dp)
-                  )
+                }
+                Surface(
+                  onClick = {
+                    runCatching {
+                      if (isRecordingVoice) {
+                        val once = viewOnceArmed
+                        viewOnceArmed = false
+                        onStopVoiceForPreview(once)
+                      } else {
+                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
+                          onSuppressAutoLock()
+                          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                      }
+                    }.onFailure {
+                      onShowToast("Microphone unavailable")
+                    }
+                  },
+                  shape = CircleShape,
+                  color = if (isRecordingVoice) VaultCrimson else palette.surfaceElevated,
+                  border = BorderStroke(1.dp, if (isRecordingVoice) VaultCrimson else palette.accent.copy(alpha = 0.45f)),
+                  modifier = Modifier
+                    .size(48.dp)
+                    .pointerInput(isRecordingVoice, isVoiceLocked) {
+                      detectVerticalDragGestures(
+                        onDragStart = { pendingMicDragHint = true },
+                        onDragEnd = {
+                          pendingMicDragHint = false
+                          scope.launch { micLockOffsetY.animateTo(0f, spring()) }
+                        },
+                        onDragCancel = {
+                          pendingMicDragHint = false
+                          scope.launch { micLockOffsetY.animateTo(0f, spring()) }
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                          val next = (micLockOffsetY.value + dragAmount).coerceIn(-lockSlideThresholdPx * 1.4f, 0f)
+                          if (next < 0f) change.consume()
+                          scope.launch { micLockOffsetY.snapTo(next) }
+                          if (next <= -lockSlideThresholdPx && !isVoiceLocked) {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            if (isRecordingVoice) {
+                              onLockVoiceRecord()
+                            } else {
+                              val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                              if (hasMic) {
+                                onToggleVoiceRecord(viewOnceArmed)
+                                onLockVoiceRecord()
+                              } else {
+                                onSuppressAutoLock()
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                              }
+                            }
+                            pendingMicDragHint = false
+                          }
+                        }
+                      )
+                    }
+                    .testTag("chat_voice_button")
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                      contentDescription = if (isRecordingVoice) stringResource(R.string.chat_stop_voice) else stringResource(R.string.chat_record_voice),
+                      tint = if (isRecordingVoice) ObsidianVoid else palette.accent,
+                      modifier = Modifier.size(21.dp)
+                    )
+                  }
                 }
               }
             }
@@ -1293,6 +1781,19 @@ fun ChatDetailScreen(
               }
             }
           }
+          TextButton(
+            onClick = {
+              actionTarget = null
+              selectedMessageIds = selectedMessageIds + msg.id
+            },
+            modifier = Modifier.fillMaxWidth().testTag("action_select_multiple")
+          ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Select Multiple", color = TextPrimary)
+            }
+          }
           if (msg.isOutgoing && !msg.isDeleted) {
             TextButton(
               onClick = {
@@ -1389,10 +1890,8 @@ fun ChatDetailScreen(
           tint = palette.accent,
           onClick = {
             showAttachmentSheet = false
-            runCatching {
-              onSuppressAutoLock()
-              mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }.onFailure { onShowToast("Could not open photo picker") }
+            onSuppressAutoLock()
+            mediaPicker.launch("image/*", "photo picker")
           },
           testTag = "attach_image_gallery"
         )
@@ -1425,10 +1924,8 @@ fun ChatDetailScreen(
           tint = VaultSlateBlue,
           onClick = {
             showAttachmentSheet = false
-            runCatching {
-              onSuppressAutoLock()
-              videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-            }.onFailure { onShowToast("Could not open video picker") }
+            onSuppressAutoLock()
+            videoPicker.launch("video/*", "video picker")
           },
           testTag = "attach_video"
         )
@@ -1439,10 +1936,8 @@ fun ChatDetailScreen(
           tint = VaultAmber,
           onClick = {
             showAttachmentSheet = false
-            runCatching {
-              onSuppressAutoLock()
-              audioFilePicker.launch(arrayOf("audio/*"))
-            }.onFailure { onShowToast("Could not open audio file picker") }
+            onSuppressAutoLock()
+            audioFilePicker.launch("audio/*", "audio file picker")
           },
           testTag = "attach_audio"
         )
@@ -1453,12 +1948,21 @@ fun ChatDetailScreen(
           tint = TextPrimary,
           onClick = {
             showAttachmentSheet = false
-            runCatching {
-              onSuppressAutoLock()
-              anyFilePicker.launch(arrayOf("*/*"))
-            }.onFailure { onShowToast("Could not open file picker") }
+            onSuppressAutoLock()
+            anyFilePicker.launch("*/*", "file picker")
           },
           testTag = "attach_document"
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.Brush,
+          title = "Quick Doodle Sticker",
+          subtitle = "Sketch a custom sticker & encrypt as WebP",
+          tint = palette.accent,
+          onClick = {
+            showAttachmentSheet = false
+            showDoodleDialog = true
+          },
+          testTag = "attach_doodle"
         )
       }
     }
@@ -1510,6 +2014,56 @@ fun ChatDetailScreen(
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(label, color = TextPrimary, style = MaterialTheme.typography.titleSmall)
               }
+            }
+          }
+          Surface(
+            onClick = {
+              val payload = draftField.text
+              val rId = replyTarget?.id
+              val rText = replyTarget?.let { replyPreviewTextFor(it) }
+              val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, 10) }
+              showScheduleDialog = false
+              DatePickerDialog(
+                context,
+                { _, year, month, day ->
+                  TimePickerDialog(
+                    context,
+                    { _, hour, minute ->
+                      val chosen = Calendar.getInstance().apply {
+                        set(year, month, day, hour, minute, 0)
+                        set(Calendar.MILLISECOND, 0)
+                      }.timeInMillis
+                      val targetMs = chosen.coerceAtLeast(System.currentTimeMillis() + 15_000L)
+                      draftField = TextFieldValue("")
+                      replyTarget = null
+                      onSaveDraft("")
+                      onScheduleText(payload, targetMs, rId, rText)
+                    },
+                    cal.get(Calendar.HOUR_OF_DAY),
+                    cal.get(Calendar.MINUTE),
+                    false
+                  ).show()
+                },
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.DAY_OF_MONTH)
+              ).show()
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = palette.accent.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("schedule_pick_datetime")
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 14.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(Icons.Rounded.CalendarMonth, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Pick Date & Time…", color = palette.accent, style = MaterialTheme.typography.titleSmall)
             }
           }
         }
@@ -1591,7 +2145,7 @@ fun ChatDetailScreen(
       pendingPhotoUri = pendingWallpaperUri,
       onPickGalleryPhoto = {
         onSuppressAutoLock()
-        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        wallpaperPicker.launch("image/*", "gallery picker")
       },
       onApply = { updated, shareForBoth ->
         onSaveChatTheme(updated, shareForBoth, pendingWallpaperUri)
@@ -1636,6 +2190,82 @@ fun ChatDetailScreen(
       dismissButton = {
         TextButton(onClick = { showDeleteDialog = false }) {
           Text(stringResource(R.string.settings_cancel), color = TextSecondary)
+        }
+      }
+    )
+  }
+
+  if (showDoodleDialog) {
+    QuickDoodleDialog(
+      onDismiss = { showDoodleDialog = false },
+      onSendDoodleBytes = { bytes ->
+        onSendDoodleBytes(bytes)
+        showDoodleDialog = false
+      }
+    )
+  }
+
+  if (showBucketListDialog && contact != null) {
+    SharedBucketListDialog(
+      contactAlias = contact.alias,
+      items = contact.bucketList,
+      onAddItem = onAddBucketItem,
+      onToggleItem = onToggleBucketItem,
+      onDeleteItem = onDeleteBucketItem,
+      onDismiss = { showBucketListDialog = false }
+    )
+  }
+
+  if (showForwardDialog) {
+    val candidates = remember(allContacts, contact?.vaultId) {
+      allContacts.filter { it.vaultId != contact?.vaultId }
+    }
+    AlertDialog(
+      onDismissRequest = { showForwardDialog = false },
+      containerColor = palette.surfaceElevated,
+      title = { Text("Forward ${selectedMessageIds.size} Message(s)", color = TextPrimary) },
+      text = {
+        if (candidates.isEmpty()) {
+          Text(
+            "Add another Vault contact first to forward encrypted messages.",
+            color = TextSecondary,
+            style = MaterialTheme.typography.bodySmall
+          )
+        } else {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            candidates.forEach { target ->
+              Surface(
+                onClick = {
+                  val toForward = messages.filter { it.id in selectedMessageIds }
+                  showForwardDialog = false
+                  selectedMessageIds = emptySet()
+                  onForwardMessages(target.vaultId, target.alias, toForward)
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = palette.surface,
+                border = BorderStroke(0.75.dp, palette.glassBorder),
+                modifier = Modifier.fillMaxWidth().height(52.dp)
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp),
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  VaultAvatar(alias = target.alias, vaultId = target.vaultId, size = 32.dp)
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(target.alias, color = TextPrimary, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(target.vaultId, color = TextTertiary, style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily))
+                  }
+                  Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showForwardDialog = false }) {
+          Text("Cancel", color = TextSecondary)
         }
       }
     )
@@ -1706,11 +2336,16 @@ private fun MessageBubble(
   message: ChatMessage,
   chatTheme: ChatThemeConfig,
   isHighlighted: Boolean,
+  isSelected: Boolean = false,
+  isMultiSelectActive: Boolean = false,
+  searchQuery: String,
   showCiphertext: Boolean,
   isPlayingVoice: Boolean,
+  playbackProgress: Float,
   voiceSpeed: VoiceSpeed,
   nowMs: Long,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
+  onToggleSelect: () -> Unit = {},
   onSwipeReply: () -> Unit,
   onDoubleTapHeart: () -> Unit,
   onQuoteTap: (String) -> Unit,
@@ -1722,6 +2357,7 @@ private fun MessageBubble(
   onReplaySoundEmoji: (SoundEmoji) -> Unit,
   onOpenViewOnce: () -> Unit,
   onToggleVoicePlay: () -> Unit,
+  onSeekVoice: (Float) -> Unit,
   onCycleVoiceSpeed: () -> Unit
 ) {
   val palette = VaultTheme.palette
@@ -1853,6 +2489,7 @@ private fun MessageBubble(
     else -> accentColor.copy(alpha = 0.22f)
   }
   val border = when {
+    isSelected -> palette.accent
     isHighlighted -> VaultAmber
     message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT -> accentColor
@@ -1908,12 +2545,18 @@ private fun MessageBubble(
           .widthIn(max = 320.dp)
           .clip(shape)
           .background(bg)
-          .border(BorderStroke(if (isHighlighted) 2.dp else 1.dp, border), shape)
+          .border(BorderStroke(if (isSelected || isHighlighted) 2.dp else 1.dp, border), shape)
           .combinedClickable(
-            onClick = {},
+            onClick = {
+              if (isMultiSelectActive) onToggleSelect()
+            },
             onDoubleClick = {
-              view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-              onDoubleTapHeart()
+              if (isMultiSelectActive) {
+                onToggleSelect()
+              } else {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onDoubleTapHeart()
+              }
             },
             onLongClick = {
               view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -2106,10 +2749,11 @@ private fun MessageBubble(
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                  WaveformStrip(
+                  VoiceWaveformSeekbar(
                     samples = message.waveformSamples,
+                    progress = playbackProgress,
                     activeColor = if (message.isViewOnce) VaultAmber else palette.accent,
-                    isActive = isPlayingVoice
+                    onSeekFraction = onSeekVoice
                   )
                   Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("0:${durationSec.toString().padStart(2, '0')}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextSecondary)
@@ -2138,11 +2782,41 @@ private fun MessageBubble(
             }
           }
           MessageType.TEXT -> {
-            Text(
-              text = message.decryptedBody,
-              style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-              color = TextPrimary
-            )
+            val highlightedText = remember(message.decryptedBody, searchQuery) {
+              if (searchQuery.isBlank()) null
+              else buildAnnotatedString {
+                val body = message.decryptedBody
+                append(body)
+                var start = 0
+                while (start < body.length) {
+                  val idx = body.indexOf(searchQuery, startIndex = start, ignoreCase = true)
+                  if (idx < 0) break
+                  addStyle(
+                    style = SpanStyle(
+                      background = VaultAmber.copy(alpha = 0.42f),
+                      color = TextPrimary,
+                      fontWeight = FontWeight.SemiBold
+                    ),
+                    start = idx,
+                    end = idx + searchQuery.length
+                  )
+                  start = idx + searchQuery.length
+                }
+              }
+            }
+            if (highlightedText != null) {
+              Text(
+                text = highlightedText,
+                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                color = TextPrimary
+              )
+            } else {
+              Text(
+                text = message.decryptedBody,
+                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
+                color = TextPrimary
+              )
+            }
           }
           MessageType.MASTI_CARD -> {
             val card = MastiCard.fromJson(message.decryptedBody)
@@ -2206,6 +2880,12 @@ private fun MessageBubble(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
+          if (isSelected) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = "Selected", tint = palette.accent, modifier = Modifier.size(13.dp))
+          }
+          if (message.isSilent) {
+            Icon(Icons.Rounded.NotificationsOff, contentDescription = "Sent silently", tint = TextTertiary, modifier = Modifier.size(12.dp))
+          }
           if (message.isPinned) {
             Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = palette.accent, modifier = Modifier.size(11.dp))
           }
@@ -2239,12 +2919,13 @@ private fun MessageBubble(
               transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
               label = "delivery_state_morph"
             ) { state ->
-              val (icon, tint, caption) = when (state) {
-                DeliveryState.SENDING -> Triple(Icons.Rounded.Schedule, TextTertiary, "Sending")
-                DeliveryState.SEALED_LOCAL -> Triple(Icons.Rounded.Done, TextSecondary, "Encrypted")
-                DeliveryState.P2P_DELIVERED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
-                DeliveryState.RELAYED_PURGED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
-                DeliveryState.READ_LOCAL -> Triple(Icons.Rounded.DoneAll, palette.accent, "Read")
+              val (icon, tint, caption) = when {
+                message.isQueuedOffline || state == DeliveryState.QUEUED_OFFLINE -> Triple(Icons.Rounded.Schedule, VaultAmber, "Queued")
+                state == DeliveryState.SENDING -> Triple(Icons.Rounded.Schedule, TextTertiary, "Sending")
+                state == DeliveryState.SEALED_LOCAL -> Triple(Icons.Rounded.Done, TextSecondary, "Encrypted")
+                state == DeliveryState.P2P_DELIVERED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
+                state == DeliveryState.RELAYED_PURGED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
+                else -> Triple(Icons.Rounded.DoneAll, palette.accent, "Read")
               }
               Row(
                 verticalAlignment = Alignment.CenterVertically,

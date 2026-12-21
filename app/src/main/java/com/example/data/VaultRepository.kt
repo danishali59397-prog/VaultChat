@@ -1,10 +1,13 @@
 package com.example.data
 
 import android.net.Uri
+import com.example.core.backup.VaultBackupManager
 import com.example.core.crypto.CryptoEngine
 import com.example.core.crypto.EncryptedMediaStore
+import com.example.core.network.NetworkMonitor
 import com.example.data.local.ContactEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.PersonalVaultStore
 import com.example.data.local.PinCheckResult
 import com.example.data.local.StatusUpdateEntity
 import com.example.data.local.VaultDao
@@ -15,24 +18,33 @@ import com.example.data.transport.EncryptedPacket
 import com.example.data.transport.EncryptedStatusEnvelope
 import com.example.data.transport.RealTimeTransport
 import com.example.data.transport.TransportConnectionState
+import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
+import com.example.domain.model.BucketListItem
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ChatStorageSummary
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.DeliveryState
 import com.example.domain.model.MastiCard
 import com.example.domain.model.MessageType
+import com.example.domain.model.PersonalVaultBookmark
+import com.example.domain.model.PersonalVaultMedia
+import com.example.domain.model.PersonalVaultNote
+import com.example.domain.model.PersonalVaultState
 import com.example.domain.model.RapidFirePoll
 import com.example.domain.model.SecretNotePayload
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StatusPrivacyMode
+import com.example.domain.model.StealthNotificationConfig
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.domain.model.VaultStickerCatalog
+import com.example.domain.model.VibrationPattern
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
@@ -56,14 +68,18 @@ class VaultRepository(
   private val vaultDao: VaultDao,
   private val cryptoEngine: CryptoEngine,
   private val mediaStore: EncryptedMediaStore,
+  private val personalVaultStore: PersonalVaultStore,
   private val preferences: VaultPreferences,
   private val relayRepository: ChatRelayRepository,
-  private val realTimeTransport: RealTimeTransport
+  private val realTimeTransport: RealTimeTransport,
+  private val networkMonitor: NetworkMonitor,
+  private val backupManager: VaultBackupManager
 ) {
 
   val settings: Flow<VaultSecuritySettings> = preferences.settingsFlow
   val relayQueueCount: Flow<Int> = relayRepository.relayQueueCount
   val connectionState: StateFlow<TransportConnectionState> = realTimeTransport.connectionState
+  val personalVaultState: StateFlow<PersonalVaultState> = personalVaultStore.state
 
   val contacts: Flow<List<VaultContact>> = vaultDao.observeVisibleContacts()
     .map { entities -> entities.map { decryptContact(it) } }
@@ -213,6 +229,7 @@ class VaultRepository(
 
   suspend fun initializeIdentity() = withContext(Dispatchers.IO) {
     preferences.ensureVaultIdentity()
+    personalVaultStore.load()
   }
 
   suspend fun addContact(
@@ -272,9 +289,29 @@ class VaultRepository(
     vaultDao.deleteContact(vaultId)
   }
 
-  suspend fun updateContactTimer(vaultId: String, timer: AutoDestructTimer) {
-    vaultDao.updateContactTimer(vaultId, timer.seconds)
-  }
+  suspend fun updateContactTimer(vaultId: String, timer: AutoDestructTimer) =
+    withContext(Dispatchers.IO) {
+      vaultDao.updateContactTimer(vaultId, timer.seconds)
+      val summary = if (timer == AutoDestructTimer.OFF) {
+        "Disappearing messages turned off"
+      } else {
+        "Disappearing timer set to ${timer.label}"
+      }
+      runCatching {
+        persistAndDispatch(
+          contactId = vaultId,
+          messageType = MessageType.THEME_EVENT,
+          plainCaption = summary,
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
 
   suspend fun updateContactTransport(vaultId: String, mode: TransportMode) {
     vaultDao.updateContactTransport(vaultId, mode.name)
@@ -283,6 +320,106 @@ class VaultRepository(
   suspend fun setContactHidden(vaultId: String, hidden: Boolean) = withContext(Dispatchers.IO) {
     vaultDao.setContactHidden(vaultId, hidden)
   }
+
+  suspend fun updateContactVibration(vaultId: String, pattern: VibrationPattern) =
+    withContext(Dispatchers.IO) {
+      vaultDao.updateContactVibration(vaultId, pattern.id)
+    }
+
+  suspend fun addBucketListItem(contactId: String, rawText: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val clean = rawText.trim().take(120)
+        require(clean.isNotEmpty()) { "Enter a bucket list item" }
+        val contact = vaultDao.getContactById(contactId) ?: error("Peer not found")
+        val existing = contact.encryptedBucketList?.let {
+          cryptoEngine.decryptText(it, aadForBucket(contactId)).getOrNull()
+        }.let(BucketListItem::listFromJson)
+        val updated = existing + BucketListItem(
+          id = UUID.randomUUID().toString(),
+          text = clean,
+          isDone = false,
+          createdAt = System.currentTimeMillis()
+        )
+        val enc = cryptoEngine.encryptText(BucketListItem.listToJson(updated), aadForBucket(contactId))
+        vaultDao.saveEncryptedBucketList(contactId, enc)
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.THEME_EVENT,
+          plainCaption = "Bucket list + \"$clean\"",
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
+
+  suspend fun toggleBucketListItem(contactId: String, itemId: String) =
+    withContext(Dispatchers.IO) {
+      val contact = vaultDao.getContactById(contactId) ?: return@withContext
+      val existing = contact.encryptedBucketList?.let {
+        cryptoEngine.decryptText(it, aadForBucket(contactId)).getOrNull()
+      }.let(BucketListItem::listFromJson)
+      var toggledTitle: String? = null
+      var nowDone = false
+      val updated = existing.map { item ->
+        if (item.id == itemId) {
+          toggledTitle = item.text
+          nowDone = !item.isDone
+          item.copy(isDone = nowDone)
+        } else item
+      }
+      val enc = cryptoEngine.encryptText(BucketListItem.listToJson(updated), aadForBucket(contactId))
+      vaultDao.saveEncryptedBucketList(contactId, enc)
+      toggledTitle?.let { label ->
+        runCatching {
+          persistAndDispatch(
+            contactId = contactId,
+            messageType = MessageType.THEME_EVENT,
+            plainCaption = if (nowDone) "Bucket list done: \"$label\"" else "Bucket list reopened: \"$label\"",
+            mediaBlobName = null,
+            mediaMimeType = null,
+            mediaDurationMs = 0L,
+            isViewOnce = false,
+            soundEmojiId = null,
+            stickerId = null,
+            waveformSamples = null
+          )
+        }
+      }
+    }
+
+  suspend fun deleteBucketListItem(contactId: String, itemId: String) =
+    withContext(Dispatchers.IO) {
+      val contact = vaultDao.getContactById(contactId) ?: return@withContext
+      val existing = contact.encryptedBucketList?.let {
+        cryptoEngine.decryptText(it, aadForBucket(contactId)).getOrNull()
+      }.let(BucketListItem::listFromJson)
+      val removed = existing.firstOrNull { it.id == itemId } ?: return@withContext
+      val updated = existing.filterNot { it.id == itemId }
+      val enc = if (updated.isEmpty()) null else {
+        cryptoEngine.encryptText(BucketListItem.listToJson(updated), aadForBucket(contactId))
+      }
+      vaultDao.saveEncryptedBucketList(contactId, enc)
+      runCatching {
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.THEME_EVENT,
+          plainCaption = "Bucket list removed: \"${removed.text}\"",
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
 
   suspend fun saveEncryptedDraft(vaultId: String, draft: String) = withContext(Dispatchers.IO) {
     val trimmed = draft
@@ -302,7 +439,8 @@ class VaultRepository(
     contactId: String,
     plainText: String,
     replyToMessageId: String? = null,
-    replyPreview: String? = null
+    replyPreview: String? = null,
+    isSilent: Boolean = false
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val trimmed = plainText.trim()
@@ -319,7 +457,8 @@ class VaultRepository(
         stickerId = null,
         waveformSamples = null,
         replyToMessageId = replyToMessageId,
-        replyPreview = replyPreview
+        replyPreview = replyPreview,
+        isSilent = isSilent
       )
       vaultDao.saveEncryptedDraft(contactId, null)
     }
@@ -370,26 +509,65 @@ class VaultRepository(
   }
 
   suspend fun dispatchDueScheduledMessages(): Int = withContext(Dispatchers.IO) {
+    if (!networkMonitor.isCurrentlyOnline()) return@withContext 0
     val now = System.currentTimeMillis()
     val due = vaultDao.getDueScheduledMessages(now)
     if (due.isEmpty()) return@withContext 0
     val myVaultId = preferences.ensureVaultIdentity()
     due.forEach { entity ->
       val mode = TransportMode.fromName(entity.transportMode)
-      val outcome = relayRepository.dispatchEncryptedPacket(
-        packet = EncryptedPacket(
-          packetId = entity.id,
-          senderVaultId = myVaultId,
-          recipientVaultId = entity.contactId,
-          ciphertextEnvelope = entity.encryptedBody,
-          messageType = MessageType.fromName(entity.messageType),
-          createdAt = now
-        ),
-        preferredMode = mode
-      )
+      val outcome = if (realTimeTransport.isCloudConfigured) {
+        realTimeTransport.sendEnvelope(
+          EncryptedPacket(
+            packetId = entity.id,
+            senderVaultId = myVaultId,
+            recipientVaultId = entity.contactId,
+            ciphertextEnvelope = entity.encryptedBody,
+            messageType = MessageType.fromName(entity.messageType),
+            createdAt = now
+          )
+        )
+      } else {
+        relayRepository.dispatchEncryptedPacket(
+          packet = EncryptedPacket(
+            packetId = entity.id,
+            senderVaultId = myVaultId,
+            recipientVaultId = entity.contactId,
+            ciphertextEnvelope = entity.encryptedBody,
+            messageType = MessageType.fromName(entity.messageType),
+            createdAt = now
+          ),
+          preferredMode = mode
+        )
+      }
       vaultDao.markScheduledSent(entity.id, now, outcome.deliveryState.name)
     }
     due.size
+  }
+
+  suspend fun flushOfflineOutbox(): Int = withContext(Dispatchers.IO) {
+    if (!networkMonitor.isCurrentlyOnline()) return@withContext 0
+    val queued = vaultDao.getOfflineQueuedMessages()
+    if (queued.isEmpty()) return@withContext 0
+    val myVaultId = preferences.ensureVaultIdentity()
+    queued.forEach { entity ->
+      val mode = TransportMode.fromName(entity.transportMode)
+      val packet = EncryptedPacket(
+        packetId = entity.id,
+        senderVaultId = myVaultId,
+        recipientVaultId = entity.contactId,
+        ciphertextEnvelope = entity.encryptedBody,
+        messageType = MessageType.fromName(entity.messageType),
+        createdAt = entity.createdAt
+      )
+      val outcome = if (realTimeTransport.isCloudConfigured) {
+        realTimeTransport.sendEnvelope(packet)
+      } else {
+        relayRepository.dispatchEncryptedPacket(packet = packet, preferredMode = mode)
+      }
+      vaultDao.markOfflineQueuedSent(entity.id, outcome.deliveryState.name)
+    }
+    queued.size
   }
 
   suspend fun toggleReaction(messageId: String, emoji: String) = withContext(Dispatchers.IO) {
@@ -437,6 +615,114 @@ class VaultRepository(
         vaultDao.markMessageDeleted(messageId, enc)
       }
     }
+
+  suspend fun batchDeleteMessages(ids: List<String>): Int = withContext(Dispatchers.IO) {
+    var removed = 0
+    ids.forEach { id ->
+      val entity = vaultDao.getMessageById(id) ?: return@forEach
+      mediaStore.shredBlob(entity.mediaBlobName)
+      if (entity.isOutgoing && !entity.isDeleted) {
+        val enc = cryptoEngine.encryptText("This message was deleted", aadForMessage(id))
+        vaultDao.markMessageDeleted(id, enc)
+      } else {
+        vaultDao.deleteMessageById(id)
+      }
+      removed++
+    }
+    removed
+  }
+
+  suspend fun batchStarMessages(ids: List<String>, starred: Boolean) = withContext(Dispatchers.IO) {
+    ids.forEach { id -> vaultDao.setMessageStarred(id, starred) }
+  }
+
+  suspend fun forwardMessagesToContact(
+    targetContactId: String,
+    messages: List<ChatMessage>
+  ): Result<Int> = withContext(Dispatchers.IO) {
+    runCatching {
+      var forwarded = 0
+      messages.sortedBy { it.createdAt }.forEach { src ->
+        if (src.isDeleted || src.type == MessageType.THEME_EVENT) return@forEach
+        when (src.type) {
+          MessageType.TEXT -> {
+            persistAndDispatch(
+              contactId = targetContactId,
+              messageType = MessageType.TEXT,
+              plainCaption = src.decryptedBody,
+              mediaBlobName = null,
+              mediaMimeType = null,
+              mediaDurationMs = 0L,
+              isViewOnce = false,
+              soundEmojiId = null,
+              stickerId = null,
+              waveformSamples = null
+            )
+            forwarded++
+          }
+          MessageType.STICKER -> {
+            if (src.stickerId != null) {
+              persistAndDispatch(
+                contactId = targetContactId,
+                messageType = MessageType.STICKER,
+                plainCaption = src.decryptedBody,
+                mediaBlobName = null,
+                mediaMimeType = null,
+                mediaDurationMs = 0L,
+                isViewOnce = false,
+                soundEmojiId = null,
+                stickerId = src.stickerId,
+                waveformSamples = null
+              )
+              forwarded++
+            } else if (src.mediaBlobName != null) {
+              resendCustomSticker(targetContactId, src).getOrThrow()
+              forwarded++
+            }
+          }
+          MessageType.PHOTO, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE, MessageType.VOICE -> {
+            val srcBlob = src.mediaBlobName
+            if (srcBlob != null && !src.isViewOnce && !src.isConsumed) {
+              val bytes = mediaStore.readDecryptedBytes(srcBlob, aadForMessage(src.id)).getOrNull() ?: return@forEach
+              val newId = UUID.randomUUID().toString()
+              val newBlob = mediaStore.saveEncryptedBytes(bytes, aadForMessage(newId))
+              bytes.fill(0)
+              persistAndDispatch(
+                contactId = targetContactId,
+                messageType = src.type,
+                plainCaption = src.decryptedBody,
+                mediaBlobName = newBlob,
+                mediaMimeType = src.mediaMimeType,
+                mediaDurationMs = src.mediaDurationMs,
+                isViewOnce = false,
+                soundEmojiId = null,
+                stickerId = null,
+                waveformSamples = src.waveformSamples.takeIf { it.isNotEmpty() }?.joinToString(","),
+                preAssignedId = newId
+              )
+              forwarded++
+            }
+          }
+          else -> {
+            persistAndDispatch(
+              contactId = targetContactId,
+              messageType = src.type,
+              plainCaption = src.decryptedBody,
+              mediaBlobName = null,
+              mediaMimeType = src.mediaMimeType,
+              mediaDurationMs = src.mediaDurationMs,
+              isViewOnce = false,
+              soundEmojiId = src.soundEmojiId,
+              stickerId = src.stickerId,
+              waveformSamples = null
+            )
+            forwarded++
+          }
+        }
+      }
+      forwarded
+    }
+  }
 
   suspend fun sendSoundEmoji(contactId: String, emoji: SoundEmoji): Result<Unit> =
     withContext(Dispatchers.IO) {
@@ -670,7 +956,11 @@ class VaultRepository(
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
-      val imported = mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      val imported = if (isVideo) {
+        mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      } else {
+        mediaStore.importAndCompressImageUri(uri, aadForMessage(messageId)).getOrThrow()
+      }
       val msgType = if (isVideo) MessageType.VIDEO else MessageType.PHOTO
       val caption = when {
         isVideo && isViewOnce -> "View-once video attachment"
@@ -819,7 +1109,8 @@ class VaultRepository(
     waveformSamples: String?,
     replyToMessageId: String? = null,
     replyPreview: String? = null,
-    preAssignedId: String? = null
+    preAssignedId: String? = null,
+    isSilent: Boolean = false
   ) {
     val contact = vaultDao.getContactById(contactId) ?: error("Peer not found")
     val myVaultId = preferences.ensureVaultIdentity()
@@ -834,6 +1125,7 @@ class VaultRepository(
       cryptoEngine.encryptText(it, aadForReply(messageId))
     }
 
+    val isOnline = networkMonitor.isCurrentlyOnline()
     vaultDao.insertMessage(
       MessageEntity(
         id = messageId,
@@ -844,7 +1136,7 @@ class VaultRepository(
         mediaBlobName = mediaBlobName,
         mediaMimeType = mediaMimeType,
         mediaDurationMs = mediaDurationMs,
-        deliveryState = DeliveryState.SENDING.name,
+        deliveryState = if (isOnline) DeliveryState.SENDING.name else DeliveryState.QUEUED_OFFLINE.name,
         transportMode = preferredTransport.name,
         createdAt = now,
         expiresAt = expiresAt,
@@ -855,9 +1147,15 @@ class VaultRepository(
         stickerId = stickerId,
         waveformSamples = waveformSamples,
         replyToMessageId = replyToMessageId,
-        replyPreviewEncrypted = encReply
+        replyPreviewEncrypted = encReply,
+        isQueuedOffline = !isOnline,
+        isSilent = isSilent
       )
     )
+
+    if (!isOnline) {
+      return
+    }
 
     // Smooth visual morphing: Sending -> Encrypted single tick -> Delivered double tick
     vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
@@ -1045,11 +1343,81 @@ class VaultRepository(
   suspend fun setAutoLockTimeout(timeout: AutoLockTimeout) = preferences.setAutoLockTimeout(timeout)
   suspend fun setBiometricEnabled(enabled: Boolean) = preferences.setBiometricEnabled(enabled)
   suspend fun setSilentSoundEmojis(silent: Boolean) = preferences.setSilentSoundEmojis(silent)
+  suspend fun setDataSaverEnabled(enabled: Boolean) = preferences.setDataSaverEnabled(enabled)
   suspend fun setThemePreset(preset: VaultThemePreset) = preferences.setThemePreset(preset)
   suspend fun setBubbleAccent(accent: BubbleAccentPreset) = preferences.setBubbleAccent(accent)
+  suspend fun setDisguiseMode(mode: AppDisguiseMode) = preferences.setDisguiseMode(mode)
+  suspend fun setCalculatorLockEnabled(enabled: Boolean) = preferences.setCalculatorLockEnabled(enabled)
+  suspend fun setDecoyPin(pin: String): Boolean = preferences.setDecoyPin(pin)
+  suspend fun clearDecoyPin() = preferences.clearDecoyPin()
+  suspend fun setPanicWipeEnabled(enabled: Boolean) = preferences.setPanicWipeEnabled(enabled)
+  suspend fun setPanicCode(code: String): Boolean = preferences.setPanicCode(code)
+  suspend fun clearPanicCode() = preferences.clearPanicCode()
+  suspend fun saveStealthNotificationConfig(config: StealthNotificationConfig) =
+    preferences.saveStealthNotificationConfig(config)
+
+  suspend fun computeStorageBreakdown(): List<ChatStorageSummary> = withContext(Dispatchers.IO) {
+    val allContacts = vaultDao.getAllContactsSnapshot()
+    val allMessages = vaultDao.getAllMessagesSnapshot()
+    val grouped = allMessages.groupBy { it.contactId }
+    allContacts.map { contact ->
+      val alias = cryptoEngine.decryptText(contact.encryptedAlias, aadForContact(contact.vaultId))
+        .getOrElse { contact.vaultId }
+      val msgs = grouped[contact.vaultId].orEmpty()
+      var mediaCount = 0
+      var mediaBytes = 0L
+      var textBytes = 0L
+      msgs.forEach { m ->
+        textBytes += m.encryptedBody.length.toLong() + (m.replyPreviewEncrypted?.length?.toLong() ?: 0L) + 128L
+        val blob = m.mediaBlobName
+        if (!blob.isNullOrBlank()) {
+          mediaCount++
+          mediaBytes += mediaStore.blobSizeBytes(blob)
+        }
+      }
+      ChatStorageSummary(
+        contactId = contact.vaultId,
+        alias = alias,
+        messageCount = msgs.size,
+        mediaCount = mediaCount,
+        mediaBytes = mediaBytes,
+        estimatedTextBytes = textBytes
+      )
+    }.sortedByDescending { it.totalBytes }
+  }
+
+  suspend fun clearChatMediaOnly(contactId: String): Int = withContext(Dispatchers.IO) {
+    val mediaMsgs = vaultDao.getMediaMessagesForContact(contactId)
+    mediaMsgs.forEach { msg ->
+      mediaStore.shredBlob(msg.mediaBlobName)
+      val placeholder = cryptoEngine.encryptText("[Media cleared to free space]", aadForMessage(msg.id))
+      vaultDao.clearMessageMediaOnly(msg.id, placeholder)
+    }
+    mediaMsgs.size
+  }
+
+  suspend fun exportBackup(targetUri: Uri, password: String): Result<Int> =
+    backupManager.exportBackupToUri(targetUri, password)
+
+  suspend fun restoreBackup(sourceUri: Uri, password: String): Result<VaultBackupManager.RestoreStats> =
+    backupManager.restoreBackupFromUri(sourceUri, password)
+
+  suspend fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean): Result<PersonalVaultMedia> =
+    personalVaultStore.importMedia(uri, isVideo)
+  suspend fun readPersonalVaultMediaBytes(item: PersonalVaultMedia): Result<ByteArray> =
+    personalVaultStore.readMediaBytes(item)
+  suspend fun deletePersonalVaultMedia(itemId: String) = personalVaultStore.deleteMedia(itemId)
+  suspend fun upsertPersonalVaultNote(existingId: String?, title: String, body: String): PersonalVaultNote =
+    personalVaultStore.upsertNote(existingId, title, body)
+  suspend fun deletePersonalVaultNote(noteId: String) = personalVaultStore.deleteNote(noteId)
+  suspend fun addPersonalVaultBookmark(title: String, rawUrl: String): Result<PersonalVaultBookmark> =
+    personalVaultStore.addBookmark(title, rawUrl)
+  suspend fun deletePersonalVaultBookmark(bookmarkId: String) = personalVaultStore.deleteBookmark(bookmarkId)
+
   suspend fun flushRelayQueue() = relayRepository.purgeRelayQueue()
 
   suspend fun executePanicWipe(isDuressTrigger: Boolean) = withContext(Dispatchers.IO) {
+    personalVaultStore.shredAll()
     mediaStore.shredAllMedia()
     vaultDao.panicWipeAll()
     cryptoEngine.shredAndRotateMasterKey()
@@ -1073,6 +1441,9 @@ class VaultRepository(
     val draft = entity.encryptedDraft?.let {
       cryptoEngine.decryptText(it, aadForDraft(entity.vaultId)).getOrDefault("")
     }.orEmpty()
+    val bucket = entity.encryptedBucketList?.let {
+      cryptoEngine.decryptText(it, aadForBucket(entity.vaultId)).getOrNull()
+    }.let(BucketListItem::listFromJson)
     return VaultContact(
       vaultId = entity.vaultId,
       alias = alias,
@@ -1084,7 +1455,9 @@ class VaultRepository(
       isHidden = entity.isHidden,
       draftText = draft,
       isAccepted = entity.isAccepted,
-      isMutual = entity.isMutual
+      isMutual = entity.isMutual,
+      vibrationPattern = VibrationPattern.fromId(entity.vibrationPattern),
+      bucketList = bucket
     )
   }
 
@@ -1132,7 +1505,9 @@ class VaultRepository(
       scheduledFor = entity.scheduledFor,
       isScheduledPending = entity.isScheduledPending,
       isEdited = entity.isEdited,
-      isDeleted = entity.isDeleted
+      isDeleted = entity.isDeleted,
+      isQueuedOffline = entity.isQueuedOffline,
+      isSilent = entity.isSilent
     )
   }
 
@@ -1207,6 +1582,7 @@ class VaultRepository(
 
   private fun aadForContact(vaultId: String) = "contact:$vaultId"
   private fun aadForDraft(vaultId: String) = "draft:$vaultId"
+  private fun aadForBucket(vaultId: String) = "bucket:$vaultId"
   private fun aadForMessage(messageId: String) = "msg:$messageId"
   private fun aadForReply(messageId: String) = "reply:$messageId"
   private fun aadForStatus(statusId: String) = "status:$statusId"

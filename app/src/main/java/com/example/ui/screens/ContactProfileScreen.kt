@@ -5,9 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.core.media.rememberSafeMediaPicker
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,7 +40,9 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -73,11 +73,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.security.VaultHaptics
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.MessageType
 import com.example.domain.model.VaultContact
+import com.example.domain.model.VibrationPattern
 import com.example.ui.components.ChatWallpaperThemeDialog
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.VaultAvatar
@@ -87,9 +89,11 @@ import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultTheme
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -105,22 +109,23 @@ fun ContactProfileScreen(
   onOpenSafetyNumber: () -> Unit,
   onSaveChatTheme: (ChatThemeConfig, Boolean, Uri?) -> Unit,
   onToggleAudioPlay: (ChatMessage) -> Unit,
+  onToggleStar: (String) -> Unit = {},
+  onUpdateVibration: (VibrationPattern) -> Unit = {},
   onSuppressAutoLock: () -> Unit,
   onShowToast: (String) -> Unit,
   modifier: Modifier = Modifier
 ) {
   val palette = VaultTheme.palette
   val context = LocalContext.current
-  var selectedMediaTab by remember { mutableIntStateOf(0) } // 0 Media, 1 Files, 2 Audio
+  var selectedMediaTab by remember { mutableIntStateOf(0) } // 0 Media, 1 Files, 2 Audio, 3 Memories
   var showNicknameDialog by remember { mutableStateOf(false) }
   var showWallpaperDialog by remember { mutableStateOf(false) }
   var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
 
-  val wallpaperPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) pendingWallpaperUri = uri
-  }
+  val wallpaperPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri -> pendingWallpaperUri = uri },
+    onFailure = onShowToast
+  )
 
   val sharedMedia = remember(messages) {
     messages.filter {
@@ -136,6 +141,13 @@ fun ContactProfileScreen(
       !it.isDeleted && !it.isConsumed && !it.isViewOnce &&
         (it.type == MessageType.VOICE || it.type == MessageType.AUDIO)
     }.asReversed()
+  }
+  val starredMemoriesByDate = remember(messages) {
+    val starred = messages.filter { !it.isDeleted && it.isStarred }.sortedByDescending { it.createdAt }
+    groupMessagesByDateLabel(starred)
+  }
+  val starredTotal = remember(starredMemoriesByDate) {
+    starredMemoriesByDate.sumOf { it.second.size }
   }
 
   Column(
@@ -332,6 +344,73 @@ fun ContactProfileScreen(
         }
       }
 
+      // Custom Notification Vibration Pattern selector with live tactile preview
+      item(key = "profile_vibration") {
+        ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                Icons.Rounded.Vibration,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(20.dp)
+              )
+              Spacer(modifier = Modifier.width(8.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Notification Vibration", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text("Tap any pattern to feel a live tactile preview", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+              }
+            }
+            val rows = VibrationPattern.entries.chunked(2)
+            rows.forEach { pair ->
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                pair.forEach { pattern ->
+                  val selected = contact.vibrationPattern == pattern
+                  Surface(
+                    onClick = {
+                      VaultHaptics.preview(context, pattern)
+                      onUpdateVibration(pattern)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                    modifier = Modifier
+                      .weight(1f)
+                      .height(48.dp)
+                      .testTag("vibration_pattern_${pattern.id.lowercase()}")
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.Center,
+                      modifier = Modifier.padding(horizontal = 8.dp)
+                    ) {
+                      Text(
+                        text = pattern.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) palette.accent else TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                      )
+                    }
+                  }
+                }
+                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+              }
+            }
+          }
+        }
+      }
+
       // Shared Media Tabs Header
       item(key = "shared_media_tabs") {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -343,43 +422,44 @@ fun ContactProfileScreen(
           )
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
             val tabs = listOf(
-              Triple(0, "Media (${sharedMedia.size})", Icons.Rounded.Image),
-              Triple(1, "Files (${sharedFiles.size})", Icons.Rounded.Description),
-              Triple(2, "Audio (${sharedAudio.size})", Icons.Rounded.AudioFile)
+              Triple(0, "Media ${sharedMedia.size}", Icons.Rounded.Image),
+              Triple(1, "Files ${sharedFiles.size}", Icons.Rounded.Description),
+              Triple(2, "Audio ${sharedAudio.size}", Icons.Rounded.AudioFile),
+              Triple(3, "Mem. $starredTotal", Icons.Rounded.Star)
             )
             tabs.forEach { (idx, label, icon) ->
               val selected = selectedMediaTab == idx
+              val activeTint = if (idx == 3) VaultAmber else palette.accent
               Surface(
                 onClick = { selectedMediaTab = idx },
                 shape = RoundedCornerShape(12.dp),
-                color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.surface.copy(alpha = 0.7f),
-                border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                color = if (selected) activeTint.copy(alpha = 0.18f) else palette.surface.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, if (selected) activeTint else palette.glassBorder),
                 modifier = Modifier
                   .weight(1f)
                   .height(48.dp)
                   .testTag("shared_tab_$idx")
               ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.Center,
-                  modifier = Modifier.padding(horizontal = 4.dp)
+                Column(
+                  verticalArrangement = Arrangement.Center,
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  modifier = Modifier.padding(horizontal = 2.dp)
                 ) {
                   Icon(
                     icon,
-                    contentDescription = null,
-                    tint = if (selected) palette.accent else TextSecondary,
-                    modifier = Modifier.size(15.dp)
+                    contentDescription = if (idx == 3) "Memories" else label,
+                    tint = if (selected) activeTint else TextSecondary,
+                    modifier = Modifier.size(16.dp)
                   )
-                  Spacer(modifier = Modifier.width(4.dp))
                   Text(
-                    text = label,
+                    text = if (idx == 3) "Memories" else label.substringBefore(" "),
                     style = MaterialTheme.typography.labelSmall.copy(
                       fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     ),
-                    color = if (selected) palette.accent else TextSecondary,
+                    color = if (selected) activeTint else TextSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                   )
@@ -531,6 +611,49 @@ fun ContactProfileScreen(
             }
           }
         }
+
+        3 -> {
+          if (starredMemoriesByDate.isEmpty()) {
+            item(key = "empty_memories") {
+              SharedEmptyCard("No starred memories yet. Long-press any message or photo in chat to star it privately.")
+            }
+          } else {
+            starredMemoriesByDate.forEach { (dateLabel, groupItems) ->
+              item(key = "mem_header_$dateLabel") {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = null,
+                    tint = VaultAmber,
+                    modifier = Modifier.size(14.dp)
+                  )
+                  Text(
+                    text = dateLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = VaultAmber
+                  )
+                  Text(
+                    text = "· ${groupItems.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = TextTertiary
+                  )
+                }
+              }
+              items(groupItems, key = { "mem_${it.id}" }) { msg ->
+                MemoryStarredCard(
+                  message = msg,
+                  contactAlias = contact.alias,
+                  loadDecryptedBitmap = loadDecryptedBitmap,
+                  onUnstar = { onToggleStar(msg.id) }
+                )
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -591,12 +714,8 @@ fun ContactProfileScreen(
       currentConfig = chatTheme,
       pendingPhotoUri = pendingWallpaperUri,
       onPickGalleryPhoto = {
-        runCatching {
-          onSuppressAutoLock()
-          wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }.onFailure {
-          onShowToast("Could not open gallery picker")
-        }
+        onSuppressAutoLock()
+        wallpaperPicker.launch("image/*", "gallery picker")
       },
       onApply = { cfg, shareBoth ->
         onSaveChatTheme(cfg, shareBoth, pendingWallpaperUri)
@@ -664,6 +783,114 @@ private fun SharedEmptyCard(message: String) {
       contentAlignment = Alignment.Center
     ) {
       Text(message, style = MaterialTheme.typography.bodyMedium, color = TextTertiary)
+    }
+  }
+}
+
+private fun groupMessagesByDateLabel(messages: List<ChatMessage>): List<Pair<String, List<ChatMessage>>> {
+  if (messages.isEmpty()) return emptyList()
+  val todayCal = Calendar.getInstance()
+  val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+  val msgCal = Calendar.getInstance()
+  val dateFmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+
+  val linked = linkedMapOf<String, MutableList<ChatMessage>>()
+  for (msg in messages) {
+    msgCal.timeInMillis = msg.createdAt
+    val label = when {
+      msgCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
+        msgCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR) -> "Today"
+      msgCal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
+        msgCal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR) -> "Yesterday"
+      else -> dateFmt.format(Date(msg.createdAt))
+    }
+    linked.getOrPut(label) { mutableListOf() }.add(msg)
+  }
+  return linked.entries.map { it.key to it.value }
+}
+
+@Composable
+private fun MemoryStarredCard(
+  message: ChatMessage,
+  contactAlias: String,
+  loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
+  onUnstar: () -> Unit
+) {
+  val palette = VaultTheme.palette
+  val timeLabel = remember(message.createdAt) {
+    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt))
+  }
+  val bitmap by produceState<Bitmap?>(initialValue = null, message.id) {
+    if (message.type == MessageType.PHOTO && !message.isConsumed && !message.isViewOnce) {
+      value = loadDecryptedBitmap(message)
+    }
+  }
+  Surface(
+    shape = RoundedCornerShape(16.dp),
+    color = palette.surface.copy(alpha = 0.88f),
+    border = BorderStroke(0.75.dp, VaultAmber.copy(alpha = 0.35f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("memory_card_${message.id}")
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(12.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      if (message.type == MessageType.PHOTO && bitmap != null) {
+        Image(
+          bitmap = bitmap!!.asImageBitmap(),
+          contentDescription = "Starred encrypted photo",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(56.dp)
+            .clip(RoundedCornerShape(10.dp))
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+      }
+      Column(modifier = Modifier.weight(1f)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = if (message.isOutgoing) "You" else contactAlias,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.accent
+          )
+          Text(
+            text = timeLabel,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = TextTertiary
+          )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
+        val preview = when (message.type) {
+          MessageType.PHOTO -> "Encrypted photo"
+          MessageType.VIDEO -> "Encrypted video"
+          MessageType.VOICE -> "Voice note · ${(message.mediaDurationMs / 1000L).coerceAtLeast(1L)}s"
+          MessageType.AUDIO -> AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType).name
+          MessageType.FILE -> AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType).name
+          else -> message.decryptedBody
+        }
+        Text(
+          text = preview,
+          style = MaterialTheme.typography.bodyMedium,
+          color = TextPrimary,
+          maxLines = 4,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
+      IconButton(
+        onClick = onUnstar,
+        modifier = Modifier.testTag("memory_unstar_${message.id}")
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Star,
+          contentDescription = "Remove from Memories",
+          tint = VaultAmber,
+          modifier = Modifier.size(20.dp)
+        )
+      }
     }
   }
 }

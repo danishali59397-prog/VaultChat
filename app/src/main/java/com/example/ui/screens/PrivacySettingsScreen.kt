@@ -22,17 +22,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Password
 import androidx.compose.material.icons.rounded.PhonelinkLock
 import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -64,17 +68,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import com.example.R
+import com.example.core.media.rememberSafeMediaPicker
 import com.example.core.perf.LocalDevicePerf
+import com.example.core.security.StealthNotificationHelper
 import com.example.data.local.VaultSecuritySettings
+import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.StatusPrivacyMode
+import com.example.domain.model.StealthNotificationConfig
+import com.example.domain.model.StealthNotificationPreset
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.ui.components.ChatWallpaperThemeDialog
@@ -117,6 +128,18 @@ fun PrivacySettingsScreen(
   onUpdateDuressPin: (String, (Boolean) -> Unit) -> Unit,
   onUpdateChatVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onClearDuressPin: () -> Unit,
+  onSelectDisguiseMode: (AppDisguiseMode) -> Unit = {},
+  onToggleCalculatorLock: (Boolean) -> Unit = {},
+  onUpdateDecoyPin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+  onClearDecoyPin: () -> Unit = {},
+  onTogglePanicWipeEnabled: (Boolean) -> Unit = {},
+  onUpdatePanicCode: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+  onClearPanicCode: () -> Unit = {},
+  onSaveStealthNotifConfig: (StealthNotificationConfig) -> Unit = {},
+  onPreviewStealthNotif: (StealthNotificationConfig) -> Unit = {},
+  onOpenPersonalVault: () -> Unit = {},
+  onOpenStorageData: () -> Unit = {},
+  isDecoySession: Boolean = false,
   onFlushRelayQueue: () -> Unit,
   onLockNow: () -> Unit,
   onPanicWipe: () -> Unit,
@@ -125,19 +148,37 @@ fun PrivacySettingsScreen(
 ) {
   val palette = VaultTheme.palette
   val perf = LocalDevicePerf.current
+  val context = LocalContext.current
   var showChangePinDialog by remember { mutableStateOf(false) }
   var showDuressPinDialog by remember { mutableStateOf(false) }
   var showChatVaultPinDialog by remember { mutableStateOf(false) }
+  var showDecoyPinDialog by remember { mutableStateOf(false) }
+  var showPanicCodeDialog by remember { mutableStateOf(false) }
   var showStatusPrivacyDialog by remember { mutableStateOf(false) }
   var showWipeConfirmDialog by remember { mutableStateOf(false) }
   var showChatCustomizationDialog by remember { mutableStateOf(false) }
   var pendingGlobalWallpaperUri by remember { mutableStateOf<Uri?>(null) }
-
-  val globalWallpaperPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia()
-  ) { uri ->
-    if (uri != null) pendingGlobalWallpaperUri = uri
+  var pendingStealthPreviewConfig by remember { mutableStateOf<StealthNotificationConfig?>(null) }
+  var stealthCustomDraft by remember(settings.stealthNotification.customText) {
+    mutableStateOf(settings.stealthNotification.customText)
   }
+
+  val notifPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    val pending = pendingStealthPreviewConfig
+    pendingStealthPreviewConfig = null
+    if (granted && pending != null) {
+      onPreviewStealthNotif(pending)
+    } else if (!granted) {
+      onShowToast("Notification permission denied")
+    }
+  }
+
+  val globalWallpaperPicker = rememberSafeMediaPicker(
+    onUriSelected = { uri -> pendingGlobalWallpaperUri = uri },
+    onFailure = onShowToast
+  )
 
   LazyColumn(
     modifier = modifier
@@ -288,6 +329,221 @@ fun PrivacySettingsScreen(
       }
     }
 
+    // App Disguise & Stealth Suite (Hidden when unlocked via Decoy PIN)
+    if (!isDecoySession) {
+      item(key = "app_disguise_stealth") {
+        ObsidianGlassCard(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(20.dp),
+          accentBorder = VaultEmerald.copy(alpha = 0.35f)
+        ) {
+          Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.Calculate, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(20.dp))
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("App Disguise & Stealth", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+              "Switching icon & name refreshes your home launcher (may briefly close the app for ~1 second).",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextTertiary
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            val aliasRows = AppDisguiseMode.entries.chunked(2)
+            aliasRows.forEachIndexed { idx, pair ->
+              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pair.forEach { mode ->
+                  val selected = settings.disguiseMode == mode
+                  Surface(
+                    onClick = { onSelectDisguiseMode(mode) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (selected) VaultEmerald.copy(alpha = 0.16f) else palette.voidBg.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, if (selected) VaultEmerald else palette.glassBorder),
+                    modifier = Modifier.weight(1f).testTag("disguise_mode_${mode.id}")
+                  ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                      Text(
+                        mode.launcherLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (selected) VaultEmerald else TextPrimary
+                      )
+                      Text(
+                        mode.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextTertiary,
+                        maxLines = 1
+                      )
+                    }
+                  }
+                }
+              }
+              if (idx == 0) Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Calculator Lock Screen", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text("Show working calculator; type PIN + '=' to unlock", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+              }
+              Switch(
+                checked = settings.calculatorLockEnabled,
+                onCheckedChange = onToggleCalculatorLock,
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultEmerald),
+                modifier = Modifier.testTag("calculator_lock_switch")
+              )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsActionRow(
+              icon = Icons.Rounded.EnhancedEncryption,
+              title = "Personal Vault (Hidden Media & Notes)",
+              subtitle = "AES-256-GCM photos, videos, private notes & safe links",
+              tint = VaultEmerald,
+              onClick = onOpenPersonalVault,
+              modifier = Modifier.testTag("open_personal_vault_row")
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsActionRow(
+              icon = Icons.Rounded.Key,
+              title = "Decoy PIN (Fake Empty Vault)",
+              subtitle = if (settings.hasDecoyPin) "Armed — opens empty decoy session without deleting data" else "Optional separate code that shows an empty vault",
+              tint = if (settings.hasDecoyPin) VaultAmber else TextSecondary,
+              onClick = { showDecoyPinDialog = true },
+              modifier = Modifier.testTag("decoy_pin_row")
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("5-Tap Emergency Panic Wipe", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text("Tap lock screen header 5× fast to shred vault & rotate keys", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+              }
+              Switch(
+                checked = settings.panicWipeEnabled,
+                onCheckedChange = onTogglePanicWipeEnabled,
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultCrimson),
+                modifier = Modifier.testTag("panic_wipe_toggle_switch")
+              )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsActionRow(
+              icon = Icons.Rounded.WarningAmber,
+              title = "Custom Panic Code (Calculator/Lock)",
+              subtitle = if (settings.hasPanicCode) "Armed — wipes immediately when entered" else "Optional 4–8 digit emergency shred code",
+              tint = if (settings.hasPanicCode) VaultCrimson else TextSecondary,
+              onClick = { showPanicCodeDialog = true },
+              modifier = Modifier.testTag("panic_code_row")
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Row(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                  Text("Stealth Disguise Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                  Text("Hide app name, sender, and previews behind neutral text", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+                }
+              }
+              Switch(
+                checked = settings.stealthNotification.enabled,
+                onCheckedChange = { enabled ->
+                  onSaveStealthNotifConfig(settings.stealthNotification.copy(enabled = enabled))
+                },
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+                modifier = Modifier.testTag("stealth_notif_switch")
+              )
+            }
+
+            if (settings.stealthNotification.enabled) {
+              Spacer(modifier = Modifier.height(8.dp))
+              val presets = StealthNotificationPreset.entries.chunked(2)
+              presets.forEachIndexed { pIdx, pair ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                  pair.forEach { preset ->
+                    val selected = settings.stealthNotification.preset == preset
+                    Surface(
+                      onClick = {
+                        onSaveStealthNotifConfig(settings.stealthNotification.copy(preset = preset))
+                      },
+                      shape = RoundedCornerShape(10.dp),
+                      color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.voidBg.copy(alpha = 0.5f),
+                      border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                      modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                      Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp)) {
+                        Text(
+                          preset.text,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = if (selected) palette.accent else TextSecondary,
+                          maxLines = 1
+                        )
+                      }
+                    }
+                  }
+                }
+                if (pIdx == 0) Spacer(modifier = Modifier.height(6.dp))
+              }
+              if (settings.stealthNotification.preset == StealthNotificationPreset.CUSTOM) {
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                  value = stealthCustomDraft,
+                  onValueChange = { next ->
+                    stealthCustomDraft = next.take(64)
+                    onSaveStealthNotifConfig(settings.stealthNotification.copy(customText = stealthCustomDraft))
+                  },
+                  label = { Text("Neutral notification text") },
+                  singleLine = true,
+                  colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.accent,
+                    unfocusedBorderColor = palette.glassBorder,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary
+                  ),
+                  shape = RoundedCornerShape(12.dp),
+                  modifier = Modifier.fillMaxWidth()
+                )
+              }
+              Spacer(modifier = Modifier.height(8.dp))
+              TextButton(
+                onClick = {
+                  val cfg = settings.stealthNotification
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !StealthNotificationHelper.hasNotificationPermission(context)
+                  ) {
+                    pendingStealthPreviewConfig = cfg
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  } else {
+                    onPreviewStealthNotif(cfg)
+                  }
+                },
+                modifier = Modifier.testTag("preview_stealth_notif_button")
+              ) {
+                Text("Preview Disguise Notification", color = palette.accent)
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Active Identity & Keystore status
     item(key = "identity_card") {
       ObsidianGlassCard(
@@ -353,7 +609,7 @@ fun PrivacySettingsScreen(
           Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
           Spacer(modifier = Modifier.height(12.dp))
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AutoDestructTimer.entries.forEach { timer ->
+            AutoDestructTimer.quickChoices.forEach { timer ->
               val selected = settings.defaultTimer == timer
               Surface(
                 onClick = { onSelectDefaultTimer(timer) },
@@ -599,6 +855,15 @@ fun PrivacySettingsScreen(
             onLockNow,
             Modifier.testTag("lock_now_row")
           )
+          Spacer(modifier = Modifier.height(6.dp))
+          SettingsActionRow(
+            Icons.Rounded.Storage,
+            "Storage & Data",
+            "Per-chat MB usage, Data Saver & encrypted .vault backup",
+            VaultEmerald,
+            onOpenStorageData,
+            Modifier.testTag("storage_data_row")
+          )
         }
       }
     }
@@ -694,6 +959,56 @@ fun PrivacySettingsScreen(
     )
   }
 
+  if (showDecoyPinDialog) {
+    PinEntryDialog(
+      title = "Set Decoy PIN (Fake Vault)",
+      description = "Entering this 4–8 digit code opens a clean empty Decoy Vault without erasing your real chats or media.",
+      confirmLabel = stringResource(R.string.settings_save),
+      errorMismatch = "Code must be 4–8 digits and differ from your Vault/Duress/Panic codes",
+      minLength = 4,
+      maxLength = 8,
+      showClearAction = settings.hasDecoyPin,
+      onClear = {
+        showDecoyPinDialog = false
+        onClearDecoyPin()
+      },
+      onDismiss = { showDecoyPinDialog = false },
+      onSubmit = { pin, onFail ->
+        onUpdateDecoyPin(pin) { ok ->
+          if (ok) {
+            showDecoyPinDialog = false
+            onShowToast("Decoy PIN armed")
+          } else onFail()
+        }
+      }
+    )
+  }
+
+  if (showPanicCodeDialog) {
+    PinEntryDialog(
+      title = "Custom Panic Wipe Code",
+      description = "Entering this 4–8 digit code followed by '=' on Calculator (or on the Lock Screen if 4 digits) immediately shreds all local data and rotates keys.",
+      confirmLabel = stringResource(R.string.settings_save),
+      errorMismatch = "Code must be 4–8 digits and differ from your Vault/Decoy codes",
+      minLength = 4,
+      maxLength = 8,
+      showClearAction = settings.hasPanicCode,
+      onClear = {
+        showPanicCodeDialog = false
+        onClearPanicCode()
+      },
+      onDismiss = { showPanicCodeDialog = false },
+      onSubmit = { code, onFail ->
+        onUpdatePanicCode(code) { ok ->
+          if (ok) {
+            showPanicCodeDialog = false
+            onShowToast("Panic Code armed")
+          } else onFail()
+        }
+      }
+    )
+  }
+
   if (showWipeConfirmDialog) {
     AlertDialog(
       onDismissRequest = { showWipeConfirmDialog = false },
@@ -722,12 +1037,8 @@ fun PrivacySettingsScreen(
       currentConfig = globalChatTheme,
       pendingPhotoUri = pendingGlobalWallpaperUri,
       onPickGalleryPhoto = {
-        runCatching {
-          onSuppressAutoLock()
-          globalWallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }.onFailure {
-          onShowToast("Could not open gallery picker")
-        }
+        onSuppressAutoLock()
+        globalWallpaperPicker.launch("image/*", "gallery picker")
       },
       onApply = { cfg, _ ->
         onSaveGlobalChatTheme(cfg, pendingGlobalWallpaperUri)
@@ -818,6 +1129,8 @@ private fun PinEntryDialog(
   description: String,
   confirmLabel: String,
   errorMismatch: String,
+  minLength: Int = 4,
+  maxLength: Int = 4,
   showClearAction: Boolean = false,
   onClear: (() -> Unit)? = null,
   onDismiss: () -> Unit,
@@ -838,12 +1151,12 @@ private fun PinEntryDialog(
         OutlinedTextField(
           value = pin,
           onValueChange = { next ->
-            if (next.length <= 4 && next.all(Char::isDigit)) {
+            if (next.length <= maxLength && next.all(Char::isDigit)) {
               pin = next
               error = null
             }
           },
-          label = { Text("4-digit PIN") },
+          label = { Text(if (minLength == maxLength) "$minLength-digit PIN" else "$minLength–$maxLength digit code") },
           singleLine = true,
           visualTransformation = PasswordVisualTransformation(),
           keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
@@ -873,7 +1186,9 @@ private fun PinEntryDialog(
     },
     confirmButton = {
       TextButton(onClick = {
-        if (pin.length != 4) error = "Enter exactly 4 digits" else onSubmit(pin) { error = errorMismatch }
+        if (pin.length !in minLength..maxLength) {
+          error = if (minLength == maxLength) "Enter exactly $minLength digits" else "Enter $minLength–$maxLength digits"
+        } else onSubmit(pin) { error = errorMismatch }
       }) {
         Text(confirmLabel, color = palette.accent)
       }

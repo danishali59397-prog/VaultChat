@@ -4,12 +4,15 @@ import androidx.compose.runtime.Immutable
 
 enum class AutoDestructTimer(val seconds: Long, val label: String, val shortLabel: String) {
   OFF(0L, "Off", "Off"),
+  THIRTY_SEC(30L, "30 seconds", "30s"),
   FIVE_MIN(300L, "5 minutes", "5m"),
   ONE_HOUR(3600L, "1 hour", "1h"),
   TWENTY_FOUR_HOURS(86400L, "24 hours", "24h"),
   SEVEN_DAYS(604800L, "7 days", "7d");
 
   companion object {
+    val quickChoices: List<AutoDestructTimer> = listOf(OFF, THIRTY_SEC, ONE_HOUR, TWENTY_FOUR_HOURS)
+
     fun fromSeconds(seconds: Long): AutoDestructTimer =
       entries.firstOrNull { it.seconds == seconds }
         ?: if (seconds == 60L) FIVE_MIN else OFF
@@ -59,6 +62,7 @@ enum class MessageType {
 }
 
 enum class DeliveryState(val label: String) {
+  QUEUED_OFFLINE("Queued"),
   SENDING("Sending…"),
   SEALED_LOCAL("Encrypted"),
   RELAYED_PURGED("Delivered"),
@@ -183,6 +187,79 @@ enum class StickerBorderStyle(val label: String) {
   AMBER_GOLD("Gold Foil")
 }
 
+enum class VibrationPattern(
+  val id: String,
+  val label: String,
+  val description: String,
+  val timings: LongArray
+) {
+  DEFAULT("DEFAULT", "Default", "Standard single alert pulse", longArrayOf(0L, 110L)),
+  DOUBLE_PULSE("DOUBLE_PULSE", "Double Pulse", "Two crisp quick taps", longArrayOf(0L, 70L, 70L, 70L)),
+  HEARTBEAT("HEARTBEAT", "Heartbeat", "Soft lub-dub double beat", longArrayOf(0L, 90L, 80L, 140L, 260L, 90L, 80L, 140L)),
+  SOFT_TAP("SOFT_TAP", "Soft Tap", "Ultra-subtle whisper tap", longArrayOf(0L, 38L)),
+  SILENT("SILENT", "Silent", "No vibration for this chat", longArrayOf());
+
+  companion object {
+    fun fromId(id: String?): VibrationPattern =
+      entries.firstOrNull { it.id == id } ?: DEFAULT
+  }
+}
+
+@Immutable
+data class BucketListItem(
+  val id: String,
+  val text: String,
+  val isDone: Boolean = false,
+  val createdAt: Long = System.currentTimeMillis()
+) {
+  companion object {
+    fun listToJson(items: List<BucketListItem>): String {
+      val arr = org.json.JSONArray()
+      items.forEach { item ->
+        val obj = org.json.JSONObject()
+        obj.put("id", item.id)
+        obj.put("text", item.text)
+        obj.put("done", item.isDone)
+        obj.put("at", item.createdAt)
+        arr.put(obj)
+      }
+      return arr.toString()
+    }
+
+    fun listFromJson(raw: String?): List<BucketListItem> {
+      if (raw.isNullOrBlank()) return emptyList()
+      return runCatching {
+        val arr = org.json.JSONArray(raw)
+        buildList(arr.length()) {
+          for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            add(
+              BucketListItem(
+                id = obj.optString("id"),
+                text = obj.optString("text"),
+                isDone = obj.optBoolean("done", false),
+                createdAt = obj.optLong("at", 0L)
+              )
+            )
+          }
+        }.filter { it.id.isNotBlank() && it.text.isNotBlank() }
+      }.getOrDefault(emptyList())
+    }
+  }
+}
+
+@Immutable
+data class ChatStorageSummary(
+  val contactId: String,
+  val alias: String,
+  val messageCount: Int,
+  val mediaCount: Int,
+  val mediaBytes: Long,
+  val estimatedTextBytes: Long
+) {
+  val totalBytes: Long get() = mediaBytes + estimatedTextBytes
+}
+
 @Immutable
 data class VaultContact(
   val vaultId: String,
@@ -195,7 +272,9 @@ data class VaultContact(
   val isHidden: Boolean = false,
   val draftText: String = "",
   val isAccepted: Boolean = false,
-  val isMutual: Boolean = false
+  val isMutual: Boolean = false,
+  val vibrationPattern: VibrationPattern = VibrationPattern.DEFAULT,
+  val bucketList: List<BucketListItem> = emptyList()
 ) {
   val isMutualSavedAndAccepted: Boolean
     get() = isAccepted && isMutual
@@ -244,7 +323,9 @@ data class ChatMessage(
   val scheduledFor: Long? = null,
   val isScheduledPending: Boolean = false,
   val isEdited: Boolean = false,
-  val isDeleted: Boolean = false
+  val isDeleted: Boolean = false,
+  val isQueuedOffline: Boolean = false,
+  val isSilent: Boolean = false
 )
 
 @Immutable

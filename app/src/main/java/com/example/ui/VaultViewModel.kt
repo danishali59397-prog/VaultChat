@@ -7,13 +7,18 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.backup.VaultBackupManager
 import com.example.core.crypto.CryptoEngine
 import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.media.SoundEmojiEngine
 import com.example.core.media.StickerProcessor
 import com.example.core.media.VoiceNoteManager
+import com.example.core.network.NetworkMonitor
 import com.example.core.perf.DevicePerfProfile
+import com.example.core.security.AppDisguiseManager
+import com.example.core.security.StealthNotificationHelper
 import com.example.data.VaultRepository
+import com.example.data.local.PersonalVaultStore
 import com.example.data.local.PinCheckResult
 import com.example.data.local.VaultDatabase
 import com.example.data.local.VaultPreferences
@@ -21,20 +26,26 @@ import com.example.data.local.VaultSecuritySettings
 import com.example.data.transport.LocalHybridRelayRepository
 import com.example.data.transport.LocalOnlyRealTimeTransport
 import com.example.data.transport.TransportConnectionState
+import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ChatStorageSummary
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.MastiCard
+import com.example.domain.model.PersonalVaultMedia
+import com.example.domain.model.PersonalVaultState
 import com.example.domain.model.RapidFirePoll
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StatusPrivacyMode
+import com.example.domain.model.StealthNotificationConfig
 import com.example.domain.model.StickerBorderStyle
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
+import com.example.domain.model.VibrationPattern
 import com.example.domain.model.VoiceSpeed
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
@@ -50,11 +61,46 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+data class VoicePreviewState(
+  val contactId: String,
+  val bytes: ByteArray,
+  val durationMs: Long,
+  val waveform: List<Float>,
+  val isViewOnce: Boolean,
+  val isPlaying: Boolean = false,
+  val progress: Float = 0f
+) {
+  override fun equals(other: Any?): Boolean {
+    if (this === other) return true
+    if (other !is VoicePreviewState) return false
+    return contactId == other.contactId &&
+      durationMs == other.durationMs &&
+      isViewOnce == other.isViewOnce &&
+      isPlaying == other.isPlaying &&
+      progress == other.progress &&
+      waveform == other.waveform &&
+      bytes.contentEquals(other.bytes)
+  }
+
+  override fun hashCode(): Int {
+    var result = contactId.hashCode()
+    result = 31 * result + durationMs.hashCode()
+    result = 31 * result + isViewOnce.hashCode()
+    result = 31 * result + isPlaying.hashCode()
+    result = 31 * result + progress.hashCode()
+    result = 31 * result + waveform.hashCode()
+    result = 31 * result + bytes.contentHashCode()
+    return result
+  }
+}
 
 sealed interface LockUiState {
   data object Initializing : LockUiState
@@ -70,16 +116,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val database = VaultDatabase.getInstance(application)
   private val vaultDao = database.vaultDao()
   private val mediaStore = EncryptedMediaStore(application, cryptoEngine)
+  private val personalVaultStore = PersonalVaultStore(application, cryptoEngine, mediaStore)
   private val preferences = VaultPreferences(application, cryptoEngine)
   private val relayRepository = LocalHybridRelayRepository(vaultDao)
   private val realTimeTransport = LocalOnlyRealTimeTransport(application, relayRepository)
+  private val networkMonitor = NetworkMonitor(application)
+  private val backupManager = VaultBackupManager(application, vaultDao, cryptoEngine, preferences)
   private val repository = VaultRepository(
     vaultDao = vaultDao,
     cryptoEngine = cryptoEngine,
     mediaStore = mediaStore,
+    personalVaultStore = personalVaultStore,
     preferences = preferences,
     relayRepository = relayRepository,
-    realTimeTransport = realTimeTransport
+    realTimeTransport = realTimeTransport,
+    networkMonitor = networkMonitor,
+    backupManager = backupManager
   )
   private val voiceNoteManager = VoiceNoteManager(application)
   private val soundEmojiEngine = SoundEmojiEngine(application)
@@ -88,6 +140,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecuritySettings())
 
   val connectionState: StateFlow<TransportConnectionState> = repository.connectionState
+  val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
 
   val conversations: StateFlow<List<ConversationSummary>> = repository.visibleConversations
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -113,6 +166,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   val globalChatTheme: StateFlow<ChatThemeConfig> = repository.globalChatTheme
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatThemeConfig())
 
+  val personalVaultState: StateFlow<PersonalVaultState> = repository.personalVaultState
+
+  private val _storageSummaries = MutableStateFlow<List<ChatStorageSummary>>(emptyList())
+  val storageSummaries: StateFlow<List<ChatStorageSummary>> = _storageSummaries.asStateFlow()
+
+  private val _isDecoySession = MutableStateFlow(false)
+  val isDecoySession: StateFlow<Boolean> = _isDecoySession.asStateFlow()
+
   private val _lockState = MutableStateFlow<LockUiState>(LockUiState.Initializing)
   val lockState: StateFlow<LockUiState> = _lockState.asStateFlow()
 
@@ -122,6 +183,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _isVoiceLocked = MutableStateFlow(false)
   val isVoiceLocked: StateFlow<Boolean> = _isVoiceLocked.asStateFlow()
 
+  private val _isRecordingPaused = MutableStateFlow(false)
+  val isRecordingPaused: StateFlow<Boolean> = _isRecordingPaused.asStateFlow()
+
+  private val _voicePreview = MutableStateFlow<VoicePreviewState?>(null)
+  val voicePreview: StateFlow<VoicePreviewState?> = _voicePreview.asStateFlow()
+
   private val _recordingWaveform = MutableStateFlow<List<Float>>(emptyList())
   val recordingWaveform: StateFlow<List<Float>> = _recordingWaveform.asStateFlow()
 
@@ -130,6 +197,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _playingMessageId = MutableStateFlow<String?>(null)
   val playingMessageId: StateFlow<String?> = _playingMessageId.asStateFlow()
+
+  private val _playbackProgress = MutableStateFlow(0f)
+  val playbackProgress: StateFlow<Float> = _playbackProgress.asStateFlow()
 
   private val _voiceSpeed = MutableStateFlow(VoiceSpeed.X1)
   val voiceSpeed: StateFlow<VoiceSpeed> = _voiceSpeed.asStateFlow()
@@ -141,8 +211,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   val wipeUnlockedSignal: SharedFlow<Unit> = _wipeUnlockedSignal.asSharedFlow()
 
   private var amplitudeJob: Job? = null
+  private var playbackProgressJob: Job? = null
   private var draftJob: Job? = null
-  private var recordingStartedAtMs: Long = 0L
 
   @Volatile
   private var backgroundedAtMs: Long = 0L
@@ -157,6 +227,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       repository.initializeIdentity()
       repository.purgeExpiredMessages()
       repository.dispatchDueScheduledMessages()
+      if (networkMonitor.isCurrentlyOnline()) {
+        val flushed = repository.flushOfflineOutbox()
+        if (flushed > 0) _toastEvents.tryEmit("$flushed queued message(s) sent")
+      }
       val current = repository.settings.first()
       if (_lockState.value is LockUiState.Initializing) {
         _lockState.value = if (current.hasVaultPin) {
@@ -166,7 +240,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
+    observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
+  }
+
+  private fun observeConnectivityForOutbox() {
+    viewModelScope.launch {
+      networkMonitor.isOnline
+        .drop(1)
+        .filter { it }
+        .collect {
+          val flushed = repository.flushOfflineOutbox()
+          if (flushed > 0) {
+            _toastEvents.tryEmit("Back online · $flushed queued message(s) sent")
+          }
+          val schedSent = repository.dispatchDueScheduledMessages()
+          if (schedSent > 0) {
+            _toastEvents.tryEmit("$schedSent scheduled encrypted message sent")
+          }
+        }
+    }
   }
 
   private fun startBackgroundMaintenanceLoop() {
@@ -174,9 +267,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       while (isActive) {
         delay(5_000L)
         repository.purgeExpiredMessages()
-        val sent = repository.dispatchDueScheduledMessages()
-        if (sent > 0) {
-          _toastEvents.tryEmit("$sent scheduled encrypted message sent")
+        if (networkMonitor.isCurrentlyOnline()) {
+          val flushed = repository.flushOfflineOutbox()
+          if (flushed > 0) {
+            _toastEvents.tryEmit("$flushed queued message(s) sent")
+          }
+          val sent = repository.dispatchDueScheduledMessages()
+          if (sent > 0) {
+            _toastEvents.tryEmit("$sent scheduled encrypted message sent")
+          }
         }
       }
     }
@@ -220,18 +319,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun unlockViaBiometric() {
     if (_lockState.value is LockUiState.Locked) {
       backgroundedAtMs = 0L
+      _isDecoySession.value = false
       _lockState.value = LockUiState.Unlocked
     }
   }
 
   fun lockVaultNow() {
     stopAmplitudePolling()
+    stopPlaybackProgressPolling()
+    discardVoicePreview()
     voiceNoteManager.release()
     _isRecordingVoice.value = false
     _isVoiceLocked.value = false
+    _isRecordingPaused.value = false
     _recordingWaveform.value = emptyList()
     _recordingElapsedSec.value = 0
     _playingMessageId.value = null
+    _playbackProgress.value = 0f
+    _isDecoySession.value = false
     decryptedBitmapCache.evictAll()
     _lockState.value = if (settings.value.hasVaultPin) {
       LockUiState.Locked()
@@ -272,14 +377,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         } else {
           viewModelScope.launch {
             when (repository.checkPin(updated)) {
-              PinCheckResult.UNLOCKED -> _lockState.value = LockUiState.Unlocked
-              PinCheckResult.DURESS_WIPE -> {
-                stopAmplitudePolling()
-                voiceNoteManager.release()
-                decryptedBitmapCache.evictAll()
-                repository.executePanicWipe(isDuressTrigger = true)
-                _wipeUnlockedSignal.tryEmit(Unit)
+              PinCheckResult.UNLOCKED -> {
+                _isDecoySession.value = false
                 _lockState.value = LockUiState.Unlocked
+              }
+              PinCheckResult.DECOY_UNLOCK -> {
+                _isDecoySession.value = true
+                _lockState.value = LockUiState.Unlocked
+              }
+              PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
+                performEmergencyWipeInternal(isDuressTrigger = true)
               }
               PinCheckResult.INVALID -> {
                 val attempts = current.failedAttempts + 1
@@ -294,6 +401,55 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
       else -> Unit
+    }
+  }
+
+  fun submitCalculatorSecretCode(rawDigits: String, onNotSecret: () -> Unit) {
+    if (rawDigits.length !in 4..8 || !rawDigits.all(Char::isDigit)) {
+      onNotSecret()
+      return
+    }
+    viewModelScope.launch {
+      when (repository.checkPin(rawDigits)) {
+        PinCheckResult.UNLOCKED -> {
+          _isDecoySession.value = false
+          _lockState.value = LockUiState.Unlocked
+        }
+        PinCheckResult.DECOY_UNLOCK -> {
+          _isDecoySession.value = true
+          _lockState.value = LockUiState.Unlocked
+        }
+        PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
+          performEmergencyWipeInternal(isDuressTrigger = true)
+        }
+        PinCheckResult.INVALID -> onNotSecret()
+      }
+    }
+  }
+
+  fun triggerPanicWipeFromHeader() {
+    if (!settings.value.panicWipeEnabled) return
+    viewModelScope.launch {
+      performEmergencyWipeInternal(isDuressTrigger = true)
+      _toastEvents.tryEmit("Emergency wipe complete")
+    }
+  }
+
+  private suspend fun performEmergencyWipeInternal(isDuressTrigger: Boolean) {
+    stopAmplitudePolling()
+    stopPlaybackProgressPolling()
+    discardVoicePreview()
+    voiceNoteManager.release()
+    decryptedBitmapCache.evictAll()
+    _isDecoySession.value = false
+    repository.executePanicWipe(isDuressTrigger = isDuressTrigger)
+    _wipeUnlockedSignal.tryEmit(Unit)
+    _lockState.value = if (isDuressTrigger) {
+      LockUiState.Unlocked
+    } else if (settings.value.hasVaultPin) {
+      LockUiState.Locked()
+    } else {
+      LockUiState.SetupPin()
     }
   }
 
@@ -332,11 +488,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     contactId: String,
     text: String,
     replyToId: String? = null,
-    replyPreview: String? = null
+    replyPreview: String? = null,
+    isSilent: Boolean = false
   ) {
     draftJob?.cancel()
     viewModelScope.launch {
-      repository.sendTextMessage(contactId, text, replyToId, replyPreview)
+      repository.sendTextMessage(contactId, text, replyToId, replyPreview, isSilent = isSilent)
+      if (isSilent) _toastEvents.tryEmit("Sent silently · no sound/vibration")
     }
   }
 
@@ -397,6 +555,111 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.setContactHidden(contactId, hidden)
       _toastEvents.tryEmit(if (hidden) "Chat moved to hidden Vault" else "Chat restored to Inbox")
+    }
+  }
+
+  fun updateContactVibration(vaultId: String, pattern: VibrationPattern) {
+    viewModelScope.launch {
+      repository.updateContactVibration(vaultId, pattern)
+      _toastEvents.tryEmit("Vibration set to ${pattern.label}")
+    }
+  }
+
+  fun addBucketItem(contactId: String, text: String) {
+    viewModelScope.launch {
+      val res = repository.addBucketListItem(contactId, text)
+      if (res.isFailure) _toastEvents.tryEmit("Could not add bucket list item")
+    }
+  }
+
+  fun toggleBucketItem(contactId: String, itemId: String) {
+    viewModelScope.launch { repository.toggleBucketListItem(contactId, itemId) }
+  }
+
+  fun deleteBucketItem(contactId: String, itemId: String) {
+    viewModelScope.launch { repository.deleteBucketListItem(contactId, itemId) }
+  }
+
+  fun batchDeleteMessages(ids: List<String>) {
+    viewModelScope.launch {
+      ids.forEach { decryptedBitmapCache.remove(it) }
+      val count = repository.batchDeleteMessages(ids)
+      _toastEvents.tryEmit("Deleted $count message(s)")
+    }
+  }
+
+  fun batchStarMessages(ids: List<String>, starred: Boolean) {
+    viewModelScope.launch {
+      repository.batchStarMessages(ids, starred)
+      _toastEvents.tryEmit(if (starred) "Starred ${ids.size} message(s)" else "Removed stars")
+    }
+  }
+
+  fun forwardMessages(targetContactId: String, targetAlias: String, messages: List<ChatMessage>) {
+    viewModelScope.launch {
+      val res = repository.forwardMessagesToContact(targetContactId, messages)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit("Forwarded ${res.getOrDefault(0)} message(s) to $targetAlias")
+      } else {
+        _toastEvents.tryEmit("Could not forward selected messages")
+      }
+    }
+  }
+
+  fun sendDoodleSticker(contactId: String, bytes: ByteArray) {
+    viewModelScope.launch {
+      val res = repository.sendCustomStickerBytes(contactId, bytes)
+      if (res.isFailure) _toastEvents.tryEmit("Could not encrypt doodle sticker")
+    }
+  }
+
+  fun refreshStorageBreakdown() {
+    viewModelScope.launch {
+      _storageSummaries.value = repository.computeStorageBreakdown()
+    }
+  }
+
+  fun clearChatMediaOnly(contactId: String, alias: String) {
+    viewModelScope.launch {
+      decryptedBitmapCache.evictAll()
+      val count = repository.clearChatMediaOnly(contactId)
+      _storageSummaries.value = repository.computeStorageBreakdown()
+      _toastEvents.tryEmit(if (count > 0) "Cleared $count media item(s) from $alias · text kept" else "No media to clear in $alias")
+    }
+  }
+
+  fun setDataSaverEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setDataSaverEnabled(enabled)
+      _toastEvents.tryEmit(if (enabled) "Data Saver enabled on mobile data" else "Data Saver disabled")
+    }
+  }
+
+  fun exportVaultBackup(targetUri: Uri, password: String, onDone: (Boolean) -> Unit = {}) {
+    viewModelScope.launch {
+      val res = repository.exportBackup(targetUri, password)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit("Encrypted .vault backup exported (${res.getOrDefault(0)} msgs)")
+        onDone(true)
+      } else {
+        _toastEvents.tryEmit(res.exceptionOrNull()?.message ?: "Could not export backup")
+        onDone(false)
+      }
+    }
+  }
+
+  fun restoreVaultBackup(sourceUri: Uri, password: String, onDone: (Boolean) -> Unit = {}) {
+    viewModelScope.launch {
+      val res = repository.restoreBackup(sourceUri, password)
+      if (res.isSuccess) {
+        val stats = res.getOrThrow()
+        _storageSummaries.value = repository.computeStorageBreakdown()
+        _toastEvents.tryEmit("Restored ${stats.contactsRestored} chats & ${stats.messagesRestored} msgs")
+        onDone(true)
+      } else {
+        _toastEvents.tryEmit(res.exceptionOrNull()?.message ?: "Could not restore backup")
+        onDone(false)
+      }
     }
   }
 
@@ -605,40 +868,135 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun startOrStopVoiceRecording(contactId: String, isViewOnce: Boolean) {
     if (_isRecordingVoice.value) {
-      stopAmplitudePolling()
-      val waveformSnapshot = _recordingWaveform.value
-      val recorded = voiceNoteManager.stopRecordingAndReadBytes()
-      _isRecordingVoice.value = false
+      finishRecordingForPreview(contactId, isViewOnce)
+    } else {
+      startVoiceRecording()
+    }
+  }
+
+  fun startVoiceRecording() {
+    discardVoicePreview()
+    stopPlaybackProgressPolling()
+    voiceNoteManager.stopPlayback()
+    _playingMessageId.value = null
+    _playbackProgress.value = 0f
+    val started = voiceNoteManager.startRecording()
+    if (started.isSuccess) {
+      _isRecordingVoice.value = true
       _isVoiceLocked.value = false
+      _isRecordingPaused.value = false
       _recordingWaveform.value = emptyList()
       _recordingElapsedSec.value = 0
-      if (recorded != null) {
-        viewModelScope.launch {
-          val result = repository.sendVoiceNote(
-            contactId = contactId,
-            audioBytes = recorded.bytes,
-            durationMs = recorded.durationMs,
-            waveform = waveformSnapshot.ifEmpty { listOf(0.25f, 0.45f, 0.65f, 0.4f, 0.7f, 0.3f) },
-            isViewOnce = isViewOnce
-          )
-          if (result.isFailure) _toastEvents.tryEmit("Could not encrypt voice note")
-        }
+      startAmplitudePolling()
+    } else {
+      _toastEvents.tryEmit("Microphone unavailable on this device")
+    }
+  }
+
+  fun pauseOrResumeVoiceRecording() {
+    if (!_isRecordingVoice.value) return
+    if (_isRecordingPaused.value) {
+      if (voiceNoteManager.resumeRecording()) {
+        _isRecordingPaused.value = false
       }
     } else {
-      voiceNoteManager.stopPlayback()
-      _playingMessageId.value = null
-      val started = voiceNoteManager.startRecording()
-      if (started.isSuccess) {
-        _isRecordingVoice.value = true
-        _isVoiceLocked.value = false
-        _recordingWaveform.value = emptyList()
-        _recordingElapsedSec.value = 0
-        recordingStartedAtMs = System.currentTimeMillis()
-        startAmplitudePolling()
-      } else {
-        _toastEvents.tryEmit("Microphone unavailable on this device")
+      if (voiceNoteManager.pauseRecording()) {
+        _isRecordingPaused.value = true
       }
     }
+  }
+
+  fun finishRecordingForPreview(contactId: String, isViewOnce: Boolean) {
+    if (!_isRecordingVoice.value) return
+    stopAmplitudePolling()
+    val waveformSnapshot = _recordingWaveform.value.ifEmpty {
+      listOf(0.25f, 0.45f, 0.65f, 0.4f, 0.7f, 0.35f, 0.52f, 0.6f, 0.3f, 0.48f)
+    }
+    val recorded = voiceNoteManager.stopRecordingAndReadBytes()
+    _isRecordingVoice.value = false
+    _isVoiceLocked.value = false
+    _isRecordingPaused.value = false
+    _recordingWaveform.value = emptyList()
+    _recordingElapsedSec.value = 0
+    if (recorded != null) {
+      _voicePreview.value = VoicePreviewState(
+        contactId = contactId,
+        bytes = recorded.bytes,
+        durationMs = recorded.durationMs,
+        waveform = waveformSnapshot,
+        isViewOnce = isViewOnce,
+        isPlaying = false,
+        progress = 0f
+      )
+    }
+  }
+
+  fun togglePreviewPlayback() {
+    val preview = _voicePreview.value ?: return
+    if (preview.isPlaying) {
+      stopPlaybackProgressPolling()
+      voiceNoteManager.stopPlayback()
+      _voicePreview.value = preview.copy(isPlaying = false)
+      return
+    }
+    stopPlaybackProgressPolling()
+    _playingMessageId.value = null
+    _playbackProgress.value = 0f
+    viewModelScope.launch {
+      val startAt = if (preview.progress >= 0.96f) 0f else preview.progress
+      _voicePreview.value = preview.copy(isPlaying = true, progress = startAt)
+      val playRes = voiceNoteManager.playDecryptedAudio(
+        bytes = preview.bytes,
+        speed = _voiceSpeed.value.factor,
+        startFraction = startAt
+      ) {
+        stopPlaybackProgressPolling()
+        _voicePreview.value = _voicePreview.value?.copy(isPlaying = false, progress = 0f)
+      }
+      if (playRes.isSuccess) {
+        startPlaybackProgressPolling(forPreview = true)
+      } else {
+        _voicePreview.value = _voicePreview.value?.copy(isPlaying = false)
+        _toastEvents.tryEmit("Unable to preview recording")
+      }
+    }
+  }
+
+  fun seekPreview(fraction: Float) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val preview = _voicePreview.value ?: return
+    _voicePreview.value = preview.copy(progress = clamped)
+    if (preview.isPlaying) {
+      voiceNoteManager.seekToFraction(clamped)
+    }
+  }
+
+  fun sendVoicePreview() {
+    val preview = _voicePreview.value ?: return
+    stopPlaybackProgressPolling()
+    if (preview.isPlaying) voiceNoteManager.stopPlayback()
+    _voicePreview.value = null
+    viewModelScope.launch {
+      val result = repository.sendVoiceNote(
+        contactId = preview.contactId,
+        audioBytes = preview.bytes,
+        durationMs = preview.durationMs,
+        waveform = preview.waveform,
+        isViewOnce = preview.isViewOnce
+      )
+      if (result.isFailure) {
+        preview.bytes.fill(0)
+        _toastEvents.tryEmit("Could not encrypt voice note")
+      }
+    }
+  }
+
+  fun discardVoicePreview() {
+    val preview = _voicePreview.value ?: return
+    stopPlaybackProgressPolling()
+    if (preview.isPlaying) voiceNoteManager.stopPlayback()
+    preview.bytes.fill(0)
+    _voicePreview.value = null
   }
 
   fun lockVoiceRecording() {
@@ -650,6 +1008,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     voiceNoteManager.cancelRecording()
     _isRecordingVoice.value = false
     _isVoiceLocked.value = false
+    _isRecordingPaused.value = false
     _recordingWaveform.value = emptyList()
     _recordingElapsedSec.value = 0
   }
@@ -658,9 +1017,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     stopAmplitudePolling()
     amplitudeJob = viewModelScope.launch {
       while (isActive && _isRecordingVoice.value) {
-        val amp = voiceNoteManager.pollNormalizedAmplitude()
-        _recordingWaveform.value = (_recordingWaveform.value + amp).takeLast(28)
-        _recordingElapsedSec.value = ((System.currentTimeMillis() - recordingStartedAtMs) / 1000L).toInt()
+        if (!_isRecordingPaused.value) {
+          val amp = voiceNoteManager.pollNormalizedAmplitude()
+          _recordingWaveform.value = (_recordingWaveform.value + amp).takeLast(28)
+        }
+        _recordingElapsedSec.value = (voiceNoteManager.currentRecordingDurationMs() / 1000L).toInt()
         delay(85L)
       }
     }
@@ -669,6 +1030,37 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private fun stopAmplitudePolling() {
     amplitudeJob?.cancel()
     amplitudeJob = null
+  }
+
+  private fun startPlaybackProgressPolling(forPreview: Boolean) {
+    stopPlaybackProgressPolling()
+    playbackProgressJob = viewModelScope.launch {
+      while (isActive) {
+        val progress = voiceNoteManager.getPlaybackProgress()
+        if (forPreview) {
+          val cur = _voicePreview.value ?: break
+          if (!cur.isPlaying) break
+          _voicePreview.value = cur.copy(progress = progress)
+        } else {
+          if (_playingMessageId.value == null) break
+          _playbackProgress.value = progress
+        }
+        delay(65L)
+      }
+    }
+  }
+
+  private fun stopPlaybackProgressPolling() {
+    playbackProgressJob?.cancel()
+    playbackProgressJob = null
+  }
+
+  fun seekActiveVoicePlayback(messageId: String, fraction: Float) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    if (_playingMessageId.value == messageId) {
+      _playbackProgress.value = clamped
+      voiceNoteManager.seekToFraction(clamped)
+    }
   }
 
   fun cycleVoiceSpeed() {
@@ -683,23 +1075,36 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     if (_playingMessageId.value == message.id) {
+      stopPlaybackProgressPolling()
       voiceNoteManager.stopPlayback()
       _playingMessageId.value = null
+      _playbackProgress.value = 0f
       if (message.isViewOnce) shredViewOnceMessage(message.id)
       return
     }
+    // Stop any preview playback cleanly before playing a bubble
+    _voicePreview.value?.let { pv ->
+      if (pv.isPlaying) _voicePreview.value = pv.copy(isPlaying = false)
+    }
+    stopPlaybackProgressPolling()
     viewModelScope.launch {
       val decrypted = repository.decryptMediaBytes(message)
       if (decrypted.isSuccess) {
         val bytes = decrypted.getOrThrow()
         _playingMessageId.value = message.id
+        _playbackProgress.value = 0f
         val playResult = voiceNoteManager.playDecryptedAudio(bytes, _voiceSpeed.value.factor) {
+          stopPlaybackProgressPolling()
           _playingMessageId.value = null
+          _playbackProgress.value = 0f
           bytes.fill(0)
           if (message.isViewOnce) shredViewOnceMessage(message.id)
         }
-        if (playResult.isFailure) {
+        if (playResult.isSuccess) {
+          startPlaybackProgressPolling(forPreview = false)
+        } else {
           _playingMessageId.value = null
+          _playbackProgress.value = 0f
           bytes.fill(0)
           _toastEvents.tryEmit("Unable to play encrypted voice note")
         }
@@ -844,11 +1249,164 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun applyDisguiseMode(mode: AppDisguiseMode) {
+    viewModelScope.launch {
+      repository.setDisguiseMode(mode)
+      val res = AppDisguiseManager.applyDisguiseMode(getApplication(), mode)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit(
+          "Icon set to ${mode.launcherLabel} · launcher refresh may take ~1s"
+        )
+      } else {
+        _toastEvents.tryEmit("Saved disguise preference; icon switch unavailable on this device")
+      }
+    }
+  }
+
+  fun setCalculatorLockEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setCalculatorLockEnabled(enabled)
+      _toastEvents.tryEmit(
+        if (enabled) "Calculator Lock Screen armed" else "Standard PIN Lock Screen enabled"
+      )
+    }
+  }
+
+  fun updateDecoyPin(pin: String, onResult: (Boolean) -> Unit) {
+    viewModelScope.launch { onResult(repository.setDecoyPin(pin)) }
+  }
+
+  fun clearDecoyPin() {
+    viewModelScope.launch {
+      repository.clearDecoyPin()
+      _toastEvents.tryEmit("Decoy PIN disabled")
+    }
+  }
+
+  fun setPanicWipeEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setPanicWipeEnabled(enabled)
+      _toastEvents.tryEmit(
+        if (enabled) "5-tap Panic Wipe armed on lock header" else "Emergency Panic Wipe gesture disabled"
+      )
+    }
+  }
+
+  fun updatePanicCode(code: String, onResult: (Boolean) -> Unit) {
+    viewModelScope.launch { onResult(repository.setPanicCode(code)) }
+  }
+
+  fun clearPanicCode() {
+    viewModelScope.launch {
+      repository.clearPanicCode()
+      _toastEvents.tryEmit("Custom Panic Code cleared")
+    }
+  }
+
+  fun saveStealthNotificationConfig(config: StealthNotificationConfig) {
+    viewModelScope.launch { repository.saveStealthNotificationConfig(config) }
+  }
+
+  fun previewStealthNotification(config: StealthNotificationConfig) {
+    val res = StealthNotificationHelper.showStealthNotification(
+      context = getApplication(),
+      config = config,
+      isPreview = true
+    )
+    if (res.isSuccess) {
+      _toastEvents.tryEmit("Stealth preview sent: \"${config.displayText}\"")
+    } else {
+      _toastEvents.tryEmit("Enable notifications to preview stealth alerts")
+    }
+  }
+
+  fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean) {
+    viewModelScope.launch {
+      val res = repository.importPersonalVaultMedia(uri, isVideo)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit("Encrypted & added to Personal Vault")
+      } else {
+        _toastEvents.tryEmit("Could not import item (16 MB max)")
+      }
+    }
+  }
+
+  fun deletePersonalVaultMedia(itemId: String) {
+    viewModelScope.launch {
+      decryptedBitmapCache.remove("pv:$itemId")
+      repository.deletePersonalVaultMedia(itemId)
+      _toastEvents.tryEmit("Item shredded from Personal Vault")
+    }
+  }
+
+  suspend fun loadPersonalVaultBitmap(item: PersonalVaultMedia, fullRes: Boolean = false): Bitmap? =
+    withContext(Dispatchers.IO) {
+      val cacheKey = "pv:${item.id}"
+      if (!fullRes) {
+        decryptedBitmapCache.get(cacheKey)?.let { return@withContext it }
+      }
+      val bytes = repository.readPersonalVaultMediaBytes(item).getOrNull() ?: return@withContext null
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+      val maxPx = if (fullRes) 1280 else devicePerf.maxThumbnailPx
+      var inSample = 1
+      while (bounds.outWidth / inSample > maxPx || bounds.outHeight / inSample > maxPx) {
+        inSample *= 2
+      }
+      val opts = BitmapFactory.Options().apply {
+        inSampleSize = inSample
+        if (!fullRes) inPreferredConfig = Bitmap.Config.RGB_565
+      }
+      val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+      bytes.fill(0)
+      if (bitmap != null && !fullRes) {
+        decryptedBitmapCache.put(cacheKey, bitmap)
+      }
+      bitmap
+    }
+
+  fun upsertPersonalVaultNote(existingId: String?, title: String, body: String) {
+    viewModelScope.launch {
+      repository.upsertPersonalVaultNote(existingId, title, body)
+      _toastEvents.tryEmit("Encrypted note saved")
+    }
+  }
+
+  fun deletePersonalVaultNote(noteId: String) {
+    viewModelScope.launch {
+      repository.deletePersonalVaultNote(noteId)
+      _toastEvents.tryEmit("Note deleted")
+    }
+  }
+
+  fun addPersonalVaultBookmark(title: String, rawUrl: String, onResult: (Boolean) -> Unit) {
+    viewModelScope.launch {
+      val res = repository.addPersonalVaultBookmark(title, rawUrl)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit("Private bookmark saved")
+        onResult(true)
+      } else {
+        _toastEvents.tryEmit("Enter a valid http:// or https:// URL")
+        onResult(false)
+      }
+    }
+  }
+
+  fun deletePersonalVaultBookmark(bookmarkId: String) {
+    viewModelScope.launch {
+      repository.deletePersonalVaultBookmark(bookmarkId)
+      _toastEvents.tryEmit("Bookmark removed")
+    }
+  }
+
   fun executeManualPanicWipe() {
     viewModelScope.launch {
       stopAmplitudePolling()
+      stopPlaybackProgressPolling()
+      discardVoicePreview()
       voiceNoteManager.release()
       decryptedBitmapCache.evictAll()
+      _isDecoySession.value = false
       repository.executePanicWipe(isDuressTrigger = false)
       _wipeUnlockedSignal.tryEmit(Unit)
       _toastEvents.tryEmit("Vault shredded & hardware key rotated")
@@ -865,6 +1423,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   override fun onCleared() {
     super.onCleared()
     stopAmplitudePolling()
+    stopPlaybackProgressPolling()
+    discardVoicePreview()
+    networkMonitor.unregister()
     voiceNoteManager.release()
     soundEmojiEngine.release()
     decryptedBitmapCache.evictAll()

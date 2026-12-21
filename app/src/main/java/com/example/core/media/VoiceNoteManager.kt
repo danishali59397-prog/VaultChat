@@ -19,7 +19,11 @@ class VoiceNoteManager(private val context: Context) {
 
   private var recorder: MediaRecorder? = null
   private var recordingFile: File? = null
-  private var recordingStartMs: Long = 0L
+  private var segmentStartMs: Long = 0L
+  private var accumulatedDurationMs: Long = 0L
+  @Volatile
+  var isPaused: Boolean = false
+    private set
 
   private var mediaPlayer: MediaPlayer? = null
   private var playbackTempFile: File? = null
@@ -45,7 +49,40 @@ class VoiceNoteManager(private val context: Context) {
     }
     recorder = mr
     recordingFile = file
-    recordingStartMs = System.currentTimeMillis()
+    accumulatedDurationMs = 0L
+    segmentStartMs = System.currentTimeMillis()
+    isPaused = false
+  }
+
+  fun pauseRecording(): Boolean {
+    val mr = recorder ?: return false
+    if (isPaused) return true
+    return runCatching {
+      mr.pause()
+      accumulatedDurationMs += (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+      isPaused = true
+      true
+    }.getOrDefault(false)
+  }
+
+  fun resumeRecording(): Boolean {
+    val mr = recorder ?: return false
+    if (!isPaused) return true
+    return runCatching {
+      mr.resume()
+      segmentStartMs = System.currentTimeMillis()
+      isPaused = false
+      true
+    }.getOrDefault(false)
+  }
+
+  fun currentRecordingDurationMs(): Long {
+    val mr = recorder ?: return accumulatedDurationMs
+    return if (isPaused) {
+      accumulatedDurationMs
+    } else {
+      accumulatedDurationMs + (System.currentTimeMillis() - segmentStartMs).coerceAtLeast(0L)
+    }
   }
 
   /**
@@ -53,6 +90,7 @@ class VoiceNoteManager(private val context: Context) {
    */
   fun pollNormalizedAmplitude(): Float {
     val mr = recorder ?: return 0.12f
+    if (isPaused) return 0.10f
     return runCatching {
       val max = mr.maxAmplitude.toFloat()
       (max / 18_000f).coerceIn(0.08f, 1.0f)
@@ -62,9 +100,11 @@ class VoiceNoteManager(private val context: Context) {
   fun stopRecordingAndReadBytes(): RecordedVoice? {
     val mr = recorder ?: return null
     val file = recordingFile
-    val duration = (System.currentTimeMillis() - recordingStartMs).coerceAtLeast(350L)
+    val duration = currentRecordingDurationMs().coerceAtLeast(350L)
     recorder = null
     recordingFile = null
+    isPaused = false
+    accumulatedDurationMs = 0L
     return try {
       runCatching { mr.stop() }
       mr.release()
@@ -87,6 +127,8 @@ class VoiceNoteManager(private val context: Context) {
     val file = recordingFile
     recorder = null
     recordingFile = null
+    isPaused = false
+    accumulatedDurationMs = 0L
     runCatching { mr?.stop() }
     runCatching { mr?.release() }
     if (file != null) shredFile(file)
@@ -95,6 +137,7 @@ class VoiceNoteManager(private val context: Context) {
   suspend fun playDecryptedAudio(
     bytes: ByteArray,
     speed: Float = 1.0f,
+    startFraction: Float = 0f,
     onCompleted: () -> Unit
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
@@ -114,6 +157,10 @@ class VoiceNoteManager(private val context: Context) {
           true
         }
         prepare()
+        val clampedStart = startFraction.coerceIn(0f, 0.98f)
+        if (clampedStart > 0f && duration > 0) {
+          runCatching { seekTo((duration * clampedStart).toInt()) }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
           runCatching {
             playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.5f, 2.5f))
@@ -123,6 +170,29 @@ class VoiceNoteManager(private val context: Context) {
       }
       mediaPlayer = player
     }
+  }
+
+  fun getPlaybackProgress(): Float {
+    val player = mediaPlayer ?: return 0f
+    return runCatching {
+      val dur = player.duration
+      if (dur <= 0) 0f else (player.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    }.getOrDefault(0f)
+  }
+
+  fun seekToFraction(fraction: Float) {
+    val player = mediaPlayer ?: return
+    runCatching {
+      val dur = player.duration
+      if (dur > 0) {
+        player.seekTo((dur * fraction.coerceIn(0f, 0.99f)).toInt())
+      }
+    }
+  }
+
+  fun isCurrentlyPlaying(): Boolean {
+    val player = mediaPlayer ?: return false
+    return runCatching { player.isPlaying }.getOrDefault(false)
   }
 
   fun updatePlaybackSpeed(speed: Float) {

@@ -2,7 +2,9 @@ package com.example.core.crypto
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -106,6 +108,85 @@ class EncryptedMediaStore(
       )
     }
   }
+
+  /**
+   * Decodes and downsamples outgoing images safely off the main thread for <4GB RAM phones,
+   * compressing to lightweight WebP (fallback JPEG) before AES-256-GCM encryption.
+   */
+  suspend fun importAndCompressImageUri(
+    uri: Uri,
+    associatedId: String,
+    maxDimensionPx: Int = 1280,
+    quality: Int = 78
+  ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
+    runCatching {
+      val resolver = context.contentResolver
+      val displayName = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx) else null
+          } else null
+        }
+      }.getOrNull()?.takeIf { it.isNotBlank() } ?: "encrypted_image.webp"
+
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      resolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, bounds)
+      }
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        return@runCatching importAndEncryptUri(uri, associatedId).getOrThrow()
+      }
+      var inSample = 1
+      while (bounds.outWidth / inSample > maxDimensionPx || bounds.outHeight / inSample > maxDimensionPx) {
+        inSample *= 2
+      }
+      val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = inSample
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+      val bitmap = resolver.openInputStream(uri)?.use { input ->
+        BitmapFactory.decodeStream(input, null, decodeOpts)
+      } ?: return@runCatching importAndEncryptUri(uri, associatedId).getOrThrow()
+
+      val buffer = ByteArrayOutputStream()
+      val (format, outMime) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Bitmap.CompressFormat.WEBP_LOSSY to "image/webp"
+      } else {
+        @Suppress("DEPRECATION")
+        Bitmap.CompressFormat.WEBP to "image/webp"
+      }
+      val compressedOk = bitmap.compress(format, quality.coerceIn(50, 92), buffer)
+      val finalMime = if (compressedOk) outMime else {
+        buffer.reset()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(55, 92), buffer)
+        "image/jpeg"
+      }
+      bitmap.recycle()
+      val bytes = buffer.toByteArray()
+      val sizeBytes = bytes.size.toLong()
+      val fileName = saveEncryptedBytes(bytes, associatedId)
+      bytes.fill(0)
+      EncryptedMediaImport(
+        blobName = fileName,
+        mimeType = finalMime,
+        displayName = displayName,
+        sizeBytes = sizeBytes
+      )
+    }
+  }
+
+  fun blobSizeBytes(blobName: String?): Long {
+    if (blobName.isNullOrBlank()) return 0L
+    return runCatching {
+      val file = resolveSafeFile(blobName)
+      if (file.exists()) file.length() else 0L
+    }.getOrDefault(0L)
+  }
+
+  fun totalMediaDirBytes(): Long = runCatching {
+    mediaDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+  }.getOrDefault(0L)
 
   suspend fun saveCompressedBitmap(
     bitmap: Bitmap,

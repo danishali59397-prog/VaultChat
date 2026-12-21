@@ -8,10 +8,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.crypto.CryptoEngine
+import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.StatusPrivacyMode
+import com.example.domain.model.StealthNotificationConfig
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
@@ -38,12 +40,21 @@ data class VaultSecuritySettings(
   val bubbleAccent: BubbleAccentPreset = BubbleAccentPreset.CYAN,
   val statusPrivacyMode: StatusPrivacyMode = StatusPrivacyMode.ONLY_MY_CONTACTS,
   val statusExcludedIds: Set<String> = emptySet(),
-  val statusIncludedIds: Set<String> = emptySet()
+  val statusIncludedIds: Set<String> = emptySet(),
+  val disguiseMode: AppDisguiseMode = AppDisguiseMode.VAULTCHAT,
+  val calculatorLockEnabled: Boolean = false,
+  val hasDecoyPin: Boolean = false,
+  val panicWipeEnabled: Boolean = false,
+  val hasPanicCode: Boolean = false,
+  val stealthNotification: StealthNotificationConfig = StealthNotificationConfig(),
+  val dataSaverEnabled: Boolean = false
 )
 
 enum class PinCheckResult {
   UNLOCKED,
+  DECOY_UNLOCK,
   DURESS_WIPE,
+  PANIC_WIPE,
   INVALID
 }
 
@@ -74,6 +85,15 @@ class VaultPreferences(
     val STATUS_INCLUDED_IDS = stringSetPreferencesKey("status_included_ids")
     val VOLUNTARY_MOOD_ENC = stringPreferencesKey("voluntary_mood_enc")
     val GLOBAL_CHAT_THEME_ENC = stringPreferencesKey("global_chat_theme_enc")
+    val DISGUISE_MODE = stringPreferencesKey("disguise_mode")
+    val CALCULATOR_LOCK_ENABLED = booleanPreferencesKey("calculator_lock_enabled")
+    val DECOY_SALT = stringPreferencesKey("decoy_salt")
+    val DECOY_HASH = stringPreferencesKey("decoy_hash")
+    val PANIC_WIPE_ENABLED = booleanPreferencesKey("panic_wipe_enabled")
+    val PANIC_SALT = stringPreferencesKey("panic_salt")
+    val PANIC_HASH = stringPreferencesKey("panic_hash")
+    val STEALTH_NOTIF_ENC = stringPreferencesKey("stealth_notif_enc")
+    val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
 
@@ -100,7 +120,17 @@ class VaultPreferences(
       bubbleAccent = BubbleAccentPreset.fromId(prefs[Keys.BUBBLE_ACCENT]),
       statusPrivacyMode = StatusPrivacyMode.fromId(prefs[Keys.STATUS_PRIVACY_MODE]),
       statusExcludedIds = prefs[Keys.STATUS_EXCLUDED_IDS] ?: emptySet(),
-      statusIncludedIds = prefs[Keys.STATUS_INCLUDED_IDS] ?: emptySet()
+      statusIncludedIds = prefs[Keys.STATUS_INCLUDED_IDS] ?: emptySet(),
+      disguiseMode = AppDisguiseMode.fromId(prefs[Keys.DISGUISE_MODE]),
+      calculatorLockEnabled = prefs[Keys.CALCULATOR_LOCK_ENABLED] ?: false,
+      hasDecoyPin = !prefs[Keys.DECOY_HASH].isNullOrBlank(),
+      panicWipeEnabled = prefs[Keys.PANIC_WIPE_ENABLED] ?: false,
+      hasPanicCode = !prefs[Keys.PANIC_HASH].isNullOrBlank(),
+      stealthNotification = prefs[Keys.STEALTH_NOTIF_ENC]?.let { enc ->
+        val raw = cryptoEngine.decryptText(enc, "stealth_notif").getOrNull()
+        StealthNotificationConfig.fromJson(raw)
+      } ?: StealthNotificationConfig(),
+      dataSaverEnabled = prefs[Keys.DATA_SAVER_ENABLED] ?: false
     )
   }
 
@@ -173,12 +203,101 @@ class VaultPreferences(
     return cryptoEngine.verifyPin(inputPin, salt, hash)
   }
 
+  suspend fun setDecoyPin(pin: String): Boolean {
+    if (pin.length !in 4..8 || !pin.all(Char::isDigit)) return false
+    val prefs = context.vaultDataStore.data.first()
+    val pinSalt = prefs[Keys.PIN_SALT].orEmpty()
+    val pinHash = prefs[Keys.PIN_HASH].orEmpty()
+    if (pinHash.isNotBlank() && cryptoEngine.verifyPin(pin, pinSalt, pinHash)) return false
+    val duressSalt = prefs[Keys.DURESS_SALT].orEmpty()
+    val duressHash = prefs[Keys.DURESS_HASH].orEmpty()
+    if (duressHash.isNotBlank() && cryptoEngine.verifyPin(pin, duressSalt, duressHash)) return false
+    val panicSalt = prefs[Keys.PANIC_SALT].orEmpty()
+    val panicHash = prefs[Keys.PANIC_HASH].orEmpty()
+    if (panicHash.isNotBlank() && cryptoEngine.verifyPin(pin, panicSalt, panicHash)) return false
+    val salt = cryptoEngine.generateSalt()
+    val hash = cryptoEngine.hashPin(pin, salt)
+    context.vaultDataStore.edit {
+      it[Keys.DECOY_SALT] = cryptoEngine.encodeB64(salt)
+      it[Keys.DECOY_HASH] = cryptoEngine.encodeB64(hash)
+    }
+    return true
+  }
+
+  suspend fun clearDecoyPin() {
+    context.vaultDataStore.edit {
+      it.remove(Keys.DECOY_SALT)
+      it.remove(Keys.DECOY_HASH)
+    }
+  }
+
+  suspend fun setPanicWipeEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.PANIC_WIPE_ENABLED] = enabled }
+  }
+
+  suspend fun setPanicCode(code: String): Boolean {
+    if (code.length !in 4..8 || !code.all(Char::isDigit)) return false
+    val prefs = context.vaultDataStore.data.first()
+    val pinSalt = prefs[Keys.PIN_SALT].orEmpty()
+    val pinHash = prefs[Keys.PIN_HASH].orEmpty()
+    if (pinHash.isNotBlank() && cryptoEngine.verifyPin(code, pinSalt, pinHash)) return false
+    val decoySalt = prefs[Keys.DECOY_SALT].orEmpty()
+    val decoyHash = prefs[Keys.DECOY_HASH].orEmpty()
+    if (decoyHash.isNotBlank() && cryptoEngine.verifyPin(code, decoySalt, decoyHash)) return false
+    val salt = cryptoEngine.generateSalt()
+    val hash = cryptoEngine.hashPin(code, salt)
+    context.vaultDataStore.edit {
+      it[Keys.PANIC_SALT] = cryptoEngine.encodeB64(salt)
+      it[Keys.PANIC_HASH] = cryptoEngine.encodeB64(hash)
+      it[Keys.PANIC_WIPE_ENABLED] = true
+    }
+    return true
+  }
+
+  suspend fun clearPanicCode() {
+    context.vaultDataStore.edit {
+      it.remove(Keys.PANIC_SALT)
+      it.remove(Keys.PANIC_HASH)
+    }
+  }
+
+  suspend fun setDisguiseMode(mode: AppDisguiseMode) {
+    context.vaultDataStore.edit {
+      it[Keys.DISGUISE_MODE] = mode.id
+      if (mode == AppDisguiseMode.CALCULATOR) {
+        it[Keys.CALCULATOR_LOCK_ENABLED] = true
+      }
+    }
+  }
+
+  suspend fun setCalculatorLockEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.CALCULATOR_LOCK_ENABLED] = enabled }
+  }
+
+  suspend fun saveStealthNotificationConfig(config: StealthNotificationConfig) {
+    val enc = cryptoEngine.encryptText(config.toJson(), "stealth_notif")
+    context.vaultDataStore.edit { it[Keys.STEALTH_NOTIF_ENC] = enc }
+  }
+
   suspend fun checkPin(inputPin: String): PinCheckResult {
     val prefs = context.vaultDataStore.data.first()
+    val panicEnabled = prefs[Keys.PANIC_WIPE_ENABLED] ?: false
+    if (panicEnabled) {
+      val panicSalt = prefs[Keys.PANIC_SALT].orEmpty()
+      val panicHash = prefs[Keys.PANIC_HASH].orEmpty()
+      if (panicHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, panicSalt, panicHash)) {
+        return PinCheckResult.PANIC_WIPE
+      }
+    }
     val duressSalt = prefs[Keys.DURESS_SALT].orEmpty()
     val duressHash = prefs[Keys.DURESS_HASH].orEmpty()
     if (duressHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, duressSalt, duressHash)) {
       return PinCheckResult.DURESS_WIPE
+    }
+    val decoySalt = prefs[Keys.DECOY_SALT].orEmpty()
+    val decoyHash = prefs[Keys.DECOY_HASH].orEmpty()
+    if (decoyHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, decoySalt, decoyHash)) {
+      return PinCheckResult.DECOY_UNLOCK
     }
     val pinSalt = prefs[Keys.PIN_SALT].orEmpty()
     val pinHash = prefs[Keys.PIN_HASH].orEmpty()
@@ -210,6 +329,10 @@ class VaultPreferences(
 
   suspend fun setSilentSoundEmojis(silent: Boolean) {
     context.vaultDataStore.edit { it[Keys.SILENT_SOUND_EMOJIS] = silent }
+  }
+
+  suspend fun setDataSaverEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.DATA_SAVER_ENABLED] = enabled }
   }
 
   suspend fun setThemePreset(preset: VaultThemePreset) {
@@ -280,6 +403,12 @@ class VaultPreferences(
       it[Keys.DURESS_DUMMY_MODE] = true
       it.remove(Keys.CHAT_VAULT_SALT)
       it.remove(Keys.CHAT_VAULT_HASH)
+      it.remove(Keys.DECOY_SALT)
+      it.remove(Keys.DECOY_HASH)
+      it.remove(Keys.PANIC_SALT)
+      it.remove(Keys.PANIC_HASH)
+      it.remove(Keys.PANIC_WIPE_ENABLED)
+      it.remove(Keys.STEALTH_NOTIF_ENC)
       it.remove(Keys.STATUS_PRIVACY_MODE)
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)
@@ -297,6 +426,12 @@ class VaultPreferences(
       it[Keys.DURESS_DUMMY_MODE] = false
       it.remove(Keys.CHAT_VAULT_SALT)
       it.remove(Keys.CHAT_VAULT_HASH)
+      it.remove(Keys.DECOY_SALT)
+      it.remove(Keys.DECOY_HASH)
+      it.remove(Keys.PANIC_SALT)
+      it.remove(Keys.PANIC_HASH)
+      it.remove(Keys.PANIC_WIPE_ENABLED)
+      it.remove(Keys.STEALTH_NOTIF_ENC)
       it.remove(Keys.STATUS_PRIVACY_MODE)
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)

@@ -53,6 +53,15 @@ interface VaultDao {
   @Query("UPDATE contacts SET verified = :verified WHERE vaultId = :vaultId")
   suspend fun setContactVerified(vaultId: String, verified: Boolean)
 
+  @Query("UPDATE contacts SET vibrationPattern = :pattern WHERE vaultId = :vaultId")
+  suspend fun updateContactVibration(vaultId: String, pattern: String)
+
+  @Query("UPDATE contacts SET encryptedBucketList = :encryptedBucket WHERE vaultId = :vaultId")
+  suspend fun saveEncryptedBucketList(vaultId: String, encryptedBucket: String?)
+
+  @Query("SELECT * FROM contacts ORDER BY addedAt DESC")
+  suspend fun getAllContactsSnapshot(): List<ContactEntity>
+
   @Query("DELETE FROM contacts WHERE vaultId = :vaultId")
   suspend fun deleteContact(vaultId: String)
 
@@ -72,8 +81,23 @@ interface VaultDao {
   @Query("SELECT * FROM messages WHERE isScheduledPending = 1 AND scheduledFor IS NOT NULL AND scheduledFor <= :nowMs")
   suspend fun getDueScheduledMessages(nowMs: Long): List<MessageEntity>
 
+  @Query("SELECT * FROM messages WHERE isQueuedOffline = 1 ORDER BY createdAt ASC")
+  suspend fun getOfflineQueuedMessages(): List<MessageEntity>
+
   @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
   suspend fun getMessageById(id: String): MessageEntity?
+
+  @Query("SELECT * FROM messages ORDER BY createdAt ASC")
+  suspend fun getAllMessagesSnapshot(): List<MessageEntity>
+
+  @Query("SELECT * FROM messages WHERE contactId = :contactId AND mediaBlobName IS NOT NULL")
+  suspend fun getMediaMessagesForContact(contactId: String): List<MessageEntity>
+
+  @Query("UPDATE messages SET mediaBlobName = NULL, mediaMimeType = NULL, encryptedBody = :clearedEnvelope WHERE id = :id")
+  suspend fun clearMessageMediaOnly(id: String, clearedEnvelope: String)
+
+  @Query("DELETE FROM messages WHERE id = :id")
+  suspend fun deleteMessageById(id: String)
 
   @Query("SELECT mediaBlobName FROM messages WHERE contactId = :contactId AND mediaBlobName IS NOT NULL")
   suspend fun getMediaBlobsForContact(contactId: String): List<String>
@@ -86,6 +110,9 @@ interface VaultDao {
 
   @Query("UPDATE messages SET deliveryState = :state WHERE id = :id")
   suspend fun updateDeliveryState(id: String, state: String)
+
+  @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id")
+  suspend fun markOfflineQueuedSent(id: String, deliveryState: String)
 
   @Query("UPDATE messages SET isScheduledPending = 0, createdAt = :sentAt, deliveryState = :deliveryState WHERE id = :id")
   suspend fun markScheduledSent(id: String, sentAt: Long, deliveryState: String)

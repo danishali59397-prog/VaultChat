@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.Mic
@@ -120,6 +121,8 @@ fun InboxScreen(
   onPostStatus: (String, String, StatusPrivacyMode, Set<String>) -> Unit,
   onDeleteStatus: (String) -> Unit,
   onOpenContacts: () -> Unit,
+  onOpenPersonalVault: () -> Unit = {},
+  isDecoySession: Boolean = false,
   onLockNow: () -> Unit,
   modifier: Modifier = Modifier
 ) {
@@ -226,16 +229,31 @@ fun InboxScreen(
           }
         }
 
-        IconButton(
-          onClick = onLockNow,
-          modifier = Modifier.testTag("inbox_lock_button")
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.Lock,
-            contentDescription = stringResource(R.string.settings_lock_now),
-            tint = TextSecondary,
-            modifier = Modifier.size(22.dp)
-          )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (!isDecoySession) {
+            IconButton(
+              onClick = onOpenPersonalVault,
+              modifier = Modifier.testTag("inbox_personal_vault_button")
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.EnhancedEncryption,
+                contentDescription = "Open Personal Vault",
+                tint = TextSecondary,
+                modifier = Modifier.size(21.dp)
+              )
+            }
+          }
+          IconButton(
+            onClick = onLockNow,
+            modifier = Modifier.testTag("inbox_lock_button")
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Lock,
+              contentDescription = stringResource(R.string.settings_lock_now),
+              tint = TextSecondary,
+              modifier = Modifier.size(22.dp)
+            )
+          }
         }
       }
 

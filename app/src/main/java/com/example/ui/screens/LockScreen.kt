@@ -41,7 +41,10 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,15 +80,19 @@ fun LockScreen(
   state: LockUiState,
   vaultId: String,
   hasDuressPin: Boolean,
+  panicWipeEnabled: Boolean = false,
   biometricEnabled: Boolean = false,
   canUseBiometrics: Boolean = false,
   onRequestBiometricUnlock: ((String) -> Unit) -> Unit = {},
+  onTriggerPanicWipe: () -> Unit = {},
   onDigit: (String) -> Unit,
   onBackspace: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   val view = LocalView.current
   val shakeOffset = remember { Animatable(0f) }
+  var headerTapCount by remember { mutableIntStateOf(0) }
+  var lastHeaderTapMs by remember { mutableLongStateOf(0L) }
 
   LaunchedEffect(state is LockUiState.Locked, biometricEnabled, canUseBiometrics) {
     if (state is LockUiState.Locked && biometricEnabled && canUseBiometrics) {
@@ -178,10 +185,26 @@ fun LockScreen(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.SpaceBetween
     ) {
-      // Top Security Badge
+      // Top Security Badge (invisible 5-rapid-tap Panic Wipe when armed)
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.padding(top = 12.dp)
+        modifier = Modifier
+          .padding(top = 12.dp)
+          .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null
+          ) {
+            if (panicWipeEnabled) {
+              val now = System.currentTimeMillis()
+              if (now - lastHeaderTapMs <= 900L) headerTapCount += 1 else headerTapCount = 1
+              lastHeaderTapMs = now
+              if (headerTapCount >= 5) {
+                headerTapCount = 0
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onTriggerPanicWipe()
+              }
+            }
+          }
       ) {
         VaultBadge(
           label = stringResource(R.string.lock_badge_flag_secure),

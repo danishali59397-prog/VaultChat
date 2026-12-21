@@ -16,6 +16,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -846,6 +849,76 @@ fun WaveformStrip(
         cap = StrokeCap.Round
       )
     }
+  }
+}
+
+/**
+ * Interactive lightweight Canvas waveform seekbar supporting tap & drag scrubbing.
+ * Keeps allocation near zero for smooth 60fps playback on 2GB-3GB RAM phones.
+ */
+@Composable
+fun VoiceWaveformSeekbar(
+  samples: List<Float>,
+  progress: Float,
+  activeColor: Color = VaultCyan,
+  inactiveColor: Color = activeColor.copy(alpha = 0.28f),
+  onSeekFraction: (Float) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val bars = remember(samples) {
+    if (samples.isEmpty()) {
+      listOf(0.2f, 0.38f, 0.6f, 0.45f, 0.8f, 0.5f, 0.3f, 0.68f, 0.42f, 0.76f, 0.35f, 0.55f, 0.28f, 0.62f, 0.4f, 0.52f)
+    } else {
+      samples
+    }
+  }
+  val clampedProgress = progress.coerceIn(0f, 1f)
+
+  Canvas(
+    modifier = modifier
+      .fillMaxWidth()
+      .height(30.dp)
+      .pointerInput(Unit) {
+        detectTapGestures { offset ->
+          if (size.width > 0) {
+            onSeekFraction((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+          }
+        }
+      }
+      .pointerInput(Unit) {
+        detectHorizontalDragGestures { change, _ ->
+          change.consume()
+          if (size.width > 0) {
+            onSeekFraction((change.position.x / size.width.toFloat()).coerceIn(0f, 1f))
+          }
+        }
+      }
+  ) {
+    val count = bars.size.coerceAtLeast(1)
+    val step = size.width / count
+    val barWidth = (step * 0.56f).coerceIn(2.dp.toPx(), 5.dp.toPx())
+    val midY = size.height / 2f
+    val playheadX = size.width * clampedProgress
+
+    bars.forEachIndexed { idx, amp ->
+      val normalized = amp.coerceIn(0.14f, 1.0f)
+      val barH = size.height * normalized * 0.86f
+      val x = idx * step + step / 2f
+      val barFraction = (idx + 0.5f) / count.toFloat()
+      drawLine(
+        color = if (barFraction <= clampedProgress) activeColor else inactiveColor,
+        start = Offset(x, midY - barH / 2f),
+        end = Offset(x, midY + barH / 2f),
+        strokeWidth = barWidth,
+        cap = StrokeCap.Round
+      )
+    }
+
+    drawCircle(
+      color = activeColor,
+      radius = 4.5.dp.toPx(),
+      center = Offset(playheadX.coerceIn(4.5.dp.toPx(), size.width - 4.5.dp.toPx()), midY)
+    )
   }
 }
 

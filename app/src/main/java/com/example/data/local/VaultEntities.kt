@@ -20,7 +20,9 @@ data class ContactEntity(
   val isHidden: Boolean = false,
   val encryptedDraft: String? = null,
   val isAccepted: Boolean = false,
-  val isMutual: Boolean = false
+  val isMutual: Boolean = false,
+  val vibrationPattern: String = "DEFAULT",
+  val encryptedBucketList: String? = null
 )
 
 /**
@@ -57,7 +59,9 @@ data class MessageEntity(
   val scheduledFor: Long? = null,
   val isScheduledPending: Boolean = false,
   val isEdited: Boolean = false,
-  val isDeleted: Boolean = false
+  val isDeleted: Boolean = false,
+  val isQueuedOffline: Boolean = false,
+  val isSilent: Boolean = false
 )
 
 /**

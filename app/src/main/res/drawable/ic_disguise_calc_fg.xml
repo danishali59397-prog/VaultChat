@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Calculator body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26h40c3.3,0 6,2.7 6,6v44c0,3.3 -2.7,6 -6,6H34c-3.3,0 -6,-2.7 -6,-6V32C28,28.7 30.7,26 34,26z" />
+    <!-- Display screen -->
+    <path
+        android:fillColor="#1E242B"
+        android:pathData="M36,34h36v12H36z" />
+    <!-- Keypad dots -->
+    <path android:fillColor="#1E242B" android:pathData="M36,52h8v7h-8z" />
+    <path android:fillColor="#1E242B" android:pathData="M50,52h8v7h-8z" />
+    <path android:fillColor="#1E242B" android:pathData="M36,65h8v7h-8z" />
+    <path android:fillColor="#1E242B" android:pathData="M50,65h8v7h-8z" />
+    <!-- Equals orange accent key -->
+    <path
+        android:fillColor="#FF9500"
+        android:pathData="M64,52h8v20h-8z" />
+</vector>

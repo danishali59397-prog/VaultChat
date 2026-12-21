@@ -35,11 +35,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.ChatThemeConfig
+import com.example.domain.model.PersonalVaultState
 import com.example.domain.model.VaultContact
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.components.ObsidianBackdrop
 import com.example.ui.components.SafetyNumberDialog
+import com.example.ui.screens.CalculatorLockScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatVaultPinDialog
 import com.example.ui.screens.ChatVaultScreen
@@ -47,7 +50,9 @@ import com.example.ui.screens.ContactProfileScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
+import com.example.ui.screens.PersonalVaultScreen
 import com.example.ui.screens.PrivacySettingsScreen
+import com.example.ui.screens.StorageDataScreen
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.VaultChatTheme
 import com.example.ui.theme.VaultTheme
@@ -59,6 +64,8 @@ object VaultRoutes {
   const val CONTACTS = "contacts"
   const val SETTINGS = "settings"
   const val CHAT_VAULT = "vault_hidden"
+  const val PERSONAL_VAULT = "personal_vault"
+  const val STORAGE_DATA = "storage_data"
   const val CHAT_DETAIL = "chat/{contactId}"
   const val CONTACT_PROFILE = "profile/{contactId}"
 
@@ -89,12 +96,25 @@ fun VaultApp(
     val voluntaryMood by viewModel.voluntaryMood.collectAsStateWithLifecycle()
     val customStickers by viewModel.customStickers.collectAsStateWithLifecycle()
     val globalChatTheme by viewModel.globalChatTheme.collectAsStateWithLifecycle()
+    val personalVaultState by viewModel.personalVaultState.collectAsStateWithLifecycle()
+    val storageSummaries by viewModel.storageSummaries.collectAsStateWithLifecycle()
+    val isDecoySession by viewModel.isDecoySession.collectAsStateWithLifecycle()
     val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
     val isVoiceLocked by viewModel.isVoiceLocked.collectAsStateWithLifecycle()
+    val isRecordingPaused by viewModel.isRecordingPaused.collectAsStateWithLifecycle()
+    val voicePreview by viewModel.voicePreview.collectAsStateWithLifecycle()
     val recordingWaveform by viewModel.recordingWaveform.collectAsStateWithLifecycle()
     val recordingElapsedSec by viewModel.recordingElapsedSec.collectAsStateWithLifecycle()
     val playingMessageId by viewModel.playingMessageId.collectAsStateWithLifecycle()
+    val playbackProgress by viewModel.playbackProgress.collectAsStateWithLifecycle()
     val voiceSpeed by viewModel.voiceSpeed.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+
+    val shownConversations = if (isDecoySession) emptyList() else conversations
+    val shownHiddenConversations = if (isDecoySession) emptyList() else hiddenConversations
+    val shownContacts = if (isDecoySession) emptyList() else contacts
+    val shownStatuses = if (isDecoySession) emptyList() else statusUpdates
+    val shownPersonalVault = if (isDecoySession) PersonalVaultState() else personalVaultState
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -115,6 +135,8 @@ fun VaultApp(
     }
 
     val isLocked = lockState !is LockUiState.Unlocked
+    val useCalculatorLock = lockState is LockUiState.Locked &&
+      (settings.calculatorLockEnabled || settings.disguiseMode == AppDisguiseMode.CALCULATOR)
 
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
       Crossfade(
@@ -123,16 +145,26 @@ fun VaultApp(
         label = "vault_lock_crossfade"
       ) { lockedNow ->
         if (lockedNow) {
-          LockScreen(
-            state = lockState,
-            vaultId = settings.vaultId,
-            hasDuressPin = settings.hasDuressPin,
-            biometricEnabled = settings.biometricEnabled,
-            canUseBiometrics = canUseBiometrics,
-            onRequestBiometricUnlock = onRequestBiometricUnlock,
-            onDigit = viewModel::onPinDigit,
-            onBackspace = viewModel::onPinBackspace
-          )
+          if (useCalculatorLock) {
+            CalculatorLockScreen(
+              panicWipeEnabled = settings.panicWipeEnabled,
+              onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+              onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+            )
+          } else {
+            LockScreen(
+              state = lockState,
+              vaultId = settings.vaultId,
+              hasDuressPin = settings.hasDuressPin,
+              panicWipeEnabled = settings.panicWipeEnabled,
+              biometricEnabled = settings.biometricEnabled,
+              canUseBiometrics = canUseBiometrics,
+              onRequestBiometricUnlock = onRequestBiometricUnlock,
+              onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader,
+              onDigit = viewModel::onPinDigit,
+              onBackspace = viewModel::onPinBackspace
+            )
+          }
         } else {
           val backStackEntry by navController.currentBackStackEntryAsState()
           val currentRoute = backStackEntry?.destination?.route
@@ -209,9 +241,9 @@ fun VaultApp(
                   ) { page ->
                     when (page) {
                       0 -> InboxScreen(
-                        conversations = conversations,
-                        contacts = contacts,
-                        statuses = statusUpdates,
+                        conversations = shownConversations,
+                        contacts = shownContacts,
+                        statuses = shownStatuses,
                         defaultStatusPrivacyMode = settings.statusPrivacyMode,
                         defaultStatusExcludedIds = settings.statusExcludedIds,
                         defaultStatusIncludedIds = settings.statusIncludedIds,
@@ -221,10 +253,12 @@ fun VaultApp(
                         onSelectVoluntaryMood = viewModel::saveVoluntaryMood,
                         onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                         onMoveToVault = { contactId -> viewModel.setContactHidden(contactId, true) },
-                        onTriggerChatVault = { showChatVaultPinPrompt = true },
+                        onTriggerChatVault = { if (!isDecoySession) showChatVaultPinPrompt = true },
                         onPostStatus = viewModel::postStatusUpdate,
                         onDeleteStatus = viewModel::deleteStatusUpdate,
                         onOpenContacts = { navigateTab(VaultRoutes.CONTACTS) },
+                        onOpenPersonalVault = { navController.navigate(VaultRoutes.PERSONAL_VAULT) },
+                        isDecoySession = isDecoySession,
                         onLockNow = viewModel::lockVaultNow,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
                       )
@@ -240,7 +274,7 @@ fun VaultApp(
                           myVaultId = settings.vaultId,
                           myFingerprint = myFingerprint,
                           inviteCode = myInviteCode,
-                          contacts = contacts,
+                          contacts = shownContacts,
                           onAddContact = viewModel::addContact,
                           onToggleMutualAccepted = viewModel::setContactMutualAccepted,
                           onVerifyPeer = { peer -> safetyNumberPeerId = peer.vaultId },
@@ -254,9 +288,9 @@ fun VaultApp(
 
                       else -> PrivacySettingsScreen(
                         settings = settings,
-                        contacts = contacts,
+                        contacts = shownContacts,
                         keystoreActive = remember(settings.vaultId) { viewModel.isKeystoreActive() },
-                        relayQueueCount = relayQueueCount,
+                        relayQueueCount = if (isDecoySession) 0 else relayQueueCount,
                         canUseBiometrics = canUseBiometrics,
                         onSelectThemePreset = viewModel::setThemePreset,
                         onSelectBubbleAccent = viewModel::setBubbleAccent,
@@ -274,6 +308,18 @@ fun VaultApp(
                         onUpdateDuressPin = viewModel::updateDuressPin,
                         onUpdateChatVaultPin = viewModel::setChatVaultPin,
                         onClearDuressPin = viewModel::clearDuressPin,
+                        onSelectDisguiseMode = viewModel::applyDisguiseMode,
+                        onToggleCalculatorLock = viewModel::setCalculatorLockEnabled,
+                        onUpdateDecoyPin = viewModel::updateDecoyPin,
+                        onClearDecoyPin = viewModel::clearDecoyPin,
+                        onTogglePanicWipeEnabled = viewModel::setPanicWipeEnabled,
+                        onUpdatePanicCode = viewModel::updatePanicCode,
+                        onClearPanicCode = viewModel::clearPanicCode,
+                        onSaveStealthNotifConfig = viewModel::saveStealthNotificationConfig,
+                        onPreviewStealthNotif = viewModel::previewStealthNotification,
+                        onOpenPersonalVault = { navController.navigate(VaultRoutes.PERSONAL_VAULT) },
+                        onOpenStorageData = { navController.navigate(VaultRoutes.STORAGE_DATA) },
+                        isDecoySession = isDecoySession,
                         onFlushRelayQueue = viewModel::flushRelayQueue,
                         onLockNow = viewModel::lockVaultNow,
                         onPanicWipe = viewModel::executeManualPanicWipe,
@@ -290,10 +336,49 @@ fun VaultApp(
                   popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
                 ) {
                   ChatVaultScreen(
-                    hiddenConversations = hiddenConversations,
+                    hiddenConversations = shownHiddenConversations,
                     onBack = { navController.popBackStack() },
                     onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                     onUnhideChat = { contactId -> viewModel.setContactHidden(contactId, false) }
+                  )
+                }
+
+                composable(
+                  route = VaultRoutes.PERSONAL_VAULT,
+                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
+                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                ) {
+                  PersonalVaultScreen(
+                    state = shownPersonalVault,
+                    loadBitmap = viewModel::loadPersonalVaultBitmap,
+                    onImportMedia = viewModel::importPersonalVaultMedia,
+                    onDeleteMedia = viewModel::deletePersonalVaultMedia,
+                    onUpsertNote = viewModel::upsertPersonalVaultNote,
+                    onDeleteNote = viewModel::deletePersonalVaultNote,
+                    onAddBookmark = viewModel::addPersonalVaultBookmark,
+                    onDeleteBookmark = viewModel::deletePersonalVaultBookmark,
+                    onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
+                    onBack = { navController.popBackStack() },
+                    onShowToast = showToast
+                  )
+                }
+
+                composable(
+                  route = VaultRoutes.STORAGE_DATA,
+                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
+                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                ) {
+                  StorageDataScreen(
+                    summaries = if (isDecoySession) emptyList() else storageSummaries,
+                    dataSaverEnabled = settings.dataSaverEnabled,
+                    onRefresh = viewModel::refreshStorageBreakdown,
+                    onToggleDataSaver = viewModel::setDataSaverEnabled,
+                    onClearChatMediaOnly = viewModel::clearChatMediaOnly,
+                    onExportBackup = viewModel::exportVaultBackup,
+                    onRestoreBackup = viewModel::restoreVaultBackup,
+                    onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
+                    onBack = { navController.popBackStack() },
+                    onShowToast = showToast
                   )
                 }
 
@@ -322,6 +407,7 @@ fun VaultApp(
 
                   ChatDetailScreen(
                     contact = contact,
+                    allContacts = shownContacts,
                     messages = messages,
                     hasOlderMessages = totalCount > messages.size,
                     chatTheme = chatTheme,
@@ -329,11 +415,15 @@ fun VaultApp(
                     voluntaryMood = voluntaryMood,
                     isRecordingVoice = isRecordingVoice,
                     isVoiceLocked = isVoiceLocked,
+                    isRecordingPaused = isRecordingPaused,
+                    voicePreview = voicePreview,
                     recordingWaveform = recordingWaveform,
                     recordingElapsedSec = recordingElapsedSec,
                     playingMessageId = playingMessageId,
+                    playbackProgress = playbackProgress,
                     voiceSpeed = voiceSpeed,
                     silentSoundEmojis = settings.silentSoundEmojis,
+                    isOnline = isOnline,
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
                     loadWallpaperBitmap = { blob -> viewModel.loadWallpaperBitmap(contactId, blob) },
                     onLoadOlderMessages = { messageLimit += 60 },
@@ -354,12 +444,21 @@ fun VaultApp(
                     onBack = { navController.popBackStack() },
                     onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
                     onSaveDraft = { draft -> viewModel.saveDraftDebounced(contactId, draft) },
-                    onSendText = { text, rId, rText -> viewModel.sendTextMessage(contactId, text, rId, rText) },
+                    onSendText = { text, rId, rText, silent ->
+                      viewModel.sendTextMessage(contactId, text, rId, rText, isSilent = silent)
+                    },
                     onScheduleText = { text, whenMs, rId, rText ->
                       viewModel.scheduleTextMessage(contactId, text, whenMs, rId, rText)
                     },
                     onEditMessage = viewModel::editTextMessage,
                     onDeleteMessageForEveryone = viewModel::deleteMessageForEveryone,
+                    onBatchDeleteMessages = viewModel::batchDeleteMessages,
+                    onBatchStarMessages = viewModel::batchStarMessages,
+                    onForwardMessages = viewModel::forwardMessages,
+                    onSendDoodleBytes = { bytes -> viewModel.sendDoodleSticker(contactId, bytes) },
+                    onAddBucketItem = { text -> viewModel.addBucketItem(contactId, text) },
+                    onToggleBucketItem = { id -> viewModel.toggleBucketItem(contactId, id) },
+                    onDeleteBucketItem = { id -> viewModel.deleteBucketItem(contactId, id) },
                     onToggleReaction = viewModel::toggleReaction,
                     onTogglePin = viewModel::togglePin,
                     onToggleStar = viewModel::toggleStar,
@@ -385,9 +484,16 @@ fun VaultApp(
                     onShredViewOnce = viewModel::shredViewOnceMessage,
                     onToggleVoiceRecord = { viewOnce -> viewModel.startOrStopVoiceRecording(contactId, viewOnce) },
                     onLockVoiceRecord = viewModel::lockVoiceRecording,
+                    onPauseOrResumeVoiceRecord = viewModel::pauseOrResumeVoiceRecording,
+                    onStopVoiceForPreview = { viewOnce -> viewModel.finishRecordingForPreview(contactId, viewOnce) },
+                    onTogglePreviewPlay = viewModel::togglePreviewPlayback,
+                    onSeekPreview = viewModel::seekPreview,
+                    onSendVoicePreview = viewModel::sendVoicePreview,
+                    onDiscardVoicePreview = viewModel::discardVoicePreview,
                     onCancelVoiceRecord = viewModel::cancelVoiceRecording,
                     onCycleVoiceSpeed = viewModel::cycleVoiceSpeed,
                     onToggleVoicePlay = viewModel::toggleVoicePlayback,
+                    onSeekVoiceMessage = viewModel::seekActiveVoicePlayback,
                     onUpdateTimer = { timer -> viewModel.updateContactTimer(contactId, timer) },
                     onUpdateTransport = { mode -> viewModel.updateContactTransport(contactId, mode) },
                     onSimulateIncoming = { viewModel.simulateIncomingMessage(contactId) },
@@ -426,6 +532,8 @@ fun VaultApp(
                       viewModel.saveChatTheme(contactId, cfg, shareBoth, photoUri)
                     },
                     onToggleAudioPlay = viewModel::toggleVoicePlayback,
+                    onToggleStar = viewModel::toggleStar,
+                    onUpdateVibration = { pattern -> viewModel.updateContactVibration(contactId, pattern) },
                     onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
                     onShowToast = showToast
                   )
