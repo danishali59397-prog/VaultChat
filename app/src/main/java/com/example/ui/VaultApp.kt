@@ -241,7 +241,11 @@ fun VaultApp(viewModel: VaultViewModel) {
             composable(VaultRoutes.INBOX) {
               InboxScreen(
                 conversations = conversations,
+                contacts = contacts,
                 statuses = statusUpdates,
+                defaultStatusPrivacyMode = settings.statusPrivacyMode,
+                defaultStatusExcludedIds = settings.statusExcludedIds,
+                defaultStatusIncludedIds = settings.statusIncludedIds,
                 transportMode = settings.transportMode,
                 onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                 onMoveToVault = { contactId -> viewModel.setContactHidden(contactId, true) },
@@ -278,6 +282,7 @@ fun VaultApp(viewModel: VaultViewModel) {
                 myFingerprint = myFingerprint,
                 contacts = contacts,
                 onAddContact = viewModel::addContact,
+                onToggleMutualAccepted = viewModel::setContactMutualAccepted,
                 onDeleteContact = viewModel::deleteContactAndThread,
                 onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                 onShowToast = showToast,
@@ -289,12 +294,14 @@ fun VaultApp(viewModel: VaultViewModel) {
             composable(VaultRoutes.SETTINGS) {
               PrivacySettingsScreen(
                 settings = settings,
+                contacts = contacts,
                 keystoreActive = remember(settings.vaultId) { viewModel.isKeystoreActive() },
                 relayQueueCount = relayQueueCount,
                 onSelectThemePreset = viewModel::setThemePreset,
                 onSelectBubbleAccent = viewModel::setBubbleAccent,
                 onSelectDefaultTimer = viewModel::setDefaultTimer,
                 onSelectTransportMode = viewModel::setTransportMode,
+                onUpdateStatusPrivacy = viewModel::setStatusPrivacyConfig,
                 onToggleAutoLock = viewModel::setAutoLockOnBackground,
                 onToggleSilentSoundEmojis = viewModel::setSilentSoundEmojis,
                 onUpdateVaultPin = viewModel::updateVaultPin,

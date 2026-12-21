@@ -5,9 +5,11 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.crypto.CryptoEngine
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
@@ -25,11 +27,13 @@ data class VaultSecuritySettings(
   val defaultTimer: AutoDestructTimer = AutoDestructTimer.TWENTY_FOUR_HOURS,
   val transportMode: TransportMode = TransportMode.DIRECT_P2P,
   val autoLockOnBackground: Boolean = true,
-  val seededInitialPeers: Boolean = false,
   val isDuressDummyMode: Boolean = false,
   val silentSoundEmojis: Boolean = false,
   val themePreset: VaultThemePreset = VaultThemePreset.OBSIDIAN_GLASS,
-  val bubbleAccent: BubbleAccentPreset = BubbleAccentPreset.CYAN
+  val bubbleAccent: BubbleAccentPreset = BubbleAccentPreset.CYAN,
+  val statusPrivacyMode: StatusPrivacyMode = StatusPrivacyMode.ONLY_MY_CONTACTS,
+  val statusExcludedIds: Set<String> = emptySet(),
+  val statusIncludedIds: Set<String> = emptySet()
 )
 
 enum class PinCheckResult {
@@ -54,11 +58,13 @@ class VaultPreferences(
     val DEFAULT_TIMER_SEC = longPreferencesKey("default_timer_sec")
     val TRANSPORT_MODE = stringPreferencesKey("transport_mode")
     val AUTO_LOCK_BG = booleanPreferencesKey("auto_lock_bg")
-    val SEEDED_PEERS = booleanPreferencesKey("seeded_peers")
     val DURESS_DUMMY_MODE = booleanPreferencesKey("duress_dummy_mode")
     val SILENT_SOUND_EMOJIS = booleanPreferencesKey("silent_sound_emojis")
     val THEME_PRESET = stringPreferencesKey("theme_preset")
     val BUBBLE_ACCENT = stringPreferencesKey("bubble_accent")
+    val STATUS_PRIVACY_MODE = stringPreferencesKey("status_privacy_mode")
+    val STATUS_EXCLUDED_IDS = stringSetPreferencesKey("status_excluded_ids")
+    val STATUS_INCLUDED_IDS = stringSetPreferencesKey("status_included_ids")
   }
 
   val settingsFlow: Flow<VaultSecuritySettings> = context.vaultDataStore.data.map { prefs ->
@@ -74,11 +80,13 @@ class VaultPreferences(
         prefs[Keys.TRANSPORT_MODE] ?: TransportMode.DIRECT_P2P.name
       ),
       autoLockOnBackground = prefs[Keys.AUTO_LOCK_BG] ?: true,
-      seededInitialPeers = prefs[Keys.SEEDED_PEERS] ?: false,
       isDuressDummyMode = prefs[Keys.DURESS_DUMMY_MODE] ?: false,
       silentSoundEmojis = prefs[Keys.SILENT_SOUND_EMOJIS] ?: false,
       themePreset = VaultThemePreset.fromId(prefs[Keys.THEME_PRESET]),
-      bubbleAccent = BubbleAccentPreset.fromId(prefs[Keys.BUBBLE_ACCENT])
+      bubbleAccent = BubbleAccentPreset.fromId(prefs[Keys.BUBBLE_ACCENT]),
+      statusPrivacyMode = StatusPrivacyMode.fromId(prefs[Keys.STATUS_PRIVACY_MODE]),
+      statusExcludedIds = prefs[Keys.STATUS_EXCLUDED_IDS] ?: emptySet(),
+      statusIncludedIds = prefs[Keys.STATUS_INCLUDED_IDS] ?: emptySet()
     )
   }
 
@@ -190,18 +198,28 @@ class VaultPreferences(
     context.vaultDataStore.edit { it[Keys.BUBBLE_ACCENT] = accent.id }
   }
 
-  suspend fun markPeersSeeded() {
-    context.vaultDataStore.edit { it[Keys.SEEDED_PEERS] = true }
+  suspend fun setStatusPrivacyConfig(
+    mode: StatusPrivacyMode,
+    excludedIds: Set<String>,
+    includedIds: Set<String>
+  ) {
+    context.vaultDataStore.edit {
+      it[Keys.STATUS_PRIVACY_MODE] = mode.id
+      it[Keys.STATUS_EXCLUDED_IDS] = excludedIds
+      it[Keys.STATUS_INCLUDED_IDS] = includedIds
+    }
   }
 
   suspend fun enterDuressDummyMode() {
     val newId = cryptoEngine.generateVaultId()
     context.vaultDataStore.edit {
       it[Keys.VAULT_ID] = newId
-      it[Keys.SEEDED_PEERS] = true
       it[Keys.DURESS_DUMMY_MODE] = true
       it.remove(Keys.CHAT_VAULT_SALT)
       it.remove(Keys.CHAT_VAULT_HASH)
+      it.remove(Keys.STATUS_PRIVACY_MODE)
+      it.remove(Keys.STATUS_EXCLUDED_IDS)
+      it.remove(Keys.STATUS_INCLUDED_IDS)
     }
   }
 
@@ -209,10 +227,12 @@ class VaultPreferences(
     val newId = cryptoEngine.generateVaultId()
     context.vaultDataStore.edit {
       it[Keys.VAULT_ID] = newId
-      it[Keys.SEEDED_PEERS] = true
       it[Keys.DURESS_DUMMY_MODE] = false
       it.remove(Keys.CHAT_VAULT_SALT)
       it.remove(Keys.CHAT_VAULT_HASH)
+      it.remove(Keys.STATUS_PRIVACY_MODE)
+      it.remove(Keys.STATUS_EXCLUDED_IDS)
+      it.remove(Keys.STATUS_INCLUDED_IDS)
     }
   }
 }

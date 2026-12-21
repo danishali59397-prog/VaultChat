@@ -19,6 +19,7 @@ import com.example.domain.model.ConversationSummary
 import com.example.domain.model.DeliveryState
 import com.example.domain.model.MessageType
 import com.example.domain.model.SoundEmoji
+import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
@@ -69,10 +70,36 @@ class VaultRepository(
     buildSummaries(contactEntities, messageEntities)
   }
 
-  val activeStatuses: Flow<List<VaultStatusUpdate>> =
-    vaultDao.observeActiveStatuses(System.currentTimeMillis()).map { entities ->
-      entities.map(::decryptStatus)
+  // Strictly filtered live: 24h auto-expiry + mutual saved & accepted contacts + audience policy
+  val activeStatuses: Flow<List<VaultStatusUpdate>> = combine(
+    vaultDao.observeAllStatuses(),
+    vaultDao.observeContacts(),
+    preferences.settingsFlow
+  ) { statusEntities, contactEntities, prefs ->
+    val now = System.currentTimeMillis()
+    val contactsById = contactEntities.associateBy { it.vaultId }
+    val mutualContacts = contactEntities.filter { it.isAccepted && it.isMutual }.map { it.vaultId }.toSet()
+    val myId = prefs.vaultId
+
+    statusEntities.mapNotNull { entity ->
+      if (entity.expiresAt <= now) return@mapNotNull null
+      val decoded = decryptStatus(entity, mutualContacts) ?: return@mapNotNull null
+
+      if (entity.isMine) {
+        decoded
+      } else {
+        // Peer status strictly requires author to be mutual, saved, AND accepted
+        val author = contactsById[entity.authorVaultId] ?: return@mapNotNull null
+        if (!author.isAccepted || !author.isMutual) return@mapNotNull null
+        val allowed = when (decoded.privacyMode) {
+          StatusPrivacyMode.ONLY_MY_CONTACTS -> true
+          StatusPrivacyMode.MY_CONTACTS_EXCEPT -> myId !in decoded.audienceVaultIds
+          StatusPrivacyMode.ONLY_SHARE_WITH -> myId in decoded.audienceVaultIds
+        }
+        if (allowed) decoded else null
+      }
     }
+  }
 
   private fun buildSummaries(
     contactEntities: List<ContactEntity>,
@@ -123,19 +150,16 @@ class VaultRepository(
       list.map(::decryptMessage)
     }
 
-  suspend fun initializeIdentityAndSeedIfNeeded() = withContext(Dispatchers.IO) {
+  suspend fun initializeIdentity() = withContext(Dispatchers.IO) {
     preferences.ensureVaultIdentity()
-    val current = preferences.settingsFlow.first()
-    if (!current.seededInitialPeers && !current.isDuressDummyMode) {
-      seedInitialEncryptedPeers()
-      preferences.markPeersSeeded()
-    }
   }
 
   suspend fun addContact(
     rawVaultId: String,
     alias: String,
-    verified: Boolean = false
+    verified: Boolean = false,
+    isAccepted: Boolean = false,
+    isMutual: Boolean = false
   ): Result<VaultContact> = withContext(Dispatchers.IO) {
     runCatching {
       val normalizedId = rawVaultId.trim().uppercase()
@@ -151,12 +175,20 @@ class VaultRepository(
         autoDestructSeconds = prefs.defaultTimer.seconds,
         transportPreference = prefs.transportMode.name,
         addedAt = System.currentTimeMillis(),
-        verified = verified
+        verified = verified,
+        isAccepted = isAccepted,
+        isMutual = isMutual
       )
       vaultDao.upsertContact(entity)
       decryptContact(entity)
     }
   }
+
+  suspend fun setContactMutualAccepted(vaultId: String, mutualAccepted: Boolean) =
+    withContext(Dispatchers.IO) {
+      vaultDao.setContactAccepted(vaultId, mutualAccepted)
+      vaultDao.setContactMutual(vaultId, mutualAccepted)
+    }
 
   suspend fun deleteContactAndThread(vaultId: String) = withContext(Dispatchers.IO) {
     val blobs = vaultDao.getMediaBlobsForContact(vaultId)
@@ -496,25 +528,63 @@ class VaultRepository(
     vaultDao.updateDeliveryState(messageId, outcome.deliveryState.name)
   }
 
-  suspend fun postStatusUpdate(text: String, accentKey: String) = withContext(Dispatchers.IO) {
+  suspend fun postStatusUpdate(
+    text: String,
+    accentKey: String,
+    privacyMode: StatusPrivacyMode,
+    selectedAudienceIds: Set<String>
+  ) = withContext(Dispatchers.IO) {
     val clean = text.trim()
     if (clean.isEmpty()) return@withContext
     val myId = preferences.ensureVaultIdentity()
     val statusId = UUID.randomUUID().toString()
     val now = System.currentTimeMillis()
+    val expiresAt = now + STATUS_TTL_MS
+
+    // Strictly constrain audience selections to mutual saved & accepted contacts
+    val mutualIds = vaultDao.observeContacts().first()
+      .filter { it.isAccepted && it.isMutual }
+      .map { it.vaultId }
+      .toSet()
+    val cleanAudience = selectedAudienceIds.intersect(mutualIds)
+
+    // Generate a unique AES-256-GCM key exclusively for this status update
+    val statusKey = cryptoEngine.generatePerItemAesKey()
+    val wrappedKey = cryptoEngine.wrapDataKey(statusKey, aadForStatusKey(statusId))
+    val encryptedAlias = cryptoEngine.encryptTextWithKey(statusKey, "You", aadForStatusAlias(statusId))
+    val encryptedText = cryptoEngine.encryptTextWithKey(statusKey, clean, aadForStatus(statusId))
+    val encryptedAudience = if (privacyMode == StatusPrivacyMode.ONLY_MY_CONTACTS || cleanAudience.isEmpty()) {
+      null
+    } else {
+      cryptoEngine.encryptTextWithKey(
+        statusKey,
+        cleanAudience.sorted().joinToString(","),
+        aadForStatusAudience(statusId)
+      )
+    }
+
     vaultDao.insertStatus(
       StatusUpdateEntity(
         id = statusId,
         authorVaultId = myId,
-        encryptedAlias = cryptoEngine.encryptText("You", aadForStatusAlias(statusId)),
-        encryptedText = cryptoEngine.encryptText(clean, aadForStatus(statusId)),
+        encryptedAlias = encryptedAlias,
+        encryptedText = encryptedText,
         accentKey = accentKey,
         createdAt = now,
-        expiresAt = now + 24L * 3_600_000L,
-        isMine = true
+        expiresAt = expiresAt,
+        isMine = true,
+        wrappedKeyEnvelope = wrappedKey,
+        privacyMode = privacyMode.id,
+        encryptedAudienceIds = encryptedAudience
       )
     )
   }
+
+  suspend fun setStatusPrivacyConfig(
+    mode: StatusPrivacyMode,
+    excludedIds: Set<String>,
+    includedIds: Set<String>
+  ) = preferences.setStatusPrivacyConfig(mode, excludedIds, includedIds)
 
   suspend fun deleteStatusUpdate(id: String) = withContext(Dispatchers.IO) {
     vaultDao.deleteStatus(id)
@@ -633,7 +703,9 @@ class VaultRepository(
       addedAt = entity.addedAt,
       verified = entity.verified,
       isHidden = entity.isHidden,
-      draftText = draft
+      draftText = draft,
+      isAccepted = entity.isAccepted,
+      isMutual = entity.isMutual
     )
   }
 
@@ -683,11 +755,53 @@ class VaultRepository(
     )
   }
 
-  private fun decryptStatus(entity: StatusUpdateEntity): VaultStatusUpdate {
-    val alias = cryptoEngine.decryptText(entity.encryptedAlias, aadForStatusAlias(entity.id))
-      .getOrElse { entity.authorVaultId }
-    val text = cryptoEngine.decryptText(entity.encryptedText, aadForStatus(entity.id))
-      .getOrElse { "[Encrypted status]" }
+  private fun decryptStatus(
+    entity: StatusUpdateEntity,
+    mutualContactIds: Set<String>
+  ): VaultStatusUpdate? {
+    val mode = StatusPrivacyMode.fromId(entity.privacyMode)
+    val perStatusKey = entity.wrappedKeyEnvelope?.let { wrapped ->
+      cryptoEngine.unwrapDataKey(wrapped, aadForStatusKey(entity.id)).getOrNull()
+    }
+
+    val alias: String
+    val text: String
+    val audienceIds: Set<String>
+
+    if (perStatusKey != null) {
+      alias = cryptoEngine.decryptTextWithKey(perStatusKey, entity.encryptedAlias, aadForStatusAlias(entity.id))
+        .getOrElse { return null }
+      text = cryptoEngine.decryptTextWithKey(perStatusKey, entity.encryptedText, aadForStatus(entity.id))
+        .getOrElse { return null }
+      audienceIds = entity.encryptedAudienceIds?.let { enc ->
+        cryptoEngine.decryptTextWithKey(perStatusKey, enc, aadForStatusAudience(entity.id))
+          .getOrNull()
+          ?.split(",")
+          ?.map { it.trim() }
+          ?.filter { it.isNotEmpty() }
+          ?.toSet()
+      } ?: emptySet()
+    } else {
+      alias = cryptoEngine.decryptText(entity.encryptedAlias, aadForStatusAlias(entity.id))
+        .getOrElse { return null }
+      text = cryptoEngine.decryptText(entity.encryptedText, aadForStatus(entity.id))
+        .getOrElse { return null }
+      audienceIds = entity.encryptedAudienceIds?.let { enc ->
+        cryptoEngine.decryptText(enc, aadForStatusAudience(entity.id))
+          .getOrNull()
+          ?.split(",")
+          ?.map { it.trim() }
+          ?.filter { it.isNotEmpty() }
+          ?.toSet()
+      } ?: emptySet()
+    }
+
+    val recipientCount = when (mode) {
+      StatusPrivacyMode.ONLY_MY_CONTACTS -> mutualContactIds.size
+      StatusPrivacyMode.MY_CONTACTS_EXCEPT -> (mutualContactIds - audienceIds).size
+      StatusPrivacyMode.ONLY_SHARE_WITH -> mutualContactIds.intersect(audienceIds).size
+    }
+
     return VaultStatusUpdate(
       id = entity.id,
       authorVaultId = entity.authorVaultId,
@@ -696,7 +810,11 @@ class VaultRepository(
       accentKey = entity.accentKey,
       createdAt = entity.createdAt,
       expiresAt = entity.expiresAt,
-      isMine = entity.isMine
+      isMine = entity.isMine,
+      privacyMode = mode,
+      audienceVaultIds = audienceIds,
+      sharedRecipientCount = recipientCount,
+      usesPerStatusKey = perStatusKey != null
     )
   }
 
@@ -712,180 +830,10 @@ class VaultRepository(
   private fun aadForReply(messageId: String) = "reply:$messageId"
   private fun aadForStatus(statusId: String) = "status:$statusId"
   private fun aadForStatusAlias(statusId: String) = "status_alias:$statusId"
+  private fun aadForStatusKey(statusId: String) = "status_key:$statusId"
+  private fun aadForStatusAudience(statusId: String) = "status_audience:$statusId"
 
-  private suspend fun seedInitialEncryptedPeers() {
-    val now = System.currentTimeMillis()
-    val seedContacts = listOf(
-      Triple("VC-9K4M-7Q2X", "Elena · Node 04", TransportMode.DIRECT_P2P to AutoDestructTimer.TWENTY_FOUR_HOURS),
-      Triple("VC-3R8T-5W1N", "Cipher Ops", TransportMode.BLIND_RELAY to AutoDestructTimer.ONE_HOUR),
-      Triple("VC-6B2Z-8P9H", "Aria Vance", TransportMode.DIRECT_P2P to AutoDestructTimer.OFF)
-    )
-
-    seedContacts.forEachIndexed { idx, (id, alias, config) ->
-      val (mode, timer) = config
-      vaultDao.upsertContact(
-        ContactEntity(
-          vaultId = id,
-          encryptedAlias = cryptoEngine.encryptText(alias, aadForContact(id)),
-          fingerprint = cryptoEngine.computeFingerprint(id),
-          autoDestructSeconds = timer.seconds,
-          transportPreference = mode.name,
-          addedAt = now - (idx + 1) * 3_600_000L,
-          verified = idx != 2
-        )
-      )
-    }
-
-    val thread1 = listOf(
-      Triple(false, "Handshake verified. Your hardware key fingerprint matched our offline QR exchange.", now - 42 * 60_000L),
-      Triple(true, "Confirmed. Switching this thread to 24-hour auto-destruct and keeping Direct P2P preferred.", now - 40 * 60_000L),
-      Triple(false, "Phase 3 power tools active:\n• Long-press VaultChat header to open Hidden Chat Vault.\n• Swipe right on any bubble to reply.\n• Long-press messages for reactions, pin, or star.\n• Schedule encrypted messages or auto-save drafts.", now - 35 * 60_000L),
-      Triple(true, "Theme Studio looks razor sharp in Obsidian Glass and AMOLED Black.", now - 20 * 60_000L)
-    )
-    thread1.forEachIndexed { idx, (outgoing, body, ts) ->
-      val msgId = UUID.randomUUID().toString()
-      vaultDao.insertMessage(
-        MessageEntity(
-          id = msgId,
-          contactId = "VC-9K4M-7Q2X",
-          isOutgoing = outgoing,
-          messageType = MessageType.TEXT.name,
-          encryptedBody = cryptoEngine.encryptText(body, aadForMessage(msgId)),
-          mediaBlobName = null,
-          mediaMimeType = null,
-          mediaDurationMs = 0L,
-          deliveryState = DeliveryState.P2P_DELIVERED.name,
-          transportMode = TransportMode.DIRECT_P2P.name,
-          createdAt = ts,
-          expiresAt = now + 23 * 3_600_000L + idx * 1000L,
-          isUnreadLocal = false,
-          isPinned = idx == 0,
-          isStarred = idx == 2,
-          reactions = if (idx == 2) "🛡️,🔥" else null
-        )
-      )
-    }
-
-    val stickerMsgId = UUID.randomUUID().toString()
-    vaultDao.insertMessage(
-      MessageEntity(
-        id = stickerMsgId,
-        contactId = "VC-9K4M-7Q2X",
-        isOutgoing = false,
-        messageType = MessageType.STICKER.name,
-        encryptedBody = cryptoEngine.encryptText("Sticker: Ghost Shield", aadForMessage(stickerMsgId)),
-        mediaBlobName = null,
-        mediaMimeType = null,
-        mediaDurationMs = 0L,
-        deliveryState = DeliveryState.P2P_DELIVERED.name,
-        transportMode = TransportMode.DIRECT_P2P.name,
-        createdAt = now - 16 * 60_000L,
-        expiresAt = now + 23 * 3_600_000L,
-        isUnreadLocal = false,
-        stickerId = "glyph_shield"
-      )
-    )
-
-    val soundMsgId = UUID.randomUUID().toString()
-    vaultDao.insertMessage(
-      MessageEntity(
-        id = soundMsgId,
-        contactId = "VC-9K4M-7Q2X",
-        isOutgoing = false,
-        messageType = MessageType.SOUND_EMOJI.name,
-        encryptedBody = cryptoEngine.encryptText("🫧 Pop", aadForMessage(soundMsgId)),
-        mediaBlobName = null,
-        mediaMimeType = null,
-        mediaDurationMs = 0L,
-        deliveryState = DeliveryState.P2P_DELIVERED.name,
-        transportMode = TransportMode.DIRECT_P2P.name,
-        createdAt = now - 12 * 60_000L,
-        expiresAt = now + 23 * 3_600_000L,
-        isUnreadLocal = true,
-        soundEmojiId = SoundEmoji.POP.id
-      )
-    )
-
-    val thread2 = listOf(
-      Triple(false, "Blind Ephemeral Relay confirmed zero retained blobs after your sync.", now - 95 * 60_000L),
-      Triple(true, "Great — let's keep 1h auto-destruct enabled for operational notes.", now - 82 * 60_000L),
-      Triple(false, "Remember to configure a secret Duress PIN in Privacy Settings before traveling.", now - 12 * 60_000L)
-    )
-    thread2.forEachIndexed { idx, (outgoing, body, ts) ->
-      val msgId = UUID.randomUUID().toString()
-      vaultDao.insertMessage(
-        MessageEntity(
-          id = msgId,
-          contactId = "VC-3R8T-5W1N",
-          isOutgoing = outgoing,
-          messageType = MessageType.TEXT.name,
-          encryptedBody = cryptoEngine.encryptText(body, aadForMessage(msgId)),
-          mediaBlobName = null,
-          mediaMimeType = null,
-          mediaDurationMs = 0L,
-          deliveryState = DeliveryState.RELAYED_PURGED.name,
-          transportMode = TransportMode.BLIND_RELAY.name,
-          createdAt = ts,
-          expiresAt = now + 48 * 60_000L + idx * 1000L,
-          isUnreadLocal = !outgoing && idx == thread2.lastIndex
-        )
-      )
-    }
-
-    val msgId3 = UUID.randomUUID().toString()
-    vaultDao.insertMessage(
-      MessageEntity(
-        id = msgId3,
-        contactId = "VC-6B2Z-8P9H",
-        isOutgoing = false,
-        messageType = MessageType.TEXT.name,
-        encryptedBody = cryptoEngine.encryptText(
-          "Ping me when you want to verify the offline QR key fingerprint in person.",
-          aadForMessage(msgId3)
-        ),
-        mediaBlobName = null,
-        mediaMimeType = null,
-        mediaDurationMs = 0L,
-        deliveryState = DeliveryState.P2P_DELIVERED.name,
-        transportMode = TransportMode.DIRECT_P2P.name,
-        createdAt = now - 5 * 3_600_000L,
-        expiresAt = null,
-        isUnreadLocal = false
-      )
-    )
-
-    // Seed 2 encrypted 24-hour Status updates from saved Vault IDs
-    val s1 = UUID.randomUUID().toString()
-    vaultDao.insertStatus(
-      StatusUpdateEntity(
-        id = s1,
-        authorVaultId = "VC-9K4M-7Q2X",
-        encryptedAlias = cryptoEngine.encryptText("Elena · Node 04", aadForStatusAlias(s1)),
-        encryptedText = cryptoEngine.encryptText(
-          "Relay cluster rotated cleanly. Zero logs, zero metadata. Reaching out over direct P2P only today.",
-          aadForStatus(s1)
-        ),
-        accentKey = "cyan",
-        createdAt = now - 2 * 3_600_000L,
-        expiresAt = now + 22 * 3_600_000L,
-        isMine = false
-      )
-    )
-    val s2 = UUID.randomUUID().toString()
-    vaultDao.insertStatus(
-      StatusUpdateEntity(
-        id = s2,
-        authorVaultId = "VC-3R8T-5W1N",
-        encryptedAlias = cryptoEngine.encryptText("Cipher Ops", aadForStatusAlias(s2)),
-        encryptedText = cryptoEngine.encryptText(
-          "Traveling offline for 12h. Drop encrypted notes in Blind Relay — auto-destruct armed.",
-          aadForStatus(s2)
-        ),
-        accentKey = "violet",
-        createdAt = now - 5 * 3_600_000L,
-        expiresAt = now + 19 * 3_600_000L,
-        isMine = false
-      )
-    )
+  companion object {
+    private const val STATUS_TTL_MS = 24L * 3_600_000L
   }
 }

@@ -41,6 +41,12 @@ interface VaultDao {
   @Query("UPDATE contacts SET encryptedDraft = :encryptedDraft WHERE vaultId = :vaultId")
   suspend fun saveEncryptedDraft(vaultId: String, encryptedDraft: String?)
 
+  @Query("UPDATE contacts SET isAccepted = :accepted WHERE vaultId = :vaultId")
+  suspend fun setContactAccepted(vaultId: String, accepted: Boolean)
+
+  @Query("UPDATE contacts SET isMutual = :mutual WHERE vaultId = :vaultId")
+  suspend fun setContactMutual(vaultId: String, mutual: Boolean)
+
   @Query("DELETE FROM contacts WHERE vaultId = :vaultId")
   suspend fun deleteContact(vaultId: String)
 
@@ -93,9 +99,9 @@ interface VaultDao {
   @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs")
   suspend fun deleteExpiredMessages(nowMs: Long): Int
 
-  // 24-Hour Encrypted Status Updates
-  @Query("SELECT * FROM status_updates WHERE expiresAt > :nowMs ORDER BY createdAt DESC")
-  fun observeActiveStatuses(nowMs: Long): Flow<List<StatusUpdateEntity>>
+  // 24-Hour Encrypted Status Updates (filtered live against current time & mutual contact rules)
+  @Query("SELECT * FROM status_updates ORDER BY createdAt DESC")
+  fun observeAllStatuses(): Flow<List<StatusUpdateEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertStatus(status: StatusUpdateEntity)

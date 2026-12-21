@@ -1,7 +1,8 @@
 package com.example
 
 import android.os.Bundle
-import android.view.WindowManager
+// TODO: Re-enable FLAG_SECURE before final release
+// import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -17,11 +18,11 @@ class MainActivity : ComponentActivity() {
   private val viewModel: VaultViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    // Hardware-level screenshot & screen-recording protection
-    window.setFlags(
-      WindowManager.LayoutParams.FLAG_SECURE,
-      WindowManager.LayoutParams.FLAG_SECURE
-    )
+    // TODO: Re-enable FLAG_SECURE before final release
+    // window.setFlags(
+    //   WindowManager.LayoutParams.FLAG_SECURE,
+    //   WindowManager.LayoutParams.FLAG_SECURE
+    // )
     super.onCreate(savedInstanceState)
 
     enableEdgeToEdge(

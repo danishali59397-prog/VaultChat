@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
   entities = [ContactEntity::class, MessageEntity::class, StatusUpdateEntity::class, RelayBlobEntity::class],
-  version = 3,
+  version = 4,
   exportSchema = false
 )
 abstract class VaultDatabase : RoomDatabase() {
@@ -58,13 +58,23 @@ abstract class VaultDatabase : RoomDatabase() {
       }
     }
 
+    private val MIGRATION_3_4 = object : Migration(3, 4) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE contacts ADD COLUMN isAccepted INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE contacts ADD COLUMN isMutual INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE status_updates ADD COLUMN wrappedKeyEnvelope TEXT DEFAULT NULL")
+        db.execSQL("ALTER TABLE status_updates ADD COLUMN privacyMode TEXT NOT NULL DEFAULT 'only_contacts'")
+        db.execSQL("ALTER TABLE status_updates ADD COLUMN encryptedAudienceIds TEXT DEFAULT NULL")
+      }
+    }
+
     fun getInstance(context: Context): VaultDatabase {
       return INSTANCE ?: synchronized(this) {
         INSTANCE ?: Room.databaseBuilder(
           context.applicationContext,
           VaultDatabase::class.java,
           "vaultchat_encrypted.db"
-        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
           .fallbackToDestructiveMigration(dropAllTables = true)
           .build()
           .also { INSTANCE = it }

@@ -23,6 +23,7 @@ import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.SoundEmoji
+import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.StickerBorderStyle
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
@@ -128,7 +129,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     viewModelScope.launch {
-      repository.initializeIdentityAndSeedIfNeeded()
+      repository.initializeIdentity()
       repository.purgeExpiredMessages()
       repository.dispatchDueScheduledMessages()
       val current = repository.settings.first()
@@ -325,10 +326,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { onResult(repository.verifyChatVaultPin(pin)) }
   }
 
-  fun postStatusUpdate(text: String, accentKey: String) {
+  fun postStatusUpdate(
+    text: String,
+    accentKey: String,
+    privacyMode: StatusPrivacyMode,
+    selectedAudienceIds: Set<String>
+  ) {
     viewModelScope.launch {
-      repository.postStatusUpdate(text, accentKey)
-      _toastEvents.tryEmit("Encrypted 24h status posted")
+      repository.postStatusUpdate(text, accentKey, privacyMode, selectedAudienceIds)
+      _toastEvents.tryEmit("Status sealed with unique AES-256-GCM key · 24h TTL")
+    }
+  }
+
+  fun setStatusPrivacyConfig(
+    mode: StatusPrivacyMode,
+    excludedIds: Set<String>,
+    includedIds: Set<String>
+  ) {
+    viewModelScope.launch {
+      repository.setStatusPrivacyConfig(mode, excludedIds, includedIds)
     }
   }
 
@@ -529,8 +545,32 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.simulateIncomingPeerMessage(contactId) }
   }
 
-  fun addContact(vaultId: String, alias: String, onResult: (Result<VaultContact>) -> Unit) {
-    viewModelScope.launch { onResult(repository.addContact(vaultId, alias)) }
+  fun addContact(
+    vaultId: String,
+    alias: String,
+    mutualAccepted: Boolean = false,
+    onResult: (Result<VaultContact>) -> Unit
+  ) {
+    viewModelScope.launch {
+      onResult(
+        repository.addContact(
+          rawVaultId = vaultId,
+          alias = alias,
+          verified = mutualAccepted,
+          isAccepted = mutualAccepted,
+          isMutual = mutualAccepted
+        )
+      )
+    }
+  }
+
+  fun setContactMutualAccepted(vaultId: String, mutualAccepted: Boolean) {
+    viewModelScope.launch {
+      repository.setContactMutualAccepted(vaultId, mutualAccepted)
+      _toastEvents.tryEmit(
+        if (mutualAccepted) "Peer marked mutual & accepted" else "Mutual status revoked"
+      )
+    }
   }
 
   fun deleteContactAndThread(vaultId: String) {

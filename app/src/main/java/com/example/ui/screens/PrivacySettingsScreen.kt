@@ -66,8 +66,11 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.VaultSecuritySettings
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
+import com.example.domain.model.VaultContact
 import com.example.ui.components.ObsidianGlassCard
+import com.example.ui.components.StatusPrivacyEditorDialog
 import com.example.ui.components.VaultBadge
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -85,12 +88,14 @@ import com.example.ui.theme.VaultThemePreset
 @Composable
 fun PrivacySettingsScreen(
   settings: VaultSecuritySettings,
+  contacts: List<VaultContact>,
   keystoreActive: Boolean,
   relayQueueCount: Int,
   onSelectThemePreset: (VaultThemePreset) -> Unit,
   onSelectBubbleAccent: (BubbleAccentPreset) -> Unit,
   onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
   onSelectTransportMode: (TransportMode) -> Unit,
+  onUpdateStatusPrivacy: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit,
   onToggleAutoLock: (Boolean) -> Unit,
   onToggleSilentSoundEmojis: (Boolean) -> Unit,
   onUpdateVaultPin: (String, (Boolean) -> Unit) -> Unit,
@@ -107,6 +112,7 @@ fun PrivacySettingsScreen(
   var showChangePinDialog by remember { mutableStateOf(false) }
   var showDuressPinDialog by remember { mutableStateOf(false) }
   var showChatVaultPinDialog by remember { mutableStateOf(false) }
+  var showStatusPrivacyDialog by remember { mutableStateOf(false) }
   var showWipeConfirmDialog by remember { mutableStateOf(false) }
 
   LazyColumn(
@@ -282,7 +288,7 @@ fun PrivacySettingsScreen(
         Column(modifier = Modifier.padding(16.dp)) {
           Text(stringResource(R.string.settings_hardening_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           Spacer(modifier = Modifier.height(12.dp))
-          HardeningRow(Icons.Rounded.PhonelinkLock, stringResource(R.string.settings_flag_secure_title), stringResource(R.string.settings_flag_secure_desc), "ACTIVE", VaultEmerald)
+          HardeningRow(Icons.Rounded.PhonelinkLock, stringResource(R.string.settings_flag_secure_title), stringResource(R.string.settings_flag_secure_desc), "PAUSED", VaultAmber)
           Spacer(modifier = Modifier.height(12.dp))
           HardeningRow(Icons.Rounded.CloudOff, stringResource(R.string.settings_backup_title), stringResource(R.string.settings_backup_desc), "LOCKED", VaultEmerald)
           Spacer(modifier = Modifier.height(12.dp))
@@ -424,6 +430,15 @@ fun PrivacySettingsScreen(
           Spacer(modifier = Modifier.height(8.dp))
 
           SettingsActionRow(
+            Icons.Rounded.Shield,
+            "Status Privacy",
+            "${settings.statusPrivacyMode.label} · Per-status AES-256-GCM · 24h TTL",
+            VaultEmerald,
+            { showStatusPrivacyDialog = true },
+            Modifier.testTag("status_privacy_row")
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          SettingsActionRow(
             Icons.Rounded.Lock,
             "Chat Vault PIN (Hidden Chats)",
             if (settings.hasChatVaultPin) "Armed · long-press VaultChat header to enter" else "Set separate PIN for hidden chats",
@@ -510,6 +525,22 @@ fun PrivacySettingsScreen(
             onShowToast("Chat Vault PIN saved")
           } else onFail()
         }
+      }
+    )
+  }
+
+  if (showStatusPrivacyDialog) {
+    val mutualContacts = remember(contacts) { contacts.filter { it.isMutualSavedAndAccepted } }
+    StatusPrivacyEditorDialog(
+      mutualContacts = mutualContacts,
+      initialMode = settings.statusPrivacyMode,
+      initialExcludedIds = settings.statusExcludedIds,
+      initialIncludedIds = settings.statusIncludedIds,
+      onDismiss = { showStatusPrivacyDialog = false },
+      onSave = { mode, excluded, included ->
+        showStatusPrivacyDialog = false
+        onUpdateStatusPrivacy(mode, excluded, included)
+        onShowToast("Status privacy updated: ${mode.label}")
       }
     )
   }

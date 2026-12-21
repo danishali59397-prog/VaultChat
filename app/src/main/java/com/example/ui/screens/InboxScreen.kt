@@ -68,7 +68,9 @@ import com.example.R
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.MessageType
+import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
+import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.StatusComposerDialog
@@ -93,12 +95,16 @@ import java.util.Locale
 @Composable
 fun InboxScreen(
   conversations: List<ConversationSummary>,
+  contacts: List<VaultContact>,
   statuses: List<VaultStatusUpdate>,
+  defaultStatusPrivacyMode: StatusPrivacyMode,
+  defaultStatusExcludedIds: Set<String>,
+  defaultStatusIncludedIds: Set<String>,
   transportMode: TransportMode,
   onOpenChat: (String) -> Unit,
   onMoveToVault: (String) -> Unit,
   onTriggerChatVault: () -> Unit,
-  onPostStatus: (String, String) -> Unit,
+  onPostStatus: (String, String, StatusPrivacyMode, Set<String>) -> Unit,
   onDeleteStatus: (String) -> Unit,
   onOpenContacts: () -> Unit,
   onLockNow: () -> Unit,
@@ -319,11 +325,16 @@ fun InboxScreen(
   }
 
   if (showStatusComposer) {
+    val mutualContacts = remember(contacts) { contacts.filter { it.isMutualSavedAndAccepted } }
     StatusComposerDialog(
+      mutualContacts = mutualContacts,
+      defaultPrivacyMode = defaultStatusPrivacyMode,
+      defaultExcludedIds = defaultStatusExcludedIds,
+      defaultIncludedIds = defaultStatusIncludedIds,
       onDismiss = { showStatusComposer = false },
-      onPost = { text, accentKey ->
+      onPost = { text, accentKey, mode, selectedIds ->
         showStatusComposer = false
-        onPostStatus(text, accentKey)
+        onPostStatus(text, accentKey, mode, selectedIds)
       }
     )
   }

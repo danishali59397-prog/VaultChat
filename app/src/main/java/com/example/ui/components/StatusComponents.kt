@@ -13,19 +13,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.domain.model.StatusPrivacyMode
+import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -59,6 +70,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultCrimson
+import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultTheme
 
 @Composable
@@ -146,25 +158,49 @@ fun StatusStripRow(
 
 @Composable
 fun StatusComposerDialog(
+  mutualContacts: List<VaultContact>,
+  defaultPrivacyMode: StatusPrivacyMode,
+  defaultExcludedIds: Set<String>,
+  defaultIncludedIds: Set<String>,
   onDismiss: () -> Unit,
-  onPost: (String, String) -> Unit
+  onPost: (String, String, StatusPrivacyMode, Set<String>) -> Unit
 ) {
   val palette = VaultTheme.palette
   var text by remember { mutableStateOf("") }
   var selectedAccent by remember { mutableStateOf(palette.accentPreset) }
+  var selectedMode by remember { mutableStateOf(defaultPrivacyMode) }
+  var excludedIds by remember { mutableStateOf(defaultExcludedIds) }
+  var includedIds by remember { mutableStateOf(defaultIncludedIds) }
+
+  val mutualIds = remember(mutualContacts) { mutualContacts.map { it.vaultId }.toSet() }
+  val activeSelection = when (selectedMode) {
+    StatusPrivacyMode.ONLY_MY_CONTACTS -> emptySet()
+    StatusPrivacyMode.MY_CONTACTS_EXCEPT -> excludedIds.intersect(mutualIds)
+    StatusPrivacyMode.ONLY_SHARE_WITH -> includedIds.intersect(mutualIds)
+  }
+  val recipientCount = when (selectedMode) {
+    StatusPrivacyMode.ONLY_MY_CONTACTS -> mutualIds.size
+    StatusPrivacyMode.MY_CONTACTS_EXCEPT -> (mutualIds - activeSelection).size
+    StatusPrivacyMode.ONLY_SHARE_WITH -> activeSelection.size
+  }
 
   AlertDialog(
     onDismissRequest = onDismiss,
     containerColor = palette.surfaceElevated,
     title = { Text("Post 24h Encrypted Status", color = TextPrimary) },
     text = {
-      Column {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 460.dp)
+          .verticalScroll(rememberScrollState())
+      ) {
         Text(
-          text = "Visible only to saved Vault IDs. Automatically shredded after 24 hours.",
+          text = "Each status gets its own unique AES-256-GCM key, restricted to mutual saved & accepted contacts, and auto-expires after 24 hours.",
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         OutlinedTextField(
           value = text,
           onValueChange = { if (it.length <= 220) text = it },
@@ -182,7 +218,7 @@ fun StatusComposerDialog(
             .fillMaxWidth()
             .testTag("status_text_input")
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -203,12 +239,41 @@ fun StatusComposerDialog(
             )
           }
         }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+          text = "STATUS PRIVACY",
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          color = palette.accent
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        StatusPrivacyModeSelector(
+          selectedMode = selectedMode,
+          mutualContacts = mutualContacts,
+          excludedIds = excludedIds,
+          includedIds = includedIds,
+          onSelectMode = { selectedMode = it },
+          onToggleExcluded = { id ->
+            excludedIds = if (id in excludedIds) excludedIds - id else excludedIds + id
+          },
+          onToggleIncluded = { id ->
+            includedIds = if (id in includedIds) includedIds - id else includedIds + id
+          }
+        )
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+          text = "Audience: $recipientCount mutual ${if (recipientCount == 1) "contact" else "contacts"} · Per-status AES-256-GCM",
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          color = VaultEmerald
+        )
       }
     },
     confirmButton = {
       TextButton(
         enabled = text.isNotBlank(),
-        onClick = { onPost(text, selectedAccent.id) },
+        onClick = { onPost(text, selectedAccent.id, selectedMode, activeSelection) },
         modifier = Modifier.testTag("status_post_button")
       ) {
         Text("Publish", color = selectedAccent.color)
@@ -223,6 +288,183 @@ fun StatusComposerDialog(
 }
 
 @Composable
+fun StatusPrivacyEditorDialog(
+  mutualContacts: List<VaultContact>,
+  initialMode: StatusPrivacyMode,
+  initialExcludedIds: Set<String>,
+  initialIncludedIds: Set<String>,
+  onDismiss: () -> Unit,
+  onSave: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit
+) {
+  val palette = VaultTheme.palette
+  var mode by remember { mutableStateOf(initialMode) }
+  var excludedIds by remember { mutableStateOf(initialExcludedIds) }
+  var includedIds by remember { mutableStateOf(initialIncludedIds) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = palette.surfaceElevated,
+    title = { Text("Default Status Privacy", color = TextPrimary) },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 420.dp)
+          .verticalScroll(rememberScrollState())
+      ) {
+        Text(
+          text = "Non-mutual or unaccepted contacts can never view your encrypted statuses.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        StatusPrivacyModeSelector(
+          selectedMode = mode,
+          mutualContacts = mutualContacts,
+          excludedIds = excludedIds,
+          includedIds = includedIds,
+          onSelectMode = { mode = it },
+          onToggleExcluded = { id ->
+            excludedIds = if (id in excludedIds) excludedIds - id else excludedIds + id
+          },
+          onToggleIncluded = { id ->
+            includedIds = if (id in includedIds) includedIds - id else includedIds + id
+          }
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = { onSave(mode, excludedIds, includedIds) },
+        modifier = Modifier.testTag("status_privacy_save_button")
+      ) {
+        Text("Save", color = palette.accent)
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text("Cancel", color = TextSecondary)
+      }
+    }
+  )
+}
+
+@Composable
+private fun StatusPrivacyModeSelector(
+  selectedMode: StatusPrivacyMode,
+  mutualContacts: List<VaultContact>,
+  excludedIds: Set<String>,
+  includedIds: Set<String>,
+  onSelectMode: (StatusPrivacyMode) -> Unit,
+  onToggleExcluded: (String) -> Unit,
+  onToggleIncluded: (String) -> Unit
+) {
+  val palette = VaultTheme.palette
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    StatusPrivacyMode.entries.forEach { mode ->
+      val selected = mode == selectedMode
+      Surface(
+        onClick = { onSelectMode(mode) },
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) palette.accent.copy(alpha = 0.14f) else palette.voidBg.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("status_mode_${mode.id}")
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Icon(
+            imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = if (selected) palette.accent else TextTertiary,
+            modifier = Modifier.size(18.dp)
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column {
+            Text(mode.label, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            Text(mode.description, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+          }
+        }
+      }
+    }
+
+    if (selectedMode != StatusPrivacyMode.ONLY_MY_CONTACTS) {
+      Spacer(modifier = Modifier.height(6.dp))
+      val label = if (selectedMode == StatusPrivacyMode.MY_CONTACTS_EXCEPT) {
+        "Select mutual contacts to EXCLUDE:"
+      } else {
+        "Select mutual contacts to SHARE WITH:"
+      }
+      Text(label, style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+      Spacer(modifier = Modifier.height(4.dp))
+
+      if (mutualContacts.isEmpty()) {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = palette.voidBg.copy(alpha = 0.45f),
+          border = BorderStroke(0.75.dp, palette.glassBorder),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Text(
+            text = "No mutual accepted contacts yet. Confirm mutual status on a peer in Contacts.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextTertiary,
+            modifier = Modifier.padding(10.dp)
+          )
+        }
+      } else {
+        val activeSet = if (selectedMode == StatusPrivacyMode.MY_CONTACTS_EXCEPT) excludedIds else includedIds
+        mutualContacts.forEach { contact ->
+          val checked = contact.vaultId in activeSet
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(10.dp))
+              .clickable {
+                if (selectedMode == StatusPrivacyMode.MY_CONTACTS_EXCEPT) {
+                  onToggleExcluded(contact.vaultId)
+                } else {
+                  onToggleIncluded(contact.vaultId)
+                }
+              }
+              .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Checkbox(
+              checked = checked,
+              onCheckedChange = {
+                if (selectedMode == StatusPrivacyMode.MY_CONTACTS_EXCEPT) {
+                  onToggleExcluded(contact.vaultId)
+                } else {
+                  onToggleIncluded(contact.vaultId)
+                }
+              },
+              colors = CheckboxDefaults.colors(
+                checkedColor = if (selectedMode == StatusPrivacyMode.MY_CONTACTS_EXCEPT) VaultCrimson else palette.accent,
+                uncheckedColor = TextTertiary
+              )
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(contact.alias, style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+              Text(
+                contact.vaultId,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = TextTertiary
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 fun StatusViewerDialog(
   status: VaultStatusUpdate,
   onDismiss: () -> Unit,
@@ -230,6 +472,11 @@ fun StatusViewerDialog(
 ) {
   val accent = BubbleAccentPreset.fromId(status.accentKey).color
   val hoursLeft = ((status.expiresAt - System.currentTimeMillis()) / 3_600_000L).coerceAtLeast(1L)
+  val privacyBadgeText = when (status.privacyMode) {
+    StatusPrivacyMode.ONLY_MY_CONTACTS -> "Mutual contacts only"
+    StatusPrivacyMode.MY_CONTACTS_EXCEPT -> "Except ${status.audienceVaultIds.size}"
+    StatusPrivacyMode.ONLY_SHARE_WITH -> "Only ${status.sharedRecipientCount}"
+  }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -266,7 +513,7 @@ fun StatusViewerDialog(
               Icon(Icons.Rounded.Timer, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(12.dp))
               Spacer(modifier = Modifier.width(4.dp))
               Text(
-                text = "Expires in ${hoursLeft}h · E2EE",
+                text = "Expires in ${hoursLeft}h · $privacyBadgeText",
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                 color = VaultAmber
               )
@@ -309,6 +556,22 @@ fun StatusViewerDialog(
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
             color = TextTertiary
           )
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            VaultBadge(
+              label = if (status.usesPerStatusKey) "UNIQUE AES-256-GCM KEY" else "AES-256-GCM",
+              icon = Icons.Rounded.Key,
+              tint = VaultEmerald
+            )
+            VaultBadge(
+              label = if (status.isMine) "${status.sharedRecipientCount} MUTUAL" else "MUTUAL ONLY",
+              icon = Icons.Rounded.Shield,
+              tint = accent
+            )
+          }
         }
       }
     }

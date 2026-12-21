@@ -15,6 +15,7 @@ import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Hardware-backed Android Keystore encryption engine using AES-256-GCM.
@@ -122,6 +123,73 @@ class CryptoEngine(
   }
 
   /**
+   * Generates a unique, random 256-bit AES key for per-item encryption (e.g., per-status E2EE).
+   */
+  fun generatePerItemAesKey(): SecretKey {
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES)
+    generator.init(AES_KEY_BITS, secureRandom)
+    return generator.generateKey()
+  }
+
+  /**
+   * Encrypts plaintext using a dedicated per-item AES-256-GCM key ("v2:<ivB64>:<ciphertextB64>").
+   */
+  fun encryptTextWithKey(key: SecretKey, plaintext: String, associatedContext: String): String {
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+    if (aad.isNotEmpty()) cipher.updateAAD(aad)
+    val iv = cipher.iv
+    val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
+    return "$PER_ITEM_ENVELOPE_VERSION:${Base64.encodeToString(iv, Base64.NO_WRAP)}:${Base64.encodeToString(ciphertext, Base64.NO_WRAP)}"
+  }
+
+  fun decryptTextWithKey(
+    key: SecretKey,
+    envelope: String,
+    associatedContext: String
+  ): Result<String> = runCatching {
+    val parts = envelope.split(":")
+    require(parts.size == 3 && parts[0] == PER_ITEM_ENVELOPE_VERSION) { "Invalid per-item envelope" }
+    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+    val ciphertext = Base64.decode(parts[2], Base64.NO_WRAP)
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+    val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+    if (aad.isNotEmpty()) cipher.updateAAD(aad)
+    String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
+  }
+
+  /**
+   * Wraps a per-item 256-bit AES key using the hardware-backed Android Keystore master key.
+   */
+  fun wrapDataKey(dataKey: SecretKey, associatedContext: String): String {
+    val rawKey = dataKey.encoded ?: error("Key material unavailable")
+    return try {
+      val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+      val blob = encryptBytes(rawKey, aad)
+      "$ENVELOPE_VERSION:${Base64.encodeToString(blob.iv, Base64.NO_WRAP)}:${Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP)}"
+    } finally {
+      rawKey.fill(0)
+    }
+  }
+
+  fun unwrapDataKey(wrappedEnvelope: String, associatedContext: String): Result<SecretKey> = runCatching {
+    val parts = wrappedEnvelope.split(":")
+    require(parts.size == 3 && parts[0] == ENVELOPE_VERSION) { "Invalid wrapped key envelope" }
+    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+    val ciphertext = Base64.decode(parts[2], Base64.NO_WRAP)
+    val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+    val rawKey = decryptBytes(EncryptedBlob(iv, ciphertext), aad)
+    try {
+      require(rawKey.size == 32) { "Unexpected key size" }
+      SecretKeySpec(rawKey.copyOf(), KeyProperties.KEY_ALGORITHM_AES)
+    } finally {
+      rawKey.fill(0)
+    }
+  }
+
+  /**
    * Destroys the current hardware Keystore key and generates a new key immediately,
    * rendering any residual ciphertext blobs cryptographically unrecoverable.
    */
@@ -211,6 +279,7 @@ class CryptoEngine(
     private const val AES_KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
     private const val ENVELOPE_VERSION = "v1"
+    private const val PER_ITEM_ENVELOPE_VERSION = "v2"
     private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
     private const val PBKDF2_ITERATIONS = 100_000
     private const val PBKDF2_KEY_BITS = 256

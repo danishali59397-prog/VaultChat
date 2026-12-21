@@ -31,12 +31,15 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,7 +77,8 @@ fun ContactsScreen(
   myVaultId: String,
   myFingerprint: String,
   contacts: List<VaultContact>,
-  onAddContact: (String, String, (Result<VaultContact>) -> Unit) -> Unit,
+  onAddContact: (String, String, Boolean, (Result<VaultContact>) -> Unit) -> Unit,
+  onToggleMutualAccepted: (String, Boolean) -> Unit,
   onDeleteContact: (String) -> Unit,
   onOpenChat: (String) -> Unit,
   onShowToast: (String) -> Unit,
@@ -87,6 +91,7 @@ fun ContactsScreen(
   val idExistsText = stringResource(R.string.contacts_id_exists)
   var inputVaultId by remember { mutableStateOf("") }
   var inputAlias by remember { mutableStateOf("") }
+  var markMutualAccepted by remember { mutableStateOf(false) }
   var formError by remember { mutableStateOf<String?>(null) }
   var showQrModal by remember { mutableStateOf(false) }
 
@@ -278,7 +283,27 @@ fun ContactsScreen(
             )
           }
 
-          Spacer(modifier = Modifier.height(14.dp))
+          Spacer(modifier = Modifier.height(6.dp))
+
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable { markMutualAccepted = !markMutualAccepted },
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Checkbox(
+              checked = markMutualAccepted,
+              onCheckedChange = { markMutualAccepted = it },
+              colors = CheckboxDefaults.colors(checkedColor = VaultEmerald, uncheckedColor = TextTertiary)
+            )
+            Text(
+              text = "Mutual saved & accepted (allows encrypted statuses)",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextSecondary
+            )
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
 
           Button(
             onClick = {
@@ -287,11 +312,12 @@ fun ContactsScreen(
                 formError = idErrorText
                 return@Button
               }
-              onAddContact(cleanId, inputAlias) { result ->
+              onAddContact(cleanId, inputAlias, markMutualAccepted) { result ->
                 if (result.isSuccess) {
                   val created = result.getOrThrow()
                   inputVaultId = ""
                   inputAlias = ""
+                  markMutualAccepted = false
                   formError = null
                   onOpenChat(created.vaultId)
                 } else {
@@ -399,6 +425,28 @@ fun ContactsScreen(
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                 color = TextTertiary
               )
+              Spacer(modifier = Modifier.height(6.dp))
+              Surface(
+                onClick = { onToggleMutualAccepted(peer.vaultId, !peer.isMutualSavedAndAccepted) },
+                shape = RoundedCornerShape(8.dp),
+                color = if (peer.isMutualSavedAndAccepted) {
+                  VaultEmerald.copy(alpha = 0.16f)
+                } else {
+                  ObsidianSurfaceElevated
+                },
+                border = BorderStroke(
+                  0.75.dp,
+                  if (peer.isMutualSavedAndAccepted) VaultEmerald.copy(alpha = 0.6f) else ObsidianGlassBorder
+                ),
+                modifier = Modifier.testTag("peer_mutual_toggle_${peer.vaultId}")
+              ) {
+                Text(
+                  text = if (peer.isMutualSavedAndAccepted) "MUTUAL · ACCEPTED" else "TAP TO ACCEPT MUTUAL",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = if (peer.isMutualSavedAndAccepted) VaultEmerald else TextTertiary,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+              }
             }
             IconButton(
               onClick = { onOpenChat(peer.vaultId) },

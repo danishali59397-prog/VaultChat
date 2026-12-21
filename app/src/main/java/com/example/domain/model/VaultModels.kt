@@ -132,8 +132,28 @@ data class VaultContact(
   val addedAt: Long,
   val verified: Boolean,
   val isHidden: Boolean = false,
-  val draftText: String = ""
-)
+  val draftText: String = "",
+  val isAccepted: Boolean = false,
+  val isMutual: Boolean = false
+) {
+  val isMutualSavedAndAccepted: Boolean
+    get() = isAccepted && isMutual
+}
+
+enum class StatusPrivacyMode(
+  val id: String,
+  val label: String,
+  val description: String
+) {
+  ONLY_MY_CONTACTS("only_contacts", "Only My Contacts", "All mutual saved & accepted contacts"),
+  MY_CONTACTS_EXCEPT("except", "My Contacts Except…", "Mutual contacts excluding selected IDs"),
+  ONLY_SHARE_WITH("only_share", "Only Share With…", "Strictly selected mutual contacts only");
+
+  companion object {
+    fun fromId(id: String?): StatusPrivacyMode =
+      entries.firstOrNull { it.id == id } ?: ONLY_MY_CONTACTS
+  }
+}
 
 @Immutable
 data class ChatMessage(
@@ -183,5 +203,9 @@ data class VaultStatusUpdate(
   val accentKey: String,
   val createdAt: Long,
   val expiresAt: Long,
-  val isMine: Boolean
+  val isMine: Boolean,
+  val privacyMode: StatusPrivacyMode = StatusPrivacyMode.ONLY_MY_CONTACTS,
+  val audienceVaultIds: Set<String> = emptySet(),
+  val sharedRecipientCount: Int = 0,
+  val usesPerStatusKey: Boolean = false
 )

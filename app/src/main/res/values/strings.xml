@@ -15,7 +15,7 @@
     <string name="lock_error_mismatch">PINs did not match. Try again.</string>
     <string name="lock_error_wrong">Incorrect PIN. %1$d attempts remaining.</string>
     <string name="lock_keypad_delete">Delete digit</string>
-    <string name="lock_badge_flag_secure">SCREENSHIELD ACTIVE</string>
+    <string name="lock_badge_flag_secure">SCREENSHIELD PAUSED (TEST)</string>
     <string name="lock_hint_default_duress">Set a secret Duress PIN in Privacy Settings</string>
 
     <!-- Inbox -->
@@ -86,7 +86,7 @@
     <string name="settings_title">Privacy</string>
     <string name="settings_hardening_section">Device Hardening</string>
     <string name="settings_flag_secure_title">Block Screenshots &amp; Recording</string>
-    <string name="settings_flag_secure_desc">Hardware window protection via FLAG_SECURE</string>
+    <string name="settings_flag_secure_desc">Temporarily paused for testing — re-enable FLAG_SECURE before release</string>
     <string name="settings_backup_title">Cloud Backups Disabled</string>
     <string name="settings_backup_desc">allowBackup is locked false in Manifest</string>
     <string name="settings_metadata_title">Zero Metadata Guarantees</string>

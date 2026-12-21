@@ -18,7 +18,9 @@ data class ContactEntity(
   val addedAt: Long,
   val verified: Boolean,
   val isHidden: Boolean = false,
-  val encryptedDraft: String? = null
+  val encryptedDraft: String? = null,
+  val isAccepted: Boolean = false,
+  val isMutual: Boolean = false
 )
 
 /**
@@ -57,7 +59,8 @@ data class MessageEntity(
 )
 
 /**
- * Encrypted 24-hour Status updates visible strictly to saved Vault IDs.
+ * Encrypted 24-hour Status updates visible strictly to mutual saved & accepted Vault IDs.
+ * Each status is encrypted with its own unique AES-256-GCM key wrapped by the Keystore master key.
  */
 @Entity(tableName = "status_updates")
 data class StatusUpdateEntity(
@@ -68,7 +71,10 @@ data class StatusUpdateEntity(
   val accentKey: String,
   val createdAt: Long,
   val expiresAt: Long,
-  val isMine: Boolean
+  val isMine: Boolean,
+  val wrappedKeyEnvelope: String? = null,
+  val privacyMode: String = "only_contacts",
+  val encryptedAudienceIds: String? = null
 )
 
 /**
