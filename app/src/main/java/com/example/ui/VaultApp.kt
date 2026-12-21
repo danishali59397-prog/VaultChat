@@ -19,6 +19,7 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +36,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.core.media.LocalSafeMediaPicker
+import com.example.core.media.rememberRootSafeMediaPickerHost
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.PersonalVaultState
@@ -79,9 +82,13 @@ fun VaultApp(
   canUseBiometrics: Boolean = false,
   onRequestBiometricUnlock: ((String) -> Unit) -> Unit = {}
 ) {
+  val rootMediaPickerHost = rememberRootSafeMediaPickerHost(
+    onBeforeLaunch = viewModel::suppressAutoLockForSystemPicker
+  )
   val lockState by viewModel.lockState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
 
+  CompositionLocalProvider(LocalSafeMediaPicker provides rootMediaPickerHost) {
   VaultChatTheme(
     themePreset = settings.themePreset,
     bubbleAccent = settings.bubbleAccent
@@ -585,6 +592,7 @@ fun VaultApp(
         }
       )
     }
+  }
   }
 }
 

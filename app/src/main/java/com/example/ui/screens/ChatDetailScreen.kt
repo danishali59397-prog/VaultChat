@@ -1889,9 +1889,9 @@ fun ChatDetailScreen(
           subtitle = "Zero-permission Photo Picker · AES-256-GCM",
           tint = palette.accent,
           onClick = {
-            showAttachmentSheet = false
             onSuppressAutoLock()
             mediaPicker.launch("image/*", "photo picker")
+            showAttachmentSheet = false
           },
           testTag = "attach_image_gallery"
         )
@@ -1901,7 +1901,6 @@ fun ChatDetailScreen(
           subtitle = "Capture and encrypt immediately in memory",
           tint = VaultEmerald,
           onClick = {
-            showAttachmentSheet = false
             val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
             if (hasCam) {
               runCatching {
@@ -1914,6 +1913,7 @@ fun ChatDetailScreen(
                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
               }.onFailure { onShowToast("Could not request camera permission") }
             }
+            showAttachmentSheet = false
           },
           testTag = "attach_camera"
         )
@@ -1923,9 +1923,9 @@ fun ChatDetailScreen(
           subtitle = "Encrypt video up to 16 MB",
           tint = VaultSlateBlue,
           onClick = {
-            showAttachmentSheet = false
             onSuppressAutoLock()
             videoPicker.launch("video/*", "video picker")
+            showAttachmentSheet = false
           },
           testTag = "attach_video"
         )
@@ -1935,9 +1935,9 @@ fun ChatDetailScreen(
           subtitle = "Send MP3, M4A, WAV, or OGG encrypted",
           tint = VaultAmber,
           onClick = {
-            showAttachmentSheet = false
             onSuppressAutoLock()
             audioFilePicker.launch("audio/*", "audio file picker")
+            showAttachmentSheet = false
           },
           testTag = "attach_audio"
         )
@@ -1947,9 +1947,9 @@ fun ChatDetailScreen(
           subtitle = "PDF, ZIP, docs — encrypted locally up to 16 MB",
           tint = TextPrimary,
           onClick = {
-            showAttachmentSheet = false
             onSuppressAutoLock()
             anyFilePicker.launch("*/*", "file picker")
+            showAttachmentSheet = false
           },
           testTag = "attach_document"
         )

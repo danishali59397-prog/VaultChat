@@ -323,9 +323,9 @@ fun PersonalVaultScreen(
           )
           Surface(
             onClick = {
-              showMediaChoice = false
               onSuppressAutoLock()
               photoPicker.launch("image/*", "photo picker")
+              showMediaChoice = false
             },
             shape = RoundedCornerShape(12.dp),
             color = palette.accent.copy(alpha = 0.14f),
@@ -340,9 +340,9 @@ fun PersonalVaultScreen(
           }
           Surface(
             onClick = {
-              showMediaChoice = false
               onSuppressAutoLock()
               videoPicker.launch("video/*", "video picker")
+              showMediaChoice = false
             },
             shape = RoundedCornerShape(12.dp),
             color = palette.voidBg.copy(alpha = 0.6f),

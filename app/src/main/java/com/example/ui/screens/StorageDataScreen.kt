@@ -1,9 +1,6 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +57,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.LocalSafeMediaPicker
 import com.example.core.media.rememberSafeMediaPicker
 import com.example.domain.model.ChatStorageSummary
 import com.example.ui.components.ObsidianGlassCard
@@ -104,17 +102,7 @@ fun StorageDataScreen(
   val totalTextBytes = remember(summaries) { summaries.sumOf { it.estimatedTextBytes } }
   val totalBytes = totalMediaBytes + totalTextBytes
 
-  val createBackupLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.CreateDocument("application/octet-stream")
-  ) { uri ->
-    if (uri != null) pendingExportUri = uri
-  }
-
-  val fallbackCreateLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.StartActivityForResult()
-  ) { result ->
-    result.data?.data?.let { uri -> pendingExportUri = uri }
-  }
+  val pickerHost = LocalSafeMediaPicker.current
 
   val restoreBackupPicker = rememberSafeMediaPicker(
     onUriSelected = { uri -> pendingRestoreUri = uri },
@@ -267,19 +255,15 @@ fun StorageDataScreen(
                   val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                   val fileName = "vaultchat_backup_$dateStamp.vault"
                   onSuppressAutoLock()
-                  runCatching {
-                    createBackupLauncher.launch(fileName)
-                  }.onFailure {
-                    runCatching {
-                      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "application/octet-stream"
-                        putExtra(Intent.EXTRA_TITLE, fileName)
-                      }
-                      fallbackCreateLauncher.launch(Intent.createChooser(intent, "Save .vault Backup"))
-                    }.onFailure {
-                      onShowToast("Could not open file saver on this device")
-                    }
+                  if (pickerHost != null) {
+                    pickerHost.launchCreateDocument(
+                      suggestedFileName = fileName,
+                      mimeType = "application/octet-stream",
+                      onUriSelected = { uri -> pendingExportUri = uri },
+                      onFailure = onShowToast
+                    )
+                  } else {
+                    onShowToast("IllegalStateException: SafeMediaPickerHost is not mounted at app root")
                   }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = ObsidianVoid),
