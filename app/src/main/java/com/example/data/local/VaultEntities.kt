@@ -55,7 +55,9 @@ data class MessageEntity(
   val isPinned: Boolean = false,
   val isStarred: Boolean = false,
   val scheduledFor: Long? = null,
-  val isScheduledPending: Boolean = false
+  val isScheduledPending: Boolean = false,
+  val isEdited: Boolean = false,
+  val isDeleted: Boolean = false
 )
 
 /**

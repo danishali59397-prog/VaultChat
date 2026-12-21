@@ -64,14 +64,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.R
 import com.example.core.perf.LocalDevicePerf
 import com.example.data.local.VaultSecuritySettings
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
+import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
+import com.example.ui.components.ChatWallpaperThemeDialog
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.StatusPrivacyEditorDialog
 import com.example.ui.components.VaultBadge
@@ -97,6 +103,9 @@ fun PrivacySettingsScreen(
   canUseBiometrics: Boolean,
   onSelectThemePreset: (VaultThemePreset) -> Unit,
   onSelectBubbleAccent: (BubbleAccentPreset) -> Unit,
+  globalChatTheme: ChatThemeConfig,
+  onSaveGlobalChatTheme: (ChatThemeConfig, Uri?) -> Unit,
+  onSuppressAutoLock: () -> Unit,
   onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
   onSelectTransportMode: (TransportMode) -> Unit,
   onUpdateStatusPrivacy: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit,
@@ -121,6 +130,14 @@ fun PrivacySettingsScreen(
   var showChatVaultPinDialog by remember { mutableStateOf(false) }
   var showStatusPrivacyDialog by remember { mutableStateOf(false) }
   var showWipeConfirmDialog by remember { mutableStateOf(false) }
+  var showChatCustomizationDialog by remember { mutableStateOf(false) }
+  var pendingGlobalWallpaperUri by remember { mutableStateOf<Uri?>(null) }
+
+  val globalWallpaperPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) pendingGlobalWallpaperUri = uri
+  }
 
   LazyColumn(
     modifier = modifier
@@ -257,6 +274,16 @@ fun PrivacySettingsScreen(
               )
             }
           }
+
+          Spacer(modifier = Modifier.height(14.dp))
+          SettingsActionRow(
+            icon = Icons.Rounded.Palette,
+            title = "Default Chat Wallpaper & Bubble Style",
+            subtitle = "${globalChatTheme.wallpaper.label} · ${globalChatTheme.bubbleStyle.label} bubbles (custom gallery supported)",
+            tint = Color(globalChatTheme.bubbleAccentHex),
+            onClick = { showChatCustomizationDialog = true },
+            modifier = Modifier.testTag("settings_chat_customization_row")
+          )
         }
       }
     }
@@ -686,6 +713,30 @@ fun PrivacySettingsScreen(
         TextButton(onClick = { showWipeConfirmDialog = false }) {
           Text(stringResource(R.string.settings_cancel), color = TextSecondary)
         }
+      }
+    )
+  }
+
+  if (showChatCustomizationDialog) {
+    ChatWallpaperThemeDialog(
+      currentConfig = globalChatTheme,
+      pendingPhotoUri = pendingGlobalWallpaperUri,
+      onPickGalleryPhoto = {
+        runCatching {
+          onSuppressAutoLock()
+          globalWallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+          onShowToast("Could not open gallery picker")
+        }
+      },
+      onApply = { cfg, _ ->
+        onSaveGlobalChatTheme(cfg, pendingGlobalWallpaperUri)
+        pendingGlobalWallpaperUri = null
+        showChatCustomizationDialog = false
+      },
+      onDismiss = {
+        pendingGlobalWallpaperUri = null
+        showChatCustomizationDialog = false
       }
     )
   }

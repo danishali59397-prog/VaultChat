@@ -73,6 +73,7 @@ class VaultPreferences(
     val STATUS_EXCLUDED_IDS = stringSetPreferencesKey("status_excluded_ids")
     val STATUS_INCLUDED_IDS = stringSetPreferencesKey("status_included_ids")
     val VOLUNTARY_MOOD_ENC = stringPreferencesKey("voluntary_mood_enc")
+    val GLOBAL_CHAT_THEME_ENC = stringPreferencesKey("global_chat_theme_enc")
     fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
 
@@ -231,11 +232,28 @@ class VaultPreferences(
     }
   }
 
+  val globalChatThemeFlow: Flow<ChatThemeConfig> =
+    context.vaultDataStore.data.map { prefs ->
+      val enc = prefs[Keys.GLOBAL_CHAT_THEME_ENC] ?: return@map ChatThemeConfig()
+      val json = cryptoEngine.decryptText(enc, "global_chat_theme").getOrNull()
+      ChatThemeConfig.fromJson(json)
+    }
+
+  suspend fun saveGlobalChatTheme(config: ChatThemeConfig) {
+    val enc = cryptoEngine.encryptText(config.toJson(), "global_chat_theme")
+    context.vaultDataStore.edit { it[Keys.GLOBAL_CHAT_THEME_ENC] = enc }
+  }
+
   fun observeChatTheme(vaultId: String): Flow<ChatThemeConfig> =
     context.vaultDataStore.data.map { prefs ->
-      val enc = prefs[Keys.chatThemeKey(vaultId)] ?: return@map ChatThemeConfig()
-      val json = cryptoEngine.decryptText(enc, "chat_theme:$vaultId").getOrNull()
-      ChatThemeConfig.fromJson(json)
+      val enc = prefs[Keys.chatThemeKey(vaultId)]
+      if (enc != null) {
+        val json = cryptoEngine.decryptText(enc, "chat_theme:$vaultId").getOrNull()
+        return@map ChatThemeConfig.fromJson(json)
+      }
+      val globalEnc = prefs[Keys.GLOBAL_CHAT_THEME_ENC] ?: return@map ChatThemeConfig()
+      val globalJson = cryptoEngine.decryptText(globalEnc, "global_chat_theme").getOrNull()
+      ChatThemeConfig.fromJson(globalJson)
     }
 
   suspend fun saveChatTheme(vaultId: String, config: ChatThemeConfig) {
@@ -266,6 +284,7 @@ class VaultPreferences(
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)
       it.remove(Keys.VOLUNTARY_MOOD_ENC)
+      it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
       val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
       themeKeys.forEach { key -> it.remove(key) }
     }
@@ -282,6 +301,7 @@ class VaultPreferences(
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)
       it.remove(Keys.VOLUNTARY_MOOD_ENC)
+      it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
       val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
       themeKeys.forEach { key -> it.remove(key) }
     }

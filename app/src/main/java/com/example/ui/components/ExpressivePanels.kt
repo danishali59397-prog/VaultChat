@@ -425,25 +425,33 @@ fun BuiltInStickerArt(
     return
   }
 
-  val infinite = rememberInfiniteTransition(label = "sticker_motion")
-  val pulse by infinite.animateFloat(
-    initialValue = 0.9f,
-    targetValue = 1.06f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(1600, easing = LinearEasing),
-      repeatMode = RepeatMode.Reverse
-    ),
-    label = "sticker_pulse"
-  )
-  val spin by infinite.animateFloat(
-    initialValue = 0f,
-    targetValue = 360f,
-    animationSpec = infiniteRepeatable(
-      animation = tween(8000, easing = LinearEasing),
-      repeatMode = RepeatMode.Restart
-    ),
-    label = "sticker_spin"
-  )
+  val perf = com.example.core.perf.LocalDevicePerf.current
+  val pulse: Float
+  val spin: Float
+  if (perf.isLowRamDevice) {
+    pulse = 1f
+    spin = 0f
+  } else {
+    val infinite = rememberInfiniteTransition(label = "sticker_motion")
+    pulse = infinite.animateFloat(
+      initialValue = 0.9f,
+      targetValue = 1.06f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(1600, easing = LinearEasing),
+        repeatMode = RepeatMode.Reverse
+      ),
+      label = "sticker_pulse"
+    ).value
+    spin = infinite.animateFloat(
+      initialValue = 0f,
+      targetValue = 360f,
+      animationSpec = infiniteRepeatable(
+        animation = tween(8000, easing = LinearEasing),
+        repeatMode = RepeatMode.Restart
+      ),
+      label = "sticker_spin"
+    ).value
+  }
 
   val primary = when {
     stickerId.startsWith("glyph_") -> VaultCyan

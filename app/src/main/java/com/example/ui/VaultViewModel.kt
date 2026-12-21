@@ -110,6 +110,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   val customStickers: StateFlow<List<ChatMessage>> = repository.observeCustomStickers()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+  val globalChatTheme: StateFlow<ChatThemeConfig> = repository.globalChatTheme
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ChatThemeConfig())
+
   private val _lockState = MutableStateFlow<LockUiState>(LockUiState.Initializing)
   val lockState: StateFlow<LockUiState> = _lockState.asStateFlow()
 
@@ -141,8 +144,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private var draftJob: Job? = null
   private var recordingStartedAtMs: Long = 0L
 
-  @Volatile
-  private var suppressNextAutoLock = false
   @Volatile
   private var backgroundedAtMs: Long = 0L
 
@@ -181,13 +182,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  @Volatile
+  private var suppressAutoLockUntilMs: Long = 0L
+
   fun suppressAutoLockForSystemPicker() {
-    suppressNextAutoLock = true
+    suppressAutoLockUntilMs = System.currentTimeMillis() + 180_000L
   }
 
   fun onAppBackgrounded() {
-    if (suppressNextAutoLock) {
-      suppressNextAutoLock = false
+    val now = System.currentTimeMillis()
+    if (now < suppressAutoLockUntilMs) {
+      suppressAutoLockUntilMs = 0L
       return
     }
     if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
@@ -195,12 +200,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
     if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
       lockVaultNow()
-    } else {
-      backgroundedAtMs = System.currentTimeMillis()
+    } else if (backgroundedAtMs == 0L) {
+      backgroundedAtMs = now
     }
   }
 
   fun onAppResumed() {
+    suppressAutoLockUntilMs = 0L
     val bgAt = backgroundedAtMs
     if (bgAt == 0L) return
     backgroundedAtMs = 0L
@@ -362,6 +368,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.toggleStar(messageId) }
   }
 
+  fun editTextMessage(messageId: String, newText: String) {
+    viewModelScope.launch {
+      val res = repository.editTextMessage(messageId, newText)
+      if (res.isSuccess) _toastEvents.tryEmit("Message updated")
+      else _toastEvents.tryEmit("Could not edit message")
+    }
+  }
+
+  fun deleteMessageForEveryone(messageId: String) {
+    viewModelScope.launch {
+      decryptedBitmapCache.remove(messageId)
+      val res = repository.deleteMessageForEveryone(messageId)
+      if (res.isSuccess) _toastEvents.tryEmit("Deleted for everyone")
+      else _toastEvents.tryEmit("Could not delete message")
+    }
+  }
+
+  fun updateContactAlias(vaultId: String, newAlias: String) {
+    viewModelScope.launch {
+      val res = repository.updateContactAlias(vaultId, newAlias)
+      if (res.isSuccess) _toastEvents.tryEmit("Nickname saved")
+      else _toastEvents.tryEmit("Could not update nickname")
+    }
+  }
+
   fun setContactHidden(contactId: String, hidden: Boolean) {
     viewModelScope.launch {
       repository.setContactHidden(contactId, hidden)
@@ -460,6 +491,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun saveGlobalChatTheme(
+    config: ChatThemeConfig,
+    galleryPhotoUri: Uri? = null
+  ) {
+    viewModelScope.launch {
+      val res = repository.saveGlobalChatTheme(config, galleryPhotoUri)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit("Default chat customization saved")
+      } else {
+        _toastEvents.tryEmit("Could not save chat wallpaper")
+      }
+    }
+  }
+
   suspend fun loadWallpaperBitmap(contactId: String, blobName: String?): Bitmap? =
     withContext(Dispatchers.IO) {
       if (blobName.isNullOrBlank()) return@withContext null
@@ -534,6 +579,27 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       val result = repository.sendMediaAttachment(contactId, uri, isVideo, isViewOnce)
       if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected media (16 MB max)")
+    }
+  }
+
+  fun sendCameraPhoto(contactId: String, bitmap: Bitmap, isViewOnce: Boolean) {
+    viewModelScope.launch {
+      val result = repository.sendCameraPhoto(contactId, bitmap, isViewOnce)
+      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt captured photo")
+    }
+  }
+
+  fun sendAudioUri(contactId: String, uri: Uri, isViewOnce: Boolean) {
+    viewModelScope.launch {
+      val result = repository.sendAudioAttachment(contactId, uri, isViewOnce)
+      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected audio (16 MB max)")
+    }
+  }
+
+  fun sendFileUri(contactId: String, uri: Uri) {
+    viewModelScope.launch {
+      val result = repository.sendFileAttachment(contactId, uri)
+      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected file (16 MB max)")
     }
   }
 

@@ -42,6 +42,8 @@ enum class MessageType {
   TEXT,
   PHOTO,
   VIDEO,
+  AUDIO,
+  FILE,
   VOICE,
   SOUND_EMOJI,
   STICKER,
@@ -89,13 +91,19 @@ enum class SoundEmoji(
 ) {
   POP("pop", "🫧", "Pop", "emoji_pop"),
   LAUGH("laugh", "😂", "Laugh", "emoji_laugh"),
-  APPLAUSE("applause", "👏", "Applause", "emoji_applause"),
+  CHIME("chime", "🔔", "Chime", "emoji_chime"),
+  CLAP("clap", "👏", "Clap", "emoji_clap"),
   HEARTBEAT("heartbeat", "💓", "Heartbeat", "emoji_heartbeat"),
-  SAD_TROMBONE("sad_trombone", "🎺", "Trombone", "emoji_sad_trombone"),
-  PARTY_HORN("party_horn", "🎉", "Party", "emoji_party_horn");
+  WHISTLE("whistle", "😗", "Whistle", "emoji_whistle"),
+  SPARKLE("sparkle", "✨", "Sparkle", "emoji_sparkle"),
+  APPLAUSE("applause", "🎉", "Applause", "emoji_applause");
 
   companion object {
-    fun fromId(id: String?): SoundEmoji? = entries.firstOrNull { it.id == id }
+    fun fromId(id: String?): SoundEmoji? = when (id) {
+      "party_horn" -> APPLAUSE
+      "sad_trombone" -> WHISTLE
+      else -> entries.firstOrNull { it.id == id }
+    }
   }
 }
 
@@ -234,7 +242,9 @@ data class ChatMessage(
   val isPinned: Boolean = false,
   val isStarred: Boolean = false,
   val scheduledFor: Long? = null,
-  val isScheduledPending: Boolean = false
+  val isScheduledPending: Boolean = false,
+  val isEdited: Boolean = false,
+  val isDeleted: Boolean = false
 )
 
 @Immutable

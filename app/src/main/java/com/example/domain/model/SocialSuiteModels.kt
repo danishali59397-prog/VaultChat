@@ -10,31 +10,38 @@ enum class ChatWallpaperPreset(
   val secondaryHex: Long,
   val patternType: String
 ) {
-  DEFAULT("default", "Obsidian", 0xFF0A0F14, 0xFF0F1923, "none"),
+  DEFAULT("default", "Minimal", 0xFF0A0F14, 0xFF0F1923, "none"),
+  AURORA_SOFT("aurora", "Aurora", 0xFF07151C, 0xFF142A2E, "glow"),
+  TEAL_DOTS("teal_dots", "Teal Dots", 0xFF071419, 0xFF0C222B, "dots"),
+  MATTE_CARBON("carbon", "Carbon", 0xFF101216, 0xFF181C22, "grid"),
   MIDNIGHT_OCEAN("ocean", "Midnight", 0xFF06131F, 0xFF0D2B3E, "waves"),
   SUNSET_EMBER("sunset", "Ember", 0xFF1A0F14, 0xFF331B1A, "glow"),
   ROSE_VELVET("rose", "Velvet", 0xFF1A0D1A, 0xFF2E1431, "dots"),
-  EMERALD_MIST("emerald", "Emerald", 0xFF071612, 0xFF102C23, "grid"),
-  NEON_CYBER("cyber", "Cyber", 0xFF0B0A1A, 0xFF1C1438, "grid"),
   STARLIGHT("starlight", "Starlight", 0xFF07080F, 0xFF14182A, "stars"),
   AMOLED_PURE("amoled", "AMOLED", 0xFF000000, 0xFF050507, "none"),
   GALLERY_PHOTO("gallery", "Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
 
   companion object {
-    fun fromId(id: String?): ChatWallpaperPreset =
-      entries.firstOrNull { it.id == id } ?: DEFAULT
+    fun fromId(id: String?): ChatWallpaperPreset = when (id) {
+      "emerald" -> AURORA_SOFT
+      "cyber" -> MATTE_CARBON
+      else -> entries.firstOrNull { it.id == id } ?: DEFAULT
+    }
   }
 }
 
 enum class ChatBubbleStyle(val id: String, val label: String, val cornerDp: Int) {
-  GLASS_ROUNDED("glass", "Glass", 18),
-  NEON_OUTLINE("neon", "Outline", 16),
-  MINIMAL_PILL("pill", "Pill", 22),
-  COZY_SOFT("cozy", "Soft", 12);
+  GLASS_ROUNDED("glass", "Glassy", 18),
+  MINIMAL_PILL("pill", "Modern", 22),
+  MINIMAL_FLAT("flat", "Flat", 14),
+  SHARP_CLASSIC("classic", "Classic", 8);
 
   companion object {
-    fun fromId(id: String?): ChatBubbleStyle =
-      entries.firstOrNull { it.id == id } ?: GLASS_ROUNDED
+    fun fromId(id: String?): ChatBubbleStyle = when (id) {
+      "neon" -> MINIMAL_FLAT
+      "cozy" -> SHARP_CLASSIC
+      else -> entries.firstOrNull { it.id == id } ?: GLASS_ROUNDED
+    }
   }
 }
 
@@ -264,5 +271,46 @@ fun detectBurstStyle(text: String): ParticleBurstStyle? {
     listOf("🎉", "🥳", "🎊", "🎂", "👏", "🔥").any { text.contains(it) } -> ParticleBurstStyle.CONFETTI
     listOf("✨", "⭐", "🌟", "💫").any { text.contains(it) } -> ParticleBurstStyle.SPARKLES
     else -> null
+  }
+}
+
+@Immutable
+data class AttachmentFileMeta(
+  val name: String,
+  val sizeBytes: Long = 0L,
+  val mimeType: String = "application/octet-stream"
+) {
+  fun formattedSize(): String = when {
+    sizeBytes <= 0L -> "Encrypted"
+    sizeBytes < 1024L -> "$sizeBytes B"
+    sizeBytes < 1024L * 1024L -> "${sizeBytes / 1024L} KB"
+    else -> "%.1f MB".format(sizeBytes / (1024f * 1024f))
+  }
+
+  fun toJson(): String = JSONObject().apply {
+    put("n", name.take(120))
+    put("s", sizeBytes)
+    put("m", mimeType.take(80))
+  }.toString()
+
+  companion object {
+    fun fromJsonOrFallback(raw: String, fallbackMime: String?): AttachmentFileMeta {
+      if (raw.startsWith("{")) {
+        runCatching {
+          val obj = JSONObject(raw)
+          val n = obj.optString("n").ifBlank { "Encrypted file" }
+          return AttachmentFileMeta(
+            name = n,
+            sizeBytes = obj.optLong("s", 0L),
+            mimeType = obj.optString("m", fallbackMime ?: "application/octet-stream")
+          )
+        }
+      }
+      return AttachmentFileMeta(
+        name = raw.ifBlank { "Encrypted file" },
+        sizeBytes = 0L,
+        mimeType = fallbackMime ?: "application/octet-stream"
+      )
+    }
   }
 }

@@ -57,13 +57,19 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.LooksOne
@@ -88,12 +94,17 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -121,6 +132,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -129,6 +141,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatBubbleStyle
@@ -184,6 +197,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatDetailScreen(
   contact: VaultContact?,
@@ -203,6 +217,7 @@ fun ChatDetailScreen(
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
   onLoadOlderMessages: () -> Unit,
   onOpenSafetyNumber: () -> Unit,
+  onOpenContactProfile: () -> Unit,
   onSaveChatTheme: (ChatThemeConfig, Boolean, Uri?) -> Unit,
   onSelectVoluntaryMood: (VoluntaryMoodVibe) -> Unit,
   onSendMastiCard: (MastiCard) -> Unit,
@@ -216,6 +231,8 @@ fun ChatDetailScreen(
   onSaveDraft: (String) -> Unit,
   onSendText: (String, String?, String?) -> Unit,
   onScheduleText: (String, Long, String?, String?) -> Unit,
+  onEditMessage: (String, String) -> Unit,
+  onDeleteMessageForEveryone: (String) -> Unit,
   onToggleReaction: (String, String) -> Unit,
   onTogglePin: (String) -> Unit,
   onToggleStar: (String) -> Unit,
@@ -225,6 +242,9 @@ fun ChatDetailScreen(
   onSendBuiltInSticker: (BuiltInSticker) -> Unit,
   onCreateCustomSticker: (Uri, StickerBorderStyle, (Boolean) -> Unit) -> Unit,
   onSendMedia: (Uri, Boolean, Boolean) -> Unit,
+  onSendCameraPhoto: (Bitmap, Boolean) -> Unit,
+  onSendAudio: (Uri, Boolean) -> Unit,
+  onSendFile: (Uri) -> Unit,
   onShredViewOnce: (String) -> Unit,
   onToggleVoiceRecord: (Boolean) -> Unit,
   onLockVoiceRecord: () -> Unit,
@@ -254,6 +274,8 @@ fun ChatDetailScreen(
   var showWallpaperDialog by remember { mutableStateOf(false) }
   var showMastiDeck by remember { mutableStateOf(false) }
   var showMoodStrip by remember { mutableStateOf(false) }
+  var showAttachmentSheet by remember { mutableStateOf(false) }
+  var editingTarget by remember { mutableStateOf<ChatMessage?>(null) }
   var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
 
   var burstStyle by remember { mutableStateOf<ParticleBurstStyle?>(null) }
@@ -345,10 +367,76 @@ fun ChatDetailScreen(
     contract = ActivityResultContracts.PickVisualMedia()
   ) { uri ->
     if (uri != null) {
-      val mime = context.contentResolver.getType(uri).orEmpty()
-      val isVideo = mime.startsWith("video/")
-      onSendMedia(uri, isVideo, viewOnceArmed)
+      runCatching {
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val isVideo = mime.startsWith("video/")
+        onSendMedia(uri, isVideo, viewOnceArmed)
+        viewOnceArmed = false
+      }.onFailure {
+        onShowToast("Could not read selected media")
+      }
+    }
+  }
+
+  val videoPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) {
+      runCatching {
+        onSendMedia(uri, true, viewOnceArmed)
+        viewOnceArmed = false
+      }.onFailure {
+        onShowToast("Could not read selected video")
+      }
+    }
+  }
+
+  val audioFilePicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      runCatching {
+        onSendAudio(uri, viewOnceArmed)
+        viewOnceArmed = false
+      }.onFailure {
+        onShowToast("Could not read selected audio file")
+      }
+    }
+  }
+
+  val anyFilePicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      runCatching {
+        onSendFile(uri)
+      }.onFailure {
+        onShowToast("Could not read selected file")
+      }
+    }
+  }
+
+  val cameraCaptureLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.TakePicturePreview()
+  ) { bitmap ->
+    if (bitmap != null) {
+      onSendCameraPhoto(bitmap, viewOnceArmed)
       viewOnceArmed = false
+    }
+  }
+
+  val cameraPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission()
+  ) { granted ->
+    if (granted) {
+      runCatching {
+        onSuppressAutoLock()
+        cameraCaptureLauncher.launch(null)
+      }.onFailure {
+        onShowToast("Camera unavailable on this device")
+      }
+    } else {
+      onShowToast("Camera permission denied")
     }
   }
 
@@ -413,9 +501,9 @@ fun ChatDetailScreen(
               modifier = Modifier
                 .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onOpenSafetyNumber)
+                .clickable(onClick = onOpenContactProfile)
                 .padding(vertical = 2.dp, horizontal = 2.dp)
-                .testTag("chat_header_verify"),
+                .testTag("chat_header_profile"),
               verticalAlignment = Alignment.CenterVertically
             ) {
               VaultAvatar(alias = contact.alias, vaultId = contact.vaultId, size = 38.dp)
@@ -738,7 +826,7 @@ fun ChatDetailScreen(
                 onRevealSecretNote(message.id)
                 triggerBurst(ParticleBurstStyle.SPARKLES)
               },
-              onLongPress = { actionTarget = message },
+              onLongPress = { if (!message.isDeleted) actionTarget = message },
               onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
               onReplaySoundEmoji = onReplaySoundEmoji,
               onOpenViewOnce = { activeViewOnceMessage = message },
@@ -953,13 +1041,10 @@ fun ChatDetailScreen(
               )
             }
             IconButton(
-              onClick = {
-                onSuppressAutoLock()
-                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-              },
+              onClick = { showAttachmentSheet = true },
               modifier = Modifier.testTag("chat_attach_media_button")
             ) {
-              Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = stringResource(R.string.chat_attach_media), tint = TextSecondary, modifier = Modifier.size(20.dp))
+              Icon(Icons.Rounded.Add, contentDescription = "Attach media or file", tint = palette.accent, modifier = Modifier.size(22.dp))
             }
             // Schedule encrypted message trigger
             IconButton(
@@ -1071,16 +1156,20 @@ fun ChatDetailScreen(
             } else {
               Surface(
                 onClick = {
-                  if (isRecordingVoice) {
-                    val once = viewOnceArmed
-                    viewOnceArmed = false
-                    onToggleVoiceRecord(once)
-                  } else {
-                    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
-                      onSuppressAutoLock()
-                      micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                  runCatching {
+                    if (isRecordingVoice) {
+                      val once = viewOnceArmed
+                      viewOnceArmed = false
+                      onToggleVoiceRecord(once)
+                    } else {
+                      val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                      if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
+                        onSuppressAutoLock()
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                      }
                     }
+                  }.onFailure {
+                    onShowToast("Microphone unavailable")
                   }
                 },
                 shape = CircleShape,
@@ -1189,6 +1278,36 @@ fun ChatDetailScreen(
               Text(if (msg.isStarred) "Remove Star" else "Star Message", color = TextPrimary)
             }
           }
+          if (msg.isOutgoing && !msg.isDeleted && msg.type == MessageType.TEXT) {
+            TextButton(
+              onClick = {
+                actionTarget = null
+                editingTarget = msg
+              },
+              modifier = Modifier.fillMaxWidth().testTag("action_edit_message")
+            ) {
+              Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Edit, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text("Edit message", color = TextPrimary)
+              }
+            }
+          }
+          if (msg.isOutgoing && !msg.isDeleted) {
+            TextButton(
+              onClick = {
+                actionTarget = null
+                onDeleteMessageForEveryone(msg.id)
+              },
+              modifier = Modifier.fillMaxWidth().testTag("action_delete_for_everyone")
+            ) {
+              Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = VaultCrimson, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text("Delete for everyone", color = VaultCrimson)
+              }
+            }
+          }
         }
       },
       confirmButton = {
@@ -1197,6 +1316,152 @@ fun ChatDetailScreen(
         }
       }
     )
+  }
+
+  // Edit Sent Message Dialog
+  editingTarget?.let { target ->
+    var editedText by remember(target.id) { mutableStateOf(target.decryptedBody) }
+    AlertDialog(
+      onDismissRequest = { editingTarget = null },
+      containerColor = palette.surfaceElevated,
+      title = { Text("Edit Message", color = TextPrimary) },
+      text = {
+        OutlinedTextField(
+          value = editedText,
+          onValueChange = { editedText = it },
+          label = { Text("Updated message") },
+          maxLines = 4,
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = palette.accent,
+            unfocusedBorderColor = palette.glassBorder,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+            cursorColor = palette.accent
+          ),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("edit_message_input")
+        )
+      },
+      confirmButton = {
+        TextButton(
+          enabled = editedText.isNotBlank(),
+          onClick = {
+            editingTarget = null
+            onEditMessage(target.id, editedText)
+          },
+          modifier = Modifier.testTag("edit_message_save")
+        ) {
+          Text("Save", color = palette.accent)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { editingTarget = null }) {
+          Text("Cancel", color = TextSecondary)
+        }
+      }
+    )
+  }
+
+  // Full Attachment Bottom Sheet (+ Button)
+  if (showAttachmentSheet) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+      onDismissRequest = { showAttachmentSheet = false },
+      sheetState = sheetState,
+      containerColor = palette.surfaceElevated
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp)
+          .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        Text(
+          text = if (viewOnceArmed) "Send View-Once Attachment" else "Send Encrypted Attachment",
+          style = MaterialTheme.typography.titleMedium,
+          color = TextPrimary
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.Image,
+          title = "Image (Gallery)",
+          subtitle = "Zero-permission Photo Picker · AES-256-GCM",
+          tint = palette.accent,
+          onClick = {
+            showAttachmentSheet = false
+            runCatching {
+              onSuppressAutoLock()
+              mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }.onFailure { onShowToast("Could not open photo picker") }
+          },
+          testTag = "attach_image_gallery"
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.CameraAlt,
+          title = "Camera Photo",
+          subtitle = "Capture and encrypt immediately in memory",
+          tint = VaultEmerald,
+          onClick = {
+            showAttachmentSheet = false
+            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+              runCatching {
+                onSuppressAutoLock()
+                cameraCaptureLauncher.launch(null)
+              }.onFailure { onShowToast("Camera unavailable on this device") }
+            } else {
+              runCatching {
+                onSuppressAutoLock()
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+              }.onFailure { onShowToast("Could not request camera permission") }
+            }
+          },
+          testTag = "attach_camera"
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.Videocam,
+          title = "Video",
+          subtitle = "Encrypt video up to 16 MB",
+          tint = VaultSlateBlue,
+          onClick = {
+            showAttachmentSheet = false
+            runCatching {
+              onSuppressAutoLock()
+              videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            }.onFailure { onShowToast("Could not open video picker") }
+          },
+          testTag = "attach_video"
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.AudioFile,
+          title = "Audio / Music File",
+          subtitle = "Send MP3, M4A, WAV, or OGG encrypted",
+          tint = VaultAmber,
+          onClick = {
+            showAttachmentSheet = false
+            runCatching {
+              onSuppressAutoLock()
+              audioFilePicker.launch(arrayOf("audio/*"))
+            }.onFailure { onShowToast("Could not open audio file picker") }
+          },
+          testTag = "attach_audio"
+        )
+        AttachmentOptionRow(
+          icon = Icons.Rounded.Description,
+          title = "Document / Any File",
+          subtitle = "PDF, ZIP, docs — encrypted locally up to 16 MB",
+          tint = TextPrimary,
+          onClick = {
+            showAttachmentSheet = false
+            runCatching {
+              onSuppressAutoLock()
+              anyFilePicker.launch(arrayOf("*/*"))
+            }.onFailure { onShowToast("Could not open file picker") }
+          },
+          testTag = "attach_document"
+        )
+      }
+    }
   }
 
   // Schedule Encrypted Message Dialog
@@ -1378,7 +1643,10 @@ fun ChatDetailScreen(
 }
 
 private fun replyPreviewTextFor(message: ChatMessage): String {
+  if (message.isDeleted) return "This message was deleted"
   return when (message.type) {
+    MessageType.AUDIO -> AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType).name.take(80)
+    MessageType.FILE -> AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType).name.take(80)
     MessageType.MASTI_CARD -> MastiCard.fromJson(message.decryptedBody)?.text?.take(80) ?: "Masti Card"
     MessageType.POLL_CARD -> RapidFirePoll.fromJson(message.decryptedBody)?.question?.take(80) ?: "Rapid Fire Poll"
     MessageType.SECRET_NOTE -> {
@@ -1386,6 +1654,49 @@ private fun replyPreviewTextFor(message: ChatMessage): String {
       if (note?.revealed == true) note.secretText.take(80) else "Secret scratch note"
     }
     else -> message.decryptedBody.take(80)
+  }
+}
+
+@Composable
+private fun AttachmentOptionRow(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  title: String,
+  subtitle: String,
+  tint: Color,
+  onClick: () -> Unit,
+  testTag: String
+) {
+  val palette = VaultTheme.palette
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(14.dp),
+    color = palette.voidBg.copy(alpha = 0.6f),
+    border = BorderStroke(0.75.dp, palette.glassBorder),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag(testTag)
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Box(
+        modifier = Modifier
+          .size(40.dp)
+          .clip(CircleShape)
+          .background(tint.copy(alpha = 0.16f)),
+        contentAlignment = Alignment.Center
+      ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+      }
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+      }
+    }
   }
 }
 
@@ -1536,18 +1847,27 @@ private fun MessageBubble(
   }
 
   val bg = when {
+    message.isDeleted -> palette.surface.copy(alpha = 0.45f)
     !message.isOutgoing -> palette.bubbleIncoming
-    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_OUTLINE -> ObsidianVoid.copy(alpha = 0.72f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT -> ObsidianVoid.copy(alpha = 0.72f)
     else -> accentColor.copy(alpha = 0.22f)
   }
   val border = when {
     isHighlighted -> VaultAmber
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_OUTLINE -> accentColor
+    message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT -> accentColor
     message.isOutgoing -> accentColor.copy(alpha = 0.55f)
     else -> palette.bubbleIncomingBorder
   }
   val corner = chatTheme.bubbleStyle.cornerDp.dp
-  val shape = if (message.isOutgoing) {
+  val shape = if (chatTheme.bubbleStyle == ChatBubbleStyle.SHARP_CLASSIC) {
+    RoundedCornerShape(
+      topStart = corner,
+      topEnd = corner,
+      bottomStart = if (message.isOutgoing) corner else 2.dp,
+      bottomEnd = if (message.isOutgoing) 2.dp else corner
+    )
+  } else if (message.isOutgoing) {
     RoundedCornerShape(topStart = corner, topEnd = 6.dp, bottomStart = corner, bottomEnd = corner)
   } else {
     RoundedCornerShape(topStart = 6.dp, topEnd = corner, bottomStart = corner, bottomEnd = corner)
@@ -1639,7 +1959,13 @@ private fun MessageBubble(
           }
         }
 
-        when (message.type) {
+        if (message.isDeleted) {
+          Text(
+            text = "This message was deleted",
+            style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+            color = TextTertiary
+          )
+        } else when (message.type) {
           MessageType.SOUND_EMOJI -> {
             val emoji = SoundEmoji.fromId(message.soundEmojiId) ?: SoundEmoji.POP
             val bounce = remember { Animatable(1f) }
@@ -1694,6 +2020,67 @@ private fun MessageBubble(
                     color = TextTertiary
                   )
                 }
+              }
+            }
+          }
+          MessageType.AUDIO -> {
+            if (message.isConsumed) ConsumedMediaChip("Audio played · shredded")
+            else {
+              val meta = remember(message.decryptedBody, message.mediaMimeType) {
+                AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType)
+              }
+              Row(
+                modifier = Modifier.widthIn(min = 216.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Surface(
+                  onClick = onToggleVoicePlay,
+                  shape = CircleShape,
+                  color = palette.accent.copy(alpha = 0.18f),
+                  modifier = Modifier.size(44.dp)
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                      contentDescription = if (isPlayingVoice) "Pause audio" else "Play audio",
+                      tint = palette.accent,
+                      modifier = Modifier.size(22.dp)
+                    )
+                  }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(meta.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(
+                    "${meta.formattedSize()} · ${if (message.isViewOnce) "1× LISTEN" else "AUDIO"}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = if (message.isViewOnce) VaultAmber else TextTertiary
+                  )
+                }
+              }
+            }
+          }
+          MessageType.FILE -> {
+            val meta = remember(message.decryptedBody, message.mediaMimeType) {
+              AttachmentFileMeta.fromJsonOrFallback(message.decryptedBody, message.mediaMimeType)
+            }
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(ObsidianVoid.copy(alpha = 0.58f))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(Icons.Rounded.Description, contentDescription = null, tint = palette.accent, modifier = Modifier.size(24.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(meta.name, style = MaterialTheme.typography.titleSmall, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                  "AES-256 · ${meta.formattedSize()}",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = TextTertiary
+                )
               }
             }
           }
@@ -1834,7 +2221,7 @@ private fun MessageBubble(
             )
           } else {
             Text(
-              text = formattedTime,
+              text = if (message.isEdited && !message.isDeleted) "$formattedTime (edited)" else formattedTime,
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
               color = TextTertiary
             )

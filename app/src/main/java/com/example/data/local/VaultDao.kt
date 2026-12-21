@@ -29,6 +29,9 @@ interface VaultDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsertContact(contact: ContactEntity)
 
+  @Query("UPDATE contacts SET encryptedAlias = :encryptedAlias WHERE vaultId = :vaultId")
+  suspend fun updateContactAlias(vaultId: String, encryptedAlias: String)
+
   @Query("UPDATE contacts SET autoDestructSeconds = :seconds WHERE vaultId = :vaultId")
   suspend fun updateContactTimer(vaultId: String, seconds: Long)
 
@@ -101,6 +104,12 @@ interface VaultDao {
 
   @Query("UPDATE messages SET encryptedBody = :encryptedBody WHERE id = :id")
   suspend fun updateMessageEncryptedBody(id: String, encryptedBody: String)
+
+  @Query("UPDATE messages SET encryptedBody = :encryptedBody, isEdited = 1 WHERE id = :id")
+  suspend fun editMessageEncryptedBody(id: String, encryptedBody: String)
+
+  @Query("UPDATE messages SET encryptedBody = :deletedEnvelope, isDeleted = 1, isEdited = 0, mediaBlobName = NULL, mediaMimeType = NULL, reactions = NULL, isPinned = 0, isStarred = 0 WHERE id = :id")
+  suspend fun markMessageDeleted(id: String, deletedEnvelope: String)
 
   @Query("SELECT * FROM messages WHERE messageType = 'STICKER' AND mediaBlobName IS NOT NULL ORDER BY createdAt DESC LIMIT 24")
   fun observeCustomStickers(): Flow<List<MessageEntity>>

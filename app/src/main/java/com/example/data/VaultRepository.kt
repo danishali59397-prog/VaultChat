@@ -15,6 +15,7 @@ import com.example.data.transport.EncryptedPacket
 import com.example.data.transport.EncryptedStatusEnvelope
 import com.example.data.transport.RealTimeTransport
 import com.example.data.transport.TransportConnectionState
+import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.BuiltInSticker
@@ -129,10 +130,19 @@ class VaultRepository(
       val unread = thread.count { !it.isOutgoing && it.isUnreadLocal }
       val preview = when {
         contact.draftText.isNotBlank() -> "Draft: ${contact.draftText.take(64)}"
+        last != null && last.isDeleted -> "This message was deleted"
         last != null -> when (MessageType.fromName(last.messageType)) {
           MessageType.TEXT -> decryptMessageBody(last).take(96)
           MessageType.PHOTO -> if (last.isConsumed) "Opened · shredded" else if (last.isViewOnce) "View-once photo" else "Encrypted photo"
           MessageType.VIDEO -> if (last.isConsumed) "Opened · shredded" else if (last.isViewOnce) "View-once video" else "Encrypted video"
+          MessageType.AUDIO -> {
+            val meta = AttachmentFileMeta.fromJsonOrFallback(decryptMessageBody(last), last.mediaMimeType)
+            "Audio · ${meta.name.take(36)}"
+          }
+          MessageType.FILE -> {
+            val meta = AttachmentFileMeta.fromJsonOrFallback(decryptMessageBody(last), last.mediaMimeType)
+            "File · ${meta.name.take(36)}"
+          }
           MessageType.VOICE -> if (last.isConsumed) "Listened · shredded" else if (last.isViewOnce) "One-time voice note" else "Encrypted voice note"
           MessageType.SOUND_EMOJI -> {
             val emoji = SoundEmoji.fromId(last.soundEmojiId)
@@ -192,6 +202,9 @@ class VaultRepository(
       .map { list -> list.distinctBy { it.mediaBlobName }.map(::decryptMessage) }
       .flowOn(Dispatchers.IO)
 
+  val globalChatTheme: Flow<ChatThemeConfig> =
+    preferences.globalChatThemeFlow.flowOn(Dispatchers.IO)
+
   fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> =
     preferences.observeChatTheme(contactId).flowOn(Dispatchers.IO)
 
@@ -241,6 +254,15 @@ class VaultRepository(
   suspend fun setContactVerified(vaultId: String, verified: Boolean) =
     withContext(Dispatchers.IO) {
       vaultDao.setContactVerified(vaultId, verified)
+    }
+
+  suspend fun updateContactAlias(vaultId: String, newAlias: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val clean = newAlias.trim().ifEmpty { vaultId }.take(40)
+        val enc = cryptoEngine.encryptText(clean, aadForContact(vaultId))
+        vaultDao.updateContactAlias(vaultId, enc)
+      }
     }
 
   suspend fun deleteContactAndThread(vaultId: String) = withContext(Dispatchers.IO) {
@@ -393,6 +415,29 @@ class VaultRepository(
     vaultDao.setMessageStarred(messageId, !entity.isStarred)
   }
 
+  suspend fun editTextMessage(messageId: String, newText: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val clean = newText.trim()
+        require(clean.isNotEmpty()) { "Message cannot be empty" }
+        val entity = vaultDao.getMessageById(messageId) ?: error("Message not found")
+        require(entity.isOutgoing && !entity.isDeleted) { "Only your active messages can be edited" }
+        val enc = cryptoEngine.encryptText(clean, aadForMessage(messageId))
+        vaultDao.editMessageEncryptedBody(messageId, enc)
+      }
+    }
+
+  suspend fun deleteMessageForEveryone(messageId: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val entity = vaultDao.getMessageById(messageId) ?: error("Message not found")
+        require(entity.isOutgoing && !entity.isDeleted) { "Only your active messages can be deleted" }
+        mediaStore.shredBlob(entity.mediaBlobName)
+        val enc = cryptoEngine.encryptText("This message was deleted", aadForMessage(messageId))
+        vaultDao.markMessageDeleted(messageId, enc)
+      }
+    }
+
   suspend fun sendSoundEmoji(contactId: String, emoji: SoundEmoji): Result<Unit> =
     withContext(Dispatchers.IO) {
       runCatching {
@@ -513,9 +558,29 @@ class VaultRepository(
     }
   }
 
+  suspend fun saveGlobalChatTheme(
+    config: ChatThemeConfig,
+    galleryPhotoUri: Uri? = null
+  ): Result<ChatThemeConfig> = withContext(Dispatchers.IO) {
+    runCatching {
+      val blobName = if (galleryPhotoUri != null) {
+        mediaStore.importAndEncryptUri(galleryPhotoUri, "wallpaper:global").getOrThrow().blobName
+      } else {
+        config.galleryBlobName
+      }
+      val finalConfig = config.copy(
+        galleryBlobName = blobName,
+        updatedAt = System.currentTimeMillis()
+      )
+      preferences.saveGlobalChatTheme(finalConfig)
+      finalConfig
+    }
+  }
+
   suspend fun loadWallpaperBytes(contactId: String, blobName: String): ByteArray? =
     withContext(Dispatchers.IO) {
       mediaStore.readDecryptedBytes(blobName, "wallpaper:$contactId").getOrNull()
+        ?: mediaStore.readDecryptedBytes(blobName, "wallpaper:global").getOrNull()
     }
 
   suspend fun saveVoluntaryMood(mood: VoluntaryMoodVibe) = withContext(Dispatchers.IO) {
@@ -621,6 +686,87 @@ class VaultRepository(
         mediaMimeType = imported.mimeType,
         mediaDurationMs = 0L,
         isViewOnce = isViewOnce,
+        soundEmojiId = null,
+        stickerId = null,
+        waveformSamples = null,
+        preAssignedId = messageId
+      )
+    }
+  }
+
+  suspend fun sendCameraPhoto(
+    contactId: String,
+    bitmap: android.graphics.Bitmap,
+    isViewOnce: Boolean
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val messageId = UUID.randomUUID().toString()
+      val imported = mediaStore.saveCompressedBitmap(bitmap, aadForMessage(messageId)).getOrThrow()
+      persistAndDispatch(
+        contactId = contactId,
+        messageType = MessageType.PHOTO,
+        plainCaption = if (isViewOnce) "View-once camera photo" else "Encrypted camera photo",
+        mediaBlobName = imported.blobName,
+        mediaMimeType = imported.mimeType,
+        mediaDurationMs = 0L,
+        isViewOnce = isViewOnce,
+        soundEmojiId = null,
+        stickerId = null,
+        waveformSamples = null,
+        preAssignedId = messageId
+      )
+    }
+  }
+
+  suspend fun sendAudioAttachment(
+    contactId: String,
+    uri: Uri,
+    isViewOnce: Boolean
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val messageId = UUID.randomUUID().toString()
+      val imported = mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      val meta = AttachmentFileMeta(
+        name = imported.displayName,
+        sizeBytes = imported.sizeBytes,
+        mimeType = imported.mimeType
+      )
+      persistAndDispatch(
+        contactId = contactId,
+        messageType = MessageType.AUDIO,
+        plainCaption = meta.toJson(),
+        mediaBlobName = imported.blobName,
+        mediaMimeType = imported.mimeType,
+        mediaDurationMs = 0L,
+        isViewOnce = isViewOnce,
+        soundEmojiId = null,
+        stickerId = null,
+        waveformSamples = null,
+        preAssignedId = messageId
+      )
+    }
+  }
+
+  suspend fun sendFileAttachment(
+    contactId: String,
+    uri: Uri
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+      val messageId = UUID.randomUUID().toString()
+      val imported = mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      val meta = AttachmentFileMeta(
+        name = imported.displayName,
+        sizeBytes = imported.sizeBytes,
+        mimeType = imported.mimeType
+      )
+      persistAndDispatch(
+        contactId = contactId,
+        messageType = MessageType.FILE,
+        plainCaption = meta.toJson(),
+        mediaBlobName = imported.blobName,
+        mediaMimeType = imported.mimeType,
+        mediaDurationMs = 0L,
+        isViewOnce = false,
         soundEmojiId = null,
         stickerId = null,
         waveformSamples = null,
@@ -984,7 +1130,9 @@ class VaultRepository(
       isPinned = entity.isPinned,
       isStarred = entity.isStarred,
       scheduledFor = entity.scheduledFor,
-      isScheduledPending = entity.isScheduledPending
+      isScheduledPending = entity.isScheduledPending,
+      isEdited = entity.isEdited,
+      isDeleted = entity.isDeleted
     )
   }
 

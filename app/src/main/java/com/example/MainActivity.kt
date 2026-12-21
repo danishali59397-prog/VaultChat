@@ -35,7 +35,8 @@ class MainActivity : FragmentActivity() {
       LifecycleEventObserver { _, event ->
         when (event) {
           Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
-          Lifecycle.Event.ON_START -> viewModel.onAppResumed()
+          Lifecycle.Event.ON_START,
+          Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
           else -> Unit
         }
       }

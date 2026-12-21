@@ -173,8 +173,9 @@ fun InboxScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            // Honest backend badge with lightweight alpha-only pulsing dot when live
-            val dotAlpha = if (connectionState.isLive) {
+            // Honest backend badge; skip continuous infinite pulse on low-RAM devices
+            val perf = com.example.core.perf.LocalDevicePerf.current
+            val dotAlpha = if (connectionState.isLive && !perf.isLowRamDevice) {
               val pulse = rememberInfiniteTransition(label = "live_dot")
               pulse.animateFloat(
                 initialValue = 0.35f,

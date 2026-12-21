@@ -28,16 +28,25 @@ data class DevicePerfProfile(
 
       val lowRamFlag = am?.isLowRamDevice == true
       val lowHeap = (am?.memoryClass ?: 256) <= 192
+      val sub2_5Gb = totalMb in 1..2650
       val sub4Gb = totalMb in 1..3800
       val isLow = lowRamFlag || lowHeap || sub4Gb
 
       return DevicePerfProfile(
         isLowRamDevice = isLow,
         totalRamMb = totalMb,
-        // Cap in-memory decrypted bitmap LRU tightly: 3 MB on <4GB phones, 8 MB otherwise
-        bitmapCacheMaxBytes = if (isLow) 3 * 1024 * 1024 else 8 * 1024 * 1024,
+        // Cap in-memory decrypted bitmap LRU tightly: 2.5 MB on 2GB phones, 3 MB on <4GB, 8 MB otherwise
+        bitmapCacheMaxBytes = when {
+          sub2_5Gb -> (2.5 * 1024 * 1024).toInt()
+          isLow -> 3 * 1024 * 1024
+          else -> 8 * 1024 * 1024
+        },
         // Aggressive thumbnail downsampling keeps decode latency & GC pauses minimal
-        maxThumbnailPx = if (isLow) 384 else 576,
+        maxThumbnailPx = when {
+          sub2_5Gb -> 320
+          isLow -> 384
+          else -> 576
+        },
         enableRichShadowsAndGradients = !isLow
       )
     }

@@ -290,9 +290,9 @@ fun ChatWallpaperThemeDialog(
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
               Surface(
                 shape = RoundedCornerShape(bubbleStyle.cornerDp.dp),
-                color = if (bubbleStyle == ChatBubbleStyle.NEON_OUTLINE) Color.Transparent else previewAccent.copy(alpha = 0.24f),
+                color = if (bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT) Color.Transparent else previewAccent.copy(alpha = 0.24f),
                 border = BorderStroke(
-                  if (bubbleStyle == ChatBubbleStyle.NEON_OUTLINE) 1.5.dp else 0.9.dp,
+                  if (bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT) 1.5.dp else 0.9.dp,
                   previewAccent.copy(alpha = 0.85f)
                 )
               ) {

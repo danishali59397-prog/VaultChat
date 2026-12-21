@@ -1,7 +1,9 @@
 package com.example.core.crypto
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -67,7 +69,16 @@ class EncryptedMediaStore(
   ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
     runCatching {
       val resolver = context.contentResolver
-      val mimeType = resolver.getType(uri) ?: "application/octet-stream"
+      val mimeType = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+      val displayName = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+          if (cursor.moveToFirst()) {
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0) cursor.getString(idx) else null
+          } else null
+        }
+      }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Encrypted file"
+
       val bytes = resolver.openInputStream(uri)?.use { input ->
         val buffer = ByteArrayOutputStream()
         val chunk = ByteArray(8 * 1024)
@@ -82,11 +93,39 @@ class EncryptedMediaStore(
           buffer.write(chunk, 0, read)
         }
         buffer.toByteArray()
-      } ?: error("Unable to open selected media")
+      } ?: error("Unable to open selected file")
 
+      val sizeBytes = bytes.size.toLong()
       val fileName = saveEncryptedBytes(bytes, associatedId)
       bytes.fill(0)
-      EncryptedMediaImport(blobName = fileName, mimeType = mimeType)
+      EncryptedMediaImport(
+        blobName = fileName,
+        mimeType = mimeType,
+        displayName = displayName,
+        sizeBytes = sizeBytes
+      )
+    }
+  }
+
+  suspend fun saveCompressedBitmap(
+    bitmap: Bitmap,
+    associatedId: String,
+    displayName: String = "camera_photo.jpg",
+    quality: Int = 82
+  ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
+    runCatching {
+      val buffer = ByteArrayOutputStream()
+      bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), buffer)
+      val bytes = buffer.toByteArray()
+      val sizeBytes = bytes.size.toLong()
+      val fileName = saveEncryptedBytes(bytes, associatedId)
+      bytes.fill(0)
+      EncryptedMediaImport(
+        blobName = fileName,
+        mimeType = "image/jpeg",
+        displayName = displayName,
+        sizeBytes = sizeBytes
+      )
     }
   }
 
@@ -150,7 +189,9 @@ class EncryptedMediaStore(
 
   data class EncryptedMediaImport(
     val blobName: String,
-    val mimeType: String
+    val mimeType: String,
+    val displayName: String = "Encrypted file",
+    val sizeBytes: Long = 0L
   )
 
   companion object {
