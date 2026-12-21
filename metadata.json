@@ -1,0 +1,6 @@
+{
+  "name": "VaultChat",
+  "description": "Zero-metadata end-to-end encrypted Obsidian Glass messaging with Vault IDs, PIN lock, duress wipe, and disappearing timers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

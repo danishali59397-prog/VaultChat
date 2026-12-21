@@ -1,0 +1,591 @@
+package com.example.ui.screens
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockClock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.ConversationSummary
+import com.example.domain.model.MessageType
+import com.example.domain.model.TransportMode
+import com.example.domain.model.VaultStatusUpdate
+import com.example.ui.components.ObsidianGlassCard
+import com.example.ui.components.StatusComposerDialog
+import com.example.ui.components.StatusStripRow
+import com.example.ui.components.StatusViewerDialog
+import com.example.ui.components.VaultAvatar
+import com.example.ui.components.VaultBadge
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VaultAmber
+import com.example.ui.theme.VaultEmerald
+import com.example.ui.theme.VaultSlateBlue
+import com.example.ui.theme.VaultTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun InboxScreen(
+  conversations: List<ConversationSummary>,
+  statuses: List<VaultStatusUpdate>,
+  transportMode: TransportMode,
+  onOpenChat: (String) -> Unit,
+  onMoveToVault: (String) -> Unit,
+  onTriggerChatVault: () -> Unit,
+  onPostStatus: (String, String) -> Unit,
+  onDeleteStatus: (String) -> Unit,
+  onOpenContacts: () -> Unit,
+  onLockNow: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  val view = LocalView.current
+  var searchQuery by remember { mutableStateOf("") }
+  var showStatusComposer by remember { mutableStateOf(false) }
+  var activeStatus by remember { mutableStateOf<VaultStatusUpdate?>(null) }
+  var longPressedChat by remember { mutableStateOf<ConversationSummary?>(null) }
+
+  val filteredConversations by remember(conversations, searchQuery) {
+    derivedStateOf {
+      val q = searchQuery.trim().lowercase()
+      if (q.isEmpty()) conversations
+      else conversations.filter {
+        it.contact.alias.lowercase().contains(q) ||
+          it.contact.vaultId.lowercase().contains(q)
+      }
+    }
+  }
+
+  Box(modifier = modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize()) {
+      // Header Bar — Secret long-press on "VaultChat" title unlocks hidden Chat Vault!
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Column(
+          modifier = Modifier
+            .combinedClickable(
+              onClick = {},
+              onLongClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onTriggerChatVault()
+              }
+            )
+            .testTag("inbox_secret_header")
+        ) {
+          Text(
+            text = stringResource(R.string.inbox_title),
+            style = MaterialTheme.typography.displaySmall,
+            color = TextPrimary
+          )
+          Spacer(modifier = Modifier.height(2.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            VaultBadge(
+              label = if (transportMode == TransportMode.DIRECT_P2P) {
+                stringResource(R.string.inbox_pill_p2p)
+              } else {
+                stringResource(R.string.inbox_pill_relay)
+              },
+              icon = Icons.Rounded.Shield,
+              tint = if (transportMode == TransportMode.DIRECT_P2P) palette.accent else VaultSlateBlue
+            )
+          }
+        }
+
+        IconButton(
+          onClick = onLockNow,
+          modifier = Modifier.testTag("inbox_lock_button")
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Lock,
+            contentDescription = stringResource(R.string.settings_lock_now),
+            tint = TextSecondary,
+            modifier = Modifier.size(22.dp)
+          )
+        }
+      }
+
+      // Zero-tracking assurance micro-strip
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.LockClock,
+          contentDescription = null,
+          tint = VaultEmerald.copy(alpha = 0.85f),
+          modifier = Modifier.size(13.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+          text = stringResource(R.string.inbox_zero_tracking),
+          style = MaterialTheme.typography.bodySmall,
+          color = TextTertiary
+        )
+      }
+
+      // Encrypted 24-Hour Status Updates (visible only to saved Vault IDs)
+      StatusStripRow(
+        statuses = statuses,
+        onAddStatus = { showStatusComposer = true },
+        onViewStatus = { activeStatus = it }
+      )
+
+      // Search Input
+      if (conversations.isNotEmpty() || searchQuery.isNotEmpty()) {
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .height(48.dp),
+          shape = RoundedCornerShape(14.dp),
+          color = palette.surfaceElevated.copy(alpha = 0.72f),
+          border = BorderStroke(1.dp, palette.glassBorder)
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Search,
+              contentDescription = null,
+              tint = TextTertiary,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Box(modifier = Modifier.weight(1f)) {
+              if (searchQuery.isEmpty()) {
+                Text(
+                  text = stringResource(R.string.inbox_search_hint),
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = TextTertiary
+                )
+              }
+              BasicTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextPrimary),
+                cursorBrush = SolidColor(palette.accent),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("inbox_search_input")
+              )
+            }
+            if (searchQuery.isNotEmpty()) {
+              IconButton(
+                onClick = { searchQuery = "" },
+                modifier = Modifier.testTag("inbox_search_clear")
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = "Clear search",
+                  tint = TextTertiary,
+                  modifier = Modifier.size(18.dp)
+                )
+              }
+            }
+          }
+        }
+      }
+
+      if (filteredConversations.isEmpty()) {
+        EmptyInboxView(
+          onAddContact = onOpenContacts,
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp)
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxSize()
+            .testTag("inbox_list"),
+          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          items(
+            items = filteredConversations,
+            key = { it.contact.vaultId },
+            contentType = { "conversation_row" }
+          ) { summary ->
+            ConversationCard(
+              summary = summary,
+              onClick = { onOpenChat(summary.contact.vaultId) },
+              onLongClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                longPressedChat = summary
+              },
+              modifier = Modifier.testTag("conversation_${summary.contact.vaultId}")
+            )
+          }
+        }
+      }
+    }
+
+    FloatingActionButton(
+      onClick = onOpenContacts,
+      containerColor = palette.accent,
+      contentColor = ObsidianVoid,
+      shape = CircleShape,
+      modifier = Modifier
+        .align(Alignment.BottomEnd)
+        .padding(end = 20.dp, bottom = 20.dp)
+        .testTag("inbox_fab_new_chat")
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Add,
+        contentDescription = stringResource(R.string.inbox_fab_new_chat),
+        modifier = Modifier.size(26.dp)
+      )
+    }
+  }
+
+  if (showStatusComposer) {
+    StatusComposerDialog(
+      onDismiss = { showStatusComposer = false },
+      onPost = { text, accentKey ->
+        showStatusComposer = false
+        onPostStatus(text, accentKey)
+      }
+    )
+  }
+
+  activeStatus?.let { st ->
+    StatusViewerDialog(
+      status = st,
+      onDismiss = { activeStatus = null },
+      onDelete = {
+        activeStatus = null
+        onDeleteStatus(st.id)
+      }
+    )
+  }
+
+  longPressedChat?.let { target ->
+    AlertDialog(
+      onDismissRequest = { longPressedChat = null },
+      containerColor = palette.surfaceElevated,
+      title = { Text(target.contact.alias, color = TextPrimary) },
+      text = {
+        Text(
+          text = "Move this encrypted thread to the hidden Chat Vault? It will be excluded from the main inbox and search.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            longPressedChat = null
+            onMoveToVault(target.contact.vaultId)
+          },
+          modifier = Modifier.testTag("move_to_vault_confirm")
+        ) {
+          Text("Move to Vault", color = palette.accent)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { longPressedChat = null }) {
+          Text("Cancel", color = TextSecondary)
+        }
+      }
+    )
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ConversationCard(
+  summary: ConversationSummary,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  val formattedTime = remember(summary.lastMessageTimestamp) {
+    summary.lastMessageTimestamp?.let { formatShortLocalTime(it) } ?: ""
+  }
+  val hasDraft = summary.contact.draftText.isNotBlank()
+
+  ObsidianGlassCard(
+    modifier = modifier
+      .fillMaxWidth()
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+    shape = RoundedCornerShape(18.dp),
+    accentBorder = if (summary.unreadCount > 0) palette.accent.copy(alpha = 0.45f) else palette.glassBorder
+  ) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 14.dp, vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      VaultAvatar(
+        alias = summary.contact.alias,
+        vaultId = summary.contact.vaultId,
+        size = 48.dp
+      )
+
+      Spacer(modifier = Modifier.width(12.dp))
+
+      Column(modifier = Modifier.weight(1f)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+          ) {
+            Text(
+              text = summary.contact.alias,
+              style = MaterialTheme.typography.titleMedium,
+              color = TextPrimary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+            if (summary.contact.verified) {
+              Spacer(modifier = Modifier.width(5.dp))
+              Icon(
+                imageVector = Icons.Rounded.VerifiedUser,
+                contentDescription = stringResource(R.string.contacts_verified),
+                tint = palette.accent,
+                modifier = Modifier.size(14.dp)
+              )
+            }
+          }
+
+          if (formattedTime.isNotEmpty()) {
+            Text(
+              text = formattedTime,
+              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+              color = TextTertiary
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(3.dp))
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          if (!hasDraft) {
+            when (summary.lastMessageType) {
+              MessageType.PHOTO -> {
+                Icon(Icons.Rounded.Photo, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+              }
+              MessageType.VIDEO -> {
+                Icon(Icons.Rounded.Videocam, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+              }
+              MessageType.VOICE -> {
+                Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+              }
+              else -> Unit
+            }
+          }
+
+          Text(
+            text = summary.lastMessagePreview ?: summary.contact.vaultId,
+            style = MaterialTheme.typography.bodyMedium,
+            color = when {
+              hasDraft -> VaultAmber
+              summary.unreadCount > 0 -> TextPrimary
+              else -> TextSecondary
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+          )
+
+          if (summary.unreadCount > 0) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+              modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(palette.accent),
+              contentAlignment = Alignment.Center
+            ) {
+              Text(
+                text = summary.unreadCount.toString(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                  fontFamily = JetBrainsMonoFamily,
+                  fontWeight = FontWeight.Bold
+                ),
+                color = ObsidianVoid
+              )
+            }
+          }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Text(
+            text = summary.contact.vaultId,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = TextTertiary
+          )
+          if (summary.contact.autoDestruct != AutoDestructTimer.OFF) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                imageVector = Icons.Rounded.Timer,
+                contentDescription = null,
+                tint = VaultAmber.copy(alpha = 0.9f),
+                modifier = Modifier.size(11.dp)
+              )
+              Spacer(modifier = Modifier.width(3.dp))
+              Text(
+                text = summary.contact.autoDestruct.shortLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = VaultAmber.copy(alpha = 0.9f)
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun EmptyInboxView(
+  onAddContact: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  Column(
+    modifier = modifier,
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center
+  ) {
+    Image(
+      painter = painterResource(id = R.drawable.img_vault_empty),
+      contentDescription = stringResource(R.string.inbox_empty_title),
+      contentScale = ContentScale.Fit,
+      modifier = Modifier
+        .size(144.dp)
+        .clip(RoundedCornerShape(28.dp))
+    )
+    Spacer(modifier = Modifier.height(18.dp))
+    Text(
+      text = stringResource(R.string.inbox_empty_title),
+      style = MaterialTheme.typography.headlineMedium,
+      color = TextPrimary
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Text(
+      text = stringResource(R.string.inbox_empty_subtitle),
+      style = MaterialTheme.typography.bodyMedium,
+      color = TextSecondary,
+      textAlign = TextAlign.Center
+    )
+    Spacer(modifier = Modifier.height(20.dp))
+    Button(
+      onClick = onAddContact,
+      colors = ButtonDefaults.buttonColors(
+        containerColor = palette.accent,
+        contentColor = ObsidianVoid
+      ),
+      shape = RoundedCornerShape(14.dp),
+      modifier = Modifier
+        .height(48.dp)
+        .testTag("empty_inbox_add_button")
+    ) {
+      Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(stringResource(R.string.inbox_empty_action), style = MaterialTheme.typography.labelLarge)
+    }
+  }
+}
+
+private fun formatShortLocalTime(timestampMs: Long): String {
+  val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+  return fmt.format(Date(timestampMs))
+}

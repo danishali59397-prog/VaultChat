@@ -1,0 +1,139 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface VaultDao {
+
+  // Contacts (strict SQL separation between main inbox and hidden Chat Vault)
+  @Query("SELECT * FROM contacts WHERE isHidden = 0 ORDER BY addedAt DESC")
+  fun observeVisibleContacts(): Flow<List<ContactEntity>>
+
+  @Query("SELECT * FROM contacts WHERE isHidden = 1 ORDER BY addedAt DESC")
+  fun observeHiddenContacts(): Flow<List<ContactEntity>>
+
+  @Query("SELECT * FROM contacts ORDER BY addedAt DESC")
+  fun observeContacts(): Flow<List<ContactEntity>>
+
+  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId LIMIT 1")
+  fun observeContact(vaultId: String): Flow<ContactEntity?>
+
+  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId LIMIT 1")
+  suspend fun getContactById(vaultId: String): ContactEntity?
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun upsertContact(contact: ContactEntity)
+
+  @Query("UPDATE contacts SET autoDestructSeconds = :seconds WHERE vaultId = :vaultId")
+  suspend fun updateContactTimer(vaultId: String, seconds: Long)
+
+  @Query("UPDATE contacts SET transportPreference = :mode WHERE vaultId = :vaultId")
+  suspend fun updateContactTransport(vaultId: String, mode: String)
+
+  @Query("UPDATE contacts SET isHidden = :hidden WHERE vaultId = :vaultId")
+  suspend fun setContactHidden(vaultId: String, hidden: Boolean)
+
+  @Query("UPDATE contacts SET encryptedDraft = :encryptedDraft WHERE vaultId = :vaultId")
+  suspend fun saveEncryptedDraft(vaultId: String, encryptedDraft: String?)
+
+  @Query("DELETE FROM contacts WHERE vaultId = :vaultId")
+  suspend fun deleteContact(vaultId: String)
+
+  // Messages
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt ASC")
+  fun observeMessages(contactId: String): Flow<List<MessageEntity>>
+
+  @Query("SELECT * FROM messages ORDER BY createdAt DESC")
+  fun observeAllMessages(): Flow<List<MessageEntity>>
+
+  @Query("SELECT * FROM messages WHERE isScheduledPending = 1 AND scheduledFor IS NOT NULL AND scheduledFor <= :nowMs")
+  suspend fun getDueScheduledMessages(nowMs: Long): List<MessageEntity>
+
+  @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
+  suspend fun getMessageById(id: String): MessageEntity?
+
+  @Query("SELECT mediaBlobName FROM messages WHERE contactId = :contactId AND mediaBlobName IS NOT NULL")
+  suspend fun getMediaBlobsForContact(contactId: String): List<String>
+
+  @Query("SELECT mediaBlobName FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs AND mediaBlobName IS NOT NULL")
+  suspend fun getExpiredMediaBlobs(nowMs: Long): List<String>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertMessage(message: MessageEntity)
+
+  @Query("UPDATE messages SET deliveryState = :state WHERE id = :id")
+  suspend fun updateDeliveryState(id: String, state: String)
+
+  @Query("UPDATE messages SET isScheduledPending = 0, createdAt = :sentAt, deliveryState = :deliveryState WHERE id = :id")
+  suspend fun markScheduledSent(id: String, sentAt: Long, deliveryState: String)
+
+  @Query("UPDATE messages SET reactions = :reactions WHERE id = :id")
+  suspend fun updateMessageReactions(id: String, reactions: String?)
+
+  @Query("UPDATE messages SET isPinned = :pinned WHERE id = :id")
+  suspend fun setMessagePinned(id: String, pinned: Boolean)
+
+  @Query("UPDATE messages SET isStarred = :starred WHERE id = :id")
+  suspend fun setMessageStarred(id: String, starred: Boolean)
+
+  @Query("UPDATE messages SET isConsumed = 1, mediaBlobName = NULL, encryptedBody = :consumedEnvelope WHERE id = :id")
+  suspend fun markViewOnceConsumed(id: String, consumedEnvelope: String)
+
+  @Query("UPDATE messages SET isUnreadLocal = 0 WHERE contactId = :contactId AND isUnreadLocal = 1")
+  suspend fun markConversationReadLocally(contactId: String)
+
+  @Query("DELETE FROM messages WHERE contactId = :contactId")
+  suspend fun deleteMessagesForContact(contactId: String)
+
+  @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs")
+  suspend fun deleteExpiredMessages(nowMs: Long): Int
+
+  // 24-Hour Encrypted Status Updates
+  @Query("SELECT * FROM status_updates WHERE expiresAt > :nowMs ORDER BY createdAt DESC")
+  fun observeActiveStatuses(nowMs: Long): Flow<List<StatusUpdateEntity>>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun insertStatus(status: StatusUpdateEntity)
+
+  @Query("DELETE FROM status_updates WHERE id = :id")
+  suspend fun deleteStatus(id: String)
+
+  @Query("DELETE FROM status_updates WHERE expiresAt <= :nowMs")
+  suspend fun deleteExpiredStatuses(nowMs: Long)
+
+  @Query("DELETE FROM status_updates")
+  suspend fun wipeStatuses()
+
+  // Blind Ephemeral Relay queue
+  @Query("SELECT COUNT(*) FROM relay_blobs")
+  fun observeRelayBlobCount(): Flow<Int>
+
+  @Insert(onConflict = OnConflictStrategy.REPLACE)
+  suspend fun enqueueRelayBlob(blob: RelayBlobEntity)
+
+  @Query("DELETE FROM relay_blobs WHERE blobId = :blobId")
+  suspend fun deleteRelayBlob(blobId: String)
+
+  @Query("DELETE FROM relay_blobs")
+  suspend fun clearRelayBlobs()
+
+  // Panic Wipe
+  @Query("DELETE FROM messages")
+  suspend fun wipeMessages()
+
+  @Query("DELETE FROM contacts")
+  suspend fun wipeContacts()
+
+  @Transaction
+  suspend fun panicWipeAll() {
+    wipeMessages()
+    wipeContacts()
+    wipeStatuses()
+    clearRelayBlobs()
+  }
+}

@@ -1,0 +1,706 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Password
+import androidx.compose.material.icons.rounded.PhonelinkLock
+import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.VaultSecuritySettings
+import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.TransportMode
+import com.example.ui.components.ObsidianGlassCard
+import com.example.ui.components.VaultBadge
+import com.example.ui.theme.BubbleAccentPreset
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VaultAmber
+import com.example.ui.theme.VaultCrimson
+import com.example.ui.theme.VaultEmerald
+import com.example.ui.theme.VaultSlateBlue
+import com.example.ui.theme.VaultTheme
+import com.example.ui.theme.VaultThemePreset
+
+@Composable
+fun PrivacySettingsScreen(
+  settings: VaultSecuritySettings,
+  keystoreActive: Boolean,
+  relayQueueCount: Int,
+  onSelectThemePreset: (VaultThemePreset) -> Unit,
+  onSelectBubbleAccent: (BubbleAccentPreset) -> Unit,
+  onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
+  onSelectTransportMode: (TransportMode) -> Unit,
+  onToggleAutoLock: (Boolean) -> Unit,
+  onToggleSilentSoundEmojis: (Boolean) -> Unit,
+  onUpdateVaultPin: (String, (Boolean) -> Unit) -> Unit,
+  onUpdateDuressPin: (String, (Boolean) -> Unit) -> Unit,
+  onUpdateChatVaultPin: (String, (Boolean) -> Unit) -> Unit,
+  onClearDuressPin: () -> Unit,
+  onFlushRelayQueue: () -> Unit,
+  onLockNow: () -> Unit,
+  onPanicWipe: () -> Unit,
+  onShowToast: (String) -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  var showChangePinDialog by remember { mutableStateOf(false) }
+  var showDuressPinDialog by remember { mutableStateOf(false) }
+  var showChatVaultPinDialog by remember { mutableStateOf(false) }
+  var showWipeConfirmDialog by remember { mutableStateOf(false) }
+
+  LazyColumn(
+    modifier = modifier
+      .fillMaxSize()
+      .testTag("settings_list"),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
+  ) {
+    item(key = "title") {
+      Text(
+        text = stringResource(R.string.settings_title),
+        style = MaterialTheme.typography.displaySmall,
+        color = TextPrimary,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+      )
+    }
+
+    // Custom Theme Studio Card
+    item(key = "theme_studio") {
+      ObsidianGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        accentBorder = palette.accent.copy(alpha = 0.4f)
+      ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Palette, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Theme Studio", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+
+          // Live Mini-Chat Preview
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.voidBg,
+            border = BorderStroke(0.75.dp, palette.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = palette.bubbleIncoming,
+                border = BorderStroke(0.75.dp, palette.bubbleIncomingBorder)
+              ) {
+                Text(
+                  "Encrypted preview · zero tracking",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextPrimary,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+              }
+              Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = palette.bubbleOutgoing,
+                  border = BorderStroke(0.75.dp, palette.bubbleOutgoingBorder)
+                ) {
+                  Text(
+                    "${settings.themePreset.label} · ${settings.bubbleAccent.label}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                  )
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(12.dp))
+
+          // 2x2 Theme Presets
+          val rows = VaultThemePreset.entries.chunked(2)
+          rows.forEachIndexed { rIdx, pair ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              pair.forEach { preset ->
+                val selected = settings.themePreset == preset
+                Surface(
+                  onClick = { onSelectThemePreset(preset) },
+                  shape = RoundedCornerShape(12.dp),
+                  color = if (selected) palette.accent.copy(alpha = 0.16f) else palette.voidBg.copy(alpha = 0.55f),
+                  border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("theme_preset_${preset.id}")
+                ) {
+                  Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Text(
+                      preset.label,
+                      style = MaterialTheme.typography.titleSmall,
+                      color = if (selected) palette.accent else TextPrimary
+                    )
+                    Text(
+                      preset.description,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = TextTertiary,
+                      maxLines = 1
+                    )
+                  }
+                }
+              }
+            }
+            if (rIdx == 0) Spacer(modifier = Modifier.height(8.dp))
+          }
+
+          Spacer(modifier = Modifier.height(12.dp))
+          Text("Bubble Accent Color", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+          Spacer(modifier = Modifier.height(8.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            BubbleAccentPreset.entries.forEach { accent ->
+              val selected = settings.bubbleAccent == accent
+              Box(
+                modifier = Modifier
+                  .size(40.dp)
+                  .clip(CircleShape)
+                  .background(accent.color)
+                  .border(
+                    width = if (selected) 3.dp else 1.dp,
+                    color = if (selected) TextPrimary else Color.Transparent,
+                    shape = CircleShape
+                  )
+                  .clickable { onSelectBubbleAccent(accent) }
+                  .testTag("accent_${accent.id}")
+              )
+            }
+          }
+        }
+      }
+    }
+
+    // Active Identity & Keystore status
+    item(key = "identity_card") {
+      ObsidianGlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        accentBorder = palette.accent.copy(alpha = 0.35f)
+      ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Text(stringResource(R.string.settings_identity_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            VaultBadge(label = if (keystoreActive) "KEYSTORE ON" else "PENDING", tint = if (keystoreActive) VaultEmerald else VaultAmber)
+          }
+          Spacer(modifier = Modifier.height(8.dp))
+          Text(
+            text = "${stringResource(R.string.settings_active_vault_id)}: ${settings.vaultId}",
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+            color = palette.accent
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(stringResource(R.string.settings_keystore_status), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+        }
+      }
+    }
+
+    // Hardening Matrix
+    item(key = "hardening") {
+      ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Text(stringResource(R.string.settings_hardening_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Spacer(modifier = Modifier.height(12.dp))
+          HardeningRow(Icons.Rounded.PhonelinkLock, stringResource(R.string.settings_flag_secure_title), stringResource(R.string.settings_flag_secure_desc), "ACTIVE", VaultEmerald)
+          Spacer(modifier = Modifier.height(12.dp))
+          HardeningRow(Icons.Rounded.CloudOff, stringResource(R.string.settings_backup_title), stringResource(R.string.settings_backup_desc), "LOCKED", VaultEmerald)
+          Spacer(modifier = Modifier.height(12.dp))
+          HardeningRow(Icons.Rounded.VisibilityOff, stringResource(R.string.settings_metadata_title), stringResource(R.string.settings_metadata_desc), "ZERO", palette.accent)
+          Spacer(modifier = Modifier.height(12.dp))
+          HardeningRow(Icons.Rounded.Key, stringResource(R.string.settings_encryption_title), stringResource(R.string.settings_encryption_desc), "AES-256", palette.accent)
+        }
+      }
+    }
+
+    // Auto-Destruct Timer Default
+    item(key = "auto_destruct") {
+      ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Timer, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(19.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(R.string.settings_timers_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          }
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AutoDestructTimer.entries.forEach { timer ->
+              val selected = settings.defaultTimer == timer
+              Surface(
+                onClick = { onSelectDefaultTimer(timer) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                modifier = Modifier.weight(1f).height(48.dp).testTag("timer_chip_${timer.name.lowercase()}")
+              ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                  Text(
+                    timer.shortLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                      fontFamily = JetBrainsMonoFamily,
+                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = if (selected) palette.accent else TextSecondary
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Hybrid Transport Layer
+    item(key = "transport") {
+      ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.Router, contentDescription = null, tint = palette.accent, modifier = Modifier.size(19.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(R.string.settings_transport_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          TransportOptionCard(
+            stringResource(R.string.settings_transport_p2p),
+            stringResource(R.string.settings_transport_p2p_desc),
+            settings.transportMode == TransportMode.DIRECT_P2P,
+            palette.accent,
+            { onSelectTransportMode(TransportMode.DIRECT_P2P) },
+            Modifier.testTag("transport_p2p_option")
+          )
+          Spacer(modifier = Modifier.height(8.dp))
+          TransportOptionCard(
+            stringResource(R.string.settings_transport_relay),
+            stringResource(R.string.settings_transport_relay_desc),
+            settings.transportMode == TransportMode.BLIND_RELAY,
+            VaultSlateBlue,
+            { onSelectTransportMode(TransportMode.BLIND_RELAY) },
+            Modifier.testTag("transport_relay_option")
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Text(
+              stringResource(R.string.settings_relay_queue, relayQueueCount),
+              style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+              color = TextSecondary
+            )
+            TextButton(onClick = onFlushRelayQueue, modifier = Modifier.testTag("flush_relay_button")) {
+              Text(stringResource(R.string.settings_flush_relay), color = palette.accent, style = MaterialTheme.typography.labelLarge)
+            }
+          }
+        }
+      }
+    }
+
+    // Vault Access & Duress PIN
+    item(key = "access_duress") {
+      ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
+          Text(stringResource(R.string.settings_security_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+          Spacer(modifier = Modifier.height(10.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(stringResource(R.string.settings_auto_lock_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              Text(stringResource(R.string.settings_auto_lock_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+            }
+            Switch(
+              checked = settings.autoLockOnBackground,
+              onCheckedChange = onToggleAutoLock,
+              colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+              modifier = Modifier.testTag("auto_lock_switch")
+            )
+          }
+
+          Spacer(modifier = Modifier.height(6.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(stringResource(R.string.settings_silent_emoji_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              Text(stringResource(R.string.settings_silent_emoji_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+            }
+            Switch(
+              checked = settings.silentSoundEmojis,
+              onCheckedChange = onToggleSilentSoundEmojis,
+              colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+              modifier = Modifier.testTag("silent_sound_emoji_switch")
+            )
+          }
+
+          Spacer(modifier = Modifier.height(8.dp))
+
+          SettingsActionRow(
+            Icons.Rounded.Lock,
+            "Chat Vault PIN (Hidden Chats)",
+            if (settings.hasChatVaultPin) "Armed · long-press VaultChat header to enter" else "Set separate PIN for hidden chats",
+            palette.accent,
+            { showChatVaultPinDialog = true },
+            Modifier.testTag("chat_vault_pin_row")
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          SettingsActionRow(
+            Icons.Rounded.Password,
+            stringResource(R.string.settings_change_pin),
+            "Salted PBKDF2-HMAC-SHA256 hash",
+            palette.accent,
+            { showChangePinDialog = true },
+            Modifier.testTag("change_pin_row")
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          SettingsActionRow(
+            Icons.Rounded.WarningAmber,
+            stringResource(R.string.settings_duress_pin),
+            if (settings.hasDuressPin) stringResource(R.string.settings_duress_set) else stringResource(R.string.settings_duress_unset),
+            if (settings.hasDuressPin) VaultAmber else TextSecondary,
+            { showDuressPinDialog = true },
+            Modifier.testTag("duress_pin_row")
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          SettingsActionRow(
+            Icons.Rounded.Lock,
+            stringResource(R.string.settings_lock_now),
+            "Clears in-memory decrypted caches immediately",
+            TextPrimary,
+            onLockNow,
+            Modifier.testTag("lock_now_row")
+          )
+        }
+      }
+    }
+
+    // Emergency Panic Wipe
+    item(key = "panic_wipe") {
+      Button(
+        onClick = { showWipeConfirmDialog = true },
+        colors = ButtonDefaults.buttonColors(containerColor = VaultCrimson.copy(alpha = 0.16f), contentColor = VaultCrimson),
+        border = BorderStroke(1.dp, VaultCrimson.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth().height(52.dp).testTag("panic_wipe_button")
+      ) {
+        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(stringResource(R.string.settings_panic_wipe), style = MaterialTheme.typography.labelLarge)
+      }
+    }
+  }
+
+  if (showChangePinDialog) {
+    PinEntryDialog(
+      title = stringResource(R.string.settings_pin_dialog_title),
+      description = stringResource(R.string.settings_pin_dialog_desc),
+      confirmLabel = stringResource(R.string.settings_save),
+      errorMismatch = stringResource(R.string.settings_pin_error_duress_match),
+      onDismiss = { showChangePinDialog = false },
+      onSubmit = { pin, onFail ->
+        onUpdateVaultPin(pin) { ok ->
+          if (ok) {
+            showChangePinDialog = false
+            onShowToast("Vault PIN updated")
+          } else onFail()
+        }
+      }
+    )
+  }
+
+  if (showChatVaultPinDialog) {
+    PinEntryDialog(
+      title = "Chat Vault PIN",
+      description = "Separate 4-digit PIN (salted PBKDF2-HMAC-SHA256) used to reveal hidden encrypted chats when long-pressing the VaultChat header.",
+      confirmLabel = stringResource(R.string.settings_save),
+      errorMismatch = "Enter exactly 4 digits",
+      onDismiss = { showChatVaultPinDialog = false },
+      onSubmit = { pin, onFail ->
+        onUpdateChatVaultPin(pin) { ok ->
+          if (ok) {
+            showChatVaultPinDialog = false
+            onShowToast("Chat Vault PIN saved")
+          } else onFail()
+        }
+      }
+    )
+  }
+
+  if (showDuressPinDialog) {
+    PinEntryDialog(
+      title = stringResource(R.string.settings_duress_dialog_title),
+      description = stringResource(R.string.settings_duress_dialog_desc),
+      confirmLabel = stringResource(R.string.settings_save),
+      errorMismatch = stringResource(R.string.settings_duress_error_same),
+      showClearAction = settings.hasDuressPin,
+      onClear = {
+        showDuressPinDialog = false
+        onClearDuressPin()
+      },
+      onDismiss = { showDuressPinDialog = false },
+      onSubmit = { pin, onFail ->
+        onUpdateDuressPin(pin) { ok ->
+          if (ok) {
+            showDuressPinDialog = false
+            onShowToast("Duress PIN armed")
+          } else onFail()
+        }
+      }
+    )
+  }
+
+  if (showWipeConfirmDialog) {
+    AlertDialog(
+      onDismissRequest = { showWipeConfirmDialog = false },
+      containerColor = palette.surfaceElevated,
+      icon = { Icon(Icons.Rounded.Block, contentDescription = null, tint = VaultCrimson) },
+      title = { Text(stringResource(R.string.settings_panic_wipe), color = TextPrimary) },
+      text = { Text(stringResource(R.string.settings_panic_wipe_confirm), color = TextSecondary) },
+      confirmButton = {
+        TextButton(onClick = {
+          showWipeConfirmDialog = false
+          onPanicWipe()
+        }) {
+          Text(stringResource(R.string.settings_shred_action), color = VaultCrimson)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showWipeConfirmDialog = false }) {
+          Text(stringResource(R.string.settings_cancel), color = TextSecondary)
+        }
+      }
+    )
+  }
+}
+
+@Composable
+private fun HardeningRow(icon: ImageVector, title: String, subtitle: String, badge: String, badgeTint: Color) {
+  Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Icon(icon, contentDescription = null, tint = badgeTint, modifier = Modifier.size(20.dp))
+    Spacer(modifier = Modifier.width(12.dp))
+    Column(modifier = Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+    }
+    Spacer(modifier = Modifier.width(8.dp))
+    VaultBadge(label = badge, tint = badgeTint)
+  }
+}
+
+@Composable
+private fun TransportOptionCard(
+  title: String,
+  subtitle: String,
+  selected: Boolean,
+  accent: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  Surface(
+    onClick = onClick,
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(14.dp),
+    color = if (selected) accent.copy(alpha = 0.14f) else palette.voidBg.copy(alpha = 0.45f),
+    border = BorderStroke(1.dp, if (selected) accent.copy(alpha = 0.7f) else palette.glassBorder)
+  ) {
+    Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Icon(if (selected) Icons.Rounded.Shield else Icons.Rounded.Security, contentDescription = null, tint = if (selected) accent else TextTertiary, modifier = Modifier.size(20.dp))
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = if (selected) TextPrimary else TextSecondary)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+      }
+      if (selected) VaultBadge(label = "ON", tint = accent)
+    }
+  }
+}
+
+@Composable
+private fun SettingsActionRow(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  tint: Color,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  val palette = VaultTheme.palette
+  Surface(
+    modifier = modifier.fillMaxWidth().clickable(onClick = onClick),
+    shape = RoundedCornerShape(12.dp),
+    color = palette.voidBg.copy(alpha = 0.35f),
+    border = BorderStroke(0.75.dp, palette.glassBorder)
+  ) {
+    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+      Spacer(modifier = Modifier.width(12.dp))
+      Column(modifier = Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+      }
+    }
+  }
+}
+
+@Composable
+private fun PinEntryDialog(
+  title: String,
+  description: String,
+  confirmLabel: String,
+  errorMismatch: String,
+  showClearAction: Boolean = false,
+  onClear: (() -> Unit)? = null,
+  onDismiss: () -> Unit,
+  onSubmit: (String, onFail: () -> Unit) -> Unit
+) {
+  val palette = VaultTheme.palette
+  var pin by remember { mutableStateOf("") }
+  var error by remember { mutableStateOf<String?>(null) }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = palette.surfaceElevated,
+    title = { Text(title, color = TextPrimary) },
+    text = {
+      Column {
+        Text(description, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+        Spacer(modifier = Modifier.height(14.dp))
+        OutlinedTextField(
+          value = pin,
+          onValueChange = { next ->
+            if (next.length <= 4 && next.all(Char::isDigit)) {
+              pin = next
+              error = null
+            }
+          },
+          label = { Text("4-digit PIN") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+          isError = error != null,
+          textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+          colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = palette.accent,
+            unfocusedBorderColor = palette.glassBorder,
+            focusedTextColor = TextPrimary,
+            unfocusedTextColor = TextPrimary,
+            cursorColor = palette.accent
+          ),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier.fillMaxWidth().testTag("pin_dialog_input")
+        )
+        if (error != null) {
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(error.orEmpty(), style = MaterialTheme.typography.bodySmall, color = VaultCrimson)
+        }
+        if (showClearAction && onClear != null) {
+          Spacer(modifier = Modifier.height(6.dp))
+          TextButton(onClick = onClear) {
+            Text(stringResource(R.string.settings_duress_clear), color = VaultCrimson)
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = {
+        if (pin.length != 4) error = "Enter exactly 4 digits" else onSubmit(pin) { error = errorMismatch }
+      }) {
+        Text(confirmLabel, color = palette.accent)
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss) {
+        Text(stringResource(R.string.settings_cancel), color = TextSecondary)
+      }
+    }
+  )
+}

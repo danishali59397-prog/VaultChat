@@ -1,0 +1,140 @@
+<resources>
+    <string name="app_name">VaultChat</string>
+    <string name="vault_tagline">Zero metadata. Hardware encrypted.</string>
+    <string name="nav_inbox">Inbox</string>
+    <string name="nav_contacts">Contacts</string>
+    <string name="nav_settings">Privacy</string>
+
+    <!-- Lock Screen -->
+    <string name="lock_title">Vault Locked</string>
+    <string name="lock_subtitle">Enter your 4-digit PIN to decrypt local storage</string>
+    <string name="lock_setup_title">Create Vault PIN</string>
+    <string name="lock_setup_subtitle">Protects your keys on this device. Never leaves hardware.</string>
+    <string name="lock_confirm_title">Confirm Vault PIN</string>
+    <string name="lock_confirm_subtitle">Re-enter your 4-digit PIN to seal the vault</string>
+    <string name="lock_error_mismatch">PINs did not match. Try again.</string>
+    <string name="lock_error_wrong">Incorrect PIN. %1$d attempts remaining.</string>
+    <string name="lock_keypad_delete">Delete digit</string>
+    <string name="lock_badge_flag_secure">SCREENSHIELD ACTIVE</string>
+    <string name="lock_hint_default_duress">Set a secret Duress PIN in Privacy Settings</string>
+
+    <!-- Inbox -->
+    <string name="inbox_title">VaultChat</string>
+    <string name="inbox_search_hint">Search Vault ID or alias…</string>
+    <string name="inbox_empty_title">Silent Inbox</string>
+    <string name="inbox_empty_subtitle">Add a peer by their VC-XXXX-XXXX Vault ID to begin an encrypted session. No phone number or email required.</string>
+    <string name="inbox_empty_action">Add Contact</string>
+    <string name="inbox_fab_new_chat">New encrypted chat</string>
+    <string name="inbox_pill_p2p">P2P READY</string>
+    <string name="inbox_pill_relay">BLIND RELAY</string>
+    <string name="inbox_zero_tracking">No last-seen · No presence · Zero metadata</string>
+    <string name="inbox_encrypted_preview">Encrypted payload</string>
+    <string name="inbox_msg_photo">Encrypted photo</string>
+    <string name="inbox_msg_video">Encrypted video</string>
+    <string name="inbox_msg_voice">Encrypted voice note</string>
+    <string name="inbox_burn_chip">Burn %1$s</string>
+    <string name="inbox_wipe_confirmed">Vault ready</string>
+
+    <!-- Chat Detail -->
+    <string name="chat_back">Back to inbox</string>
+    <string name="chat_input_placeholder">Encrypt message…</string>
+    <string name="chat_send">Send encrypted message</string>
+    <string name="chat_attach_media">Attach encrypted photo or video</string>
+    <string name="chat_record_voice">Record encrypted voice note</string>
+    <string name="chat_stop_voice">Stop and encrypt voice note</string>
+    <string name="chat_recording_label">Recording local encrypted audio…</string>
+    <string name="chat_new_message_pill">↓ New message</string>
+    <string name="chat_timer_label">Auto-destruct timer</string>
+    <string name="chat_ciphertext_toggle">Inspect ciphertext</string>
+    <string name="chat_e2ee_banner">Messages, media, and voice notes are encrypted locally with AES-256-GCM before storage or dispatch. Zero read-receipts or typing indicators leave this device.</string>
+    <string name="chat_voice_play">Play voice note</string>
+    <string name="chat_voice_pause">Pause voice note</string>
+    <string name="chat_transport_p2p">Direct P2P</string>
+    <string name="chat_transport_relay">Blind Relay</string>
+    <string name="chat_delivery_sealed">Sealed locally</string>
+    <string name="chat_delivery_relayed">Relayed · blob purged</string>
+    <string name="chat_delivery_p2p">P2P delivered</string>
+    <string name="chat_simulate_incoming">Simulate encrypted peer reply</string>
+    <string name="chat_delete_thread">Shred conversation</string>
+    <string name="chat_mic_denied">Microphone permission is required to record voice notes.</string>
+    <string name="chat_media_failed">Could not encrypt selected media.</string>
+    <string name="chat_msg_copied">Decrypted text copied locally</string>
+
+    <!-- Contacts -->
+    <string name="contacts_title">Contacts</string>
+    <string name="contacts_your_id">Your Anonymous Vault ID</string>
+    <string name="contacts_copy_id">Copy Vault ID</string>
+    <string name="contacts_copied">Vault ID copied</string>
+    <string name="contacts_qr_label">Offline QR Identity</string>
+    <string name="contacts_qr_hint">Share face-to-face or via trusted channel. Derived strictly from your Keystore key.</string>
+    <string name="contacts_add_title">Add Peer by Vault ID</string>
+    <string name="contacts_id_hint">VC-XXXX-XXXX</string>
+    <string name="contacts_alias_hint">Local alias (never shared)</string>
+    <string name="contacts_add_button">Add Encrypted Peer</string>
+    <string name="contacts_id_error">Enter a valid Vault ID (format VC-XXXX-XXXX)</string>
+    <string name="contacts_id_exists">This Vault ID is already in your vault</string>
+    <string name="contacts_directory">Trusted Peers</string>
+    <string name="contacts_verify_fingerprint">Key Fingerprint</string>
+    <string name="contacts_empty">No peers added yet. Add a Vault ID above to start.</string>
+    <string name="contacts_delete">Remove peer</string>
+    <string name="contacts_start_chat">Open chat</string>
+    <string name="contacts_scan_qr">Show QR</string>
+    <string name="contacts_verified">Verified</string>
+    <string name="contacts_regenerate_preview">Rotate QR preview</string>
+
+    <!-- Privacy Settings -->
+    <string name="settings_title">Privacy</string>
+    <string name="settings_hardening_section">Device Hardening</string>
+    <string name="settings_flag_secure_title">Block Screenshots &amp; Recording</string>
+    <string name="settings_flag_secure_desc">Hardware window protection via FLAG_SECURE</string>
+    <string name="settings_backup_title">Cloud Backups Disabled</string>
+    <string name="settings_backup_desc">allowBackup is locked false in Manifest</string>
+    <string name="settings_metadata_title">Zero Metadata Guarantees</string>
+    <string name="settings_metadata_desc">No last-seen, online presence, typing packets, or read-receipt timestamps</string>
+    <string name="settings_encryption_title">Hardware Keystore AES-256-GCM</string>
+    <string name="settings_encryption_desc">All payloads encrypted locally; only ciphertext exits device</string>
+    <string name="settings_timers_section">Default Auto-Destruct</string>
+    <string name="settings_timers_desc">Applied to newly opened conversations</string>
+    <string name="settings_transport_section">Hybrid Transport Layer</string>
+    <string name="settings_transport_p2p">Direct P2P (WebRTC Ready)</string>
+    <string name="settings_transport_p2p_desc">DataChannel direct path when peers are reachable</string>
+    <string name="settings_transport_relay">Blind Ephemeral Relay</string>
+    <string name="settings_transport_relay_desc">Stores ciphertext blobs only; purged on delivery ack</string>
+    <string name="settings_security_section">Vault Access &amp; Duress</string>
+    <string name="settings_change_pin">Change Vault PIN</string>
+    <string name="settings_duress_pin">Duress PIN (Panic Wipe)</string>
+    <string name="settings_duress_set">Configured — wipes vault silently on entry</string>
+    <string name="settings_duress_unset">Not set — tap to configure silent wipe PIN</string>
+    <string name="settings_duress_dialog_title">Set Secret Duress PIN</string>
+    <string name="settings_duress_dialog_desc">Entering this 4-digit PIN on the Lock Screen immediately shreds all local chats, media, contacts, and opens an empty dummy inbox. Must differ from your Vault PIN.</string>
+    <string name="settings_duress_error_same">Duress PIN must differ from your Vault PIN</string>
+    <string name="settings_duress_error_format">Enter exactly 4 digits</string>
+    <string name="settings_duress_clear">Disable Duress PIN</string>
+    <string name="settings_lock_now">Lock Vault Now</string>
+    <string name="settings_panic_wipe">Emergency Panic Wipe</string>
+    <string name="settings_panic_wipe_confirm">Shred all local encrypted messages, voice notes, media, and contacts immediately? This cannot be undone.</string>
+    <string name="settings_shred_action">Shred Everything</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_save">Save</string>
+    <string name="settings_relay_queue">Ephemeral relay blobs queued: %1$d</string>
+    <string name="settings_flush_relay">Purge relay queue</string>
+    <string name="settings_pin_dialog_title">Change Vault PIN</string>
+    <string name="settings_pin_dialog_desc">Choose a new 4-digit PIN to guard local decryption.</string>
+    <string name="settings_pin_error_duress_match">Vault PIN cannot match your Duress PIN</string>
+    <string name="settings_identity_section">Cryptographic Identity</string>
+    <string name="settings_keystore_status">Keystore alias active · Hardware-backed where supported</string>
+    <string name="settings_active_vault_id">Vault ID</string>
+    <string name="settings_relay_status_active">Active</string>
+    <string name="settings_auto_lock_title">Lock When App Backgrounds</string>
+    <string name="settings_auto_lock_desc">Require PIN whenever VaultChat returns from background</string>
+
+    <!-- Phase 2 Expressive & Media -->
+    <string name="sound_emoji_bar_title">SOUND EMOJIS · TAP TO PLAY &amp; SEND</string>
+    <string name="sticker_create_from_photo">Create Sticker from Photo</string>
+    <string name="sticker_toggle_desc">Open encrypted stickers</string>
+    <string name="sound_emoji_toggle_desc">Open Sound Emoji bar</string>
+    <string name="view_once_toggle_desc">Toggle View-Once auto-shred</string>
+    <string name="voice_lock_desc">Lock recording hands-free</string>
+    <string name="settings_silent_emoji_title">Silent Sound Emojis</string>
+    <string name="settings_silent_emoji_desc">Play only in headphones / mute speaker</string>
+</resources>

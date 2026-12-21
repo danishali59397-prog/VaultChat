@@ -1,0 +1,220 @@
+package com.example.core.crypto
+
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import android.util.Base64
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+
+/**
+ * Hardware-backed Android Keystore encryption engine using AES-256-GCM.
+ *
+ * Security invariants:
+ * - Master key is non-exportable inside AndroidKeyStore (StrongBox when available, TEE fallback).
+ * - Every encryption call generates a fresh 12-byte random IV and 128-bit GCM auth tag.
+ * - Associated Data (AAD) cryptographically binds ciphertext to its logical context (message/contact ID).
+ * - PINs and Duress PINs are hashed using salted PBKDF2-HMAC-SHA256 with constant-time verification.
+ */
+class CryptoEngine(
+  private val keyAlias: String = DEFAULT_KEY_ALIAS
+) {
+
+  private val keyStore: KeyStore by lazy {
+    KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+  }
+
+  private val secureRandom = SecureRandom()
+
+  @Synchronized
+  private fun getOrCreateMasterKey(): SecretKey {
+    if (keyStore.containsAlias(keyAlias)) {
+      val entry = keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
+      if (entry != null) return entry.secretKey
+    }
+    return generateMasterKey()
+  }
+
+  private fun generateMasterKey(): SecretKey {
+    val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      try {
+        generator.init(buildKeySpec(useStrongBox = true))
+        return generator.generateKey()
+      } catch (_: StrongBoxUnavailableException) {
+        // Device lacks dedicated StrongBox SE; fall back to TEE-backed Keystore.
+      } catch (_: Exception) {
+        // Fallback for emulators or devices with partial StrongBox implementations.
+      }
+    }
+    generator.init(buildKeySpec(useStrongBox = false))
+    return generator.generateKey()
+  }
+
+  private fun buildKeySpec(useStrongBox: Boolean): KeyGenParameterSpec {
+    val builder = KeyGenParameterSpec.Builder(
+      keyAlias,
+      KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+    )
+      .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+      .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+      .setKeySize(AES_KEY_BITS)
+      .setRandomizedEncryptionRequired(true)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && useStrongBox) {
+      builder.setIsStrongBoxBacked(true)
+    }
+    return builder.build()
+  }
+
+  fun isKeyActive(): Boolean = runCatching {
+    keyStore.containsAlias(keyAlias)
+  }.getOrDefault(false)
+
+  fun encryptBytes(plaintext: ByteArray, associatedData: ByteArray? = null): EncryptedBlob {
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
+    cipher.init(Cipher.ENCRYPT_MODE, getOrCreateMasterKey())
+    if (associatedData != null && associatedData.isNotEmpty()) {
+      cipher.updateAAD(associatedData)
+    }
+    val iv = cipher.iv
+    val ciphertext = cipher.doFinal(plaintext)
+    return EncryptedBlob(iv = iv, ciphertext = ciphertext)
+  }
+
+  fun decryptBytes(blob: EncryptedBlob, associatedData: ByteArray? = null): ByteArray {
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
+    val spec = GCMParameterSpec(GCM_TAG_BITS, blob.iv)
+    cipher.init(Cipher.DECRYPT_MODE, getOrCreateMasterKey(), spec)
+    if (associatedData != null && associatedData.isNotEmpty()) {
+      cipher.updateAAD(associatedData)
+    }
+    return cipher.doFinal(blob.ciphertext)
+  }
+
+  /**
+   * Produces a versioned, transport-safe ciphertext envelope: "v1:<ivB64>:<ciphertextB64>"
+   */
+  fun encryptText(plaintext: String, associatedContext: String): String {
+    val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+    val blob = encryptBytes(plaintext.toByteArray(StandardCharsets.UTF_8), aad)
+    val ivB64 = Base64.encodeToString(blob.iv, Base64.NO_WRAP)
+    val ctB64 = Base64.encodeToString(blob.ciphertext, Base64.NO_WRAP)
+    return "$ENVELOPE_VERSION:$ivB64:$ctB64"
+  }
+
+  fun decryptText(envelope: String, associatedContext: String): Result<String> = runCatching {
+    val parts = envelope.split(":")
+    require(parts.size == 3 && parts[0] == ENVELOPE_VERSION) { "Invalid ciphertext envelope" }
+    val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+    val ciphertext = Base64.decode(parts[2], Base64.NO_WRAP)
+    val aad = associatedContext.toByteArray(StandardCharsets.UTF_8)
+    String(decryptBytes(EncryptedBlob(iv, ciphertext), aad), StandardCharsets.UTF_8)
+  }
+
+  /**
+   * Destroys the current hardware Keystore key and generates a new key immediately,
+   * rendering any residual ciphertext blobs cryptographically unrecoverable.
+   */
+  @Synchronized
+  fun shredAndRotateMasterKey() {
+    runCatching {
+      if (keyStore.containsAlias(keyAlias)) {
+        keyStore.deleteEntry(keyAlias)
+      }
+    }
+    generateMasterKey()
+  }
+
+  fun generateSalt(length: Int = 16): ByteArray = ByteArray(length).also {
+    secureRandom.nextBytes(it)
+  }
+
+  fun hashPin(pin: String, salt: ByteArray): ByteArray {
+    val chars = pin.toCharArray()
+    val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS)
+    return try {
+      SecretKeyFactory.getInstance(PBKDF2_ALGORITHM).generateSecret(spec).encoded
+    } finally {
+      spec.clearPassword()
+      chars.fill('\u0000')
+    }
+  }
+
+  fun verifyPin(inputPin: String, saltB64: String, expectedHashB64: String): Boolean {
+    if (saltB64.isBlank() || expectedHashB64.isBlank()) return false
+    return runCatching {
+      val salt = Base64.decode(saltB64, Base64.NO_WRAP)
+      val expected = Base64.decode(expectedHashB64, Base64.NO_WRAP)
+      val computed = hashPin(inputPin, salt)
+      MessageDigest.isEqual(computed, expected)
+    }.getOrDefault(false)
+  }
+
+  fun encodeB64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+  /**
+   * Generates an anonymous Cryptographic Vault ID formatted as VC-XXXX-XXXX.
+   */
+  fun generateVaultId(): String {
+    val chars = VAULT_ID_ALPHABET
+    val seg1 = buildString(4) { repeat(4) { append(chars[secureRandom.nextInt(chars.length)]) } }
+    val seg2 = buildString(4) { repeat(4) { append(chars[secureRandom.nextInt(chars.length)]) } }
+    return "VC-$seg1-$seg2"
+  }
+
+  /**
+   * Generates a deterministic human-verifiable fingerprint from a Vault ID or public key material.
+   */
+  fun computeFingerprint(material: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+      .digest(material.toByteArray(StandardCharsets.UTF_8))
+    return digest.take(10).joinToString("") { "%02X".format(it) }
+      .chunked(4)
+      .joinToString(" ")
+  }
+
+  fun isValidVaultId(input: String): Boolean {
+    return VAULT_ID_REGEX.matches(input.trim().uppercase())
+  }
+
+  data class EncryptedBlob(
+    val iv: ByteArray,
+    val ciphertext: ByteArray
+  ) {
+    override fun equals(other: Any?): Boolean {
+      if (this === other) return true
+      if (other !is EncryptedBlob) return false
+      return iv.contentEquals(other.iv) && ciphertext.contentEquals(other.ciphertext)
+    }
+
+    override fun hashCode(): Int {
+      var result = iv.contentHashCode()
+      result = 31 * result + ciphertext.contentHashCode()
+      return result
+    }
+  }
+
+  companion object {
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    private const val DEFAULT_KEY_ALIAS = "vaultchat_master_aes256_v1"
+    private const val TRANSFORMATION_AES_GCM = "AES/GCM/NoPadding"
+    private const val AES_KEY_BITS = 256
+    private const val GCM_TAG_BITS = 128
+    private const val ENVELOPE_VERSION = "v1"
+    private const val PBKDF2_ALGORITHM = "PBKDF2WithHmacSHA256"
+    private const val PBKDF2_ITERATIONS = 100_000
+    private const val PBKDF2_KEY_BITS = 256
+    private const val VAULT_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    private val VAULT_ID_REGEX = Regex("^VC-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+  }
+}
