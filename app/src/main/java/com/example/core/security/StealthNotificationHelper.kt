@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.domain.model.StealthNotificationConfig
+import com.example.domain.model.VibrationPattern
 
 /**
  * Builds and dispatches neutral stealth notifications that never reveal VaultChat,
@@ -56,7 +57,9 @@ object StealthNotificationHelper {
   fun showStealthNotification(
     context: Context,
     config: StealthNotificationConfig,
-    isPreview: Boolean = false
+    isPreview: Boolean = false,
+    vibrationPattern: VibrationPattern = VibrationPattern.DEFAULT,
+    silent: Boolean = false
   ): Result<Unit> = runCatching {
     if (!hasNotificationPermission(context)) {
       error("Notification permission required")
@@ -79,6 +82,7 @@ object StealthNotificationHelper {
       .setContentText(body)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setSilent(silent)
       .setAutoCancel(true)
       .setContentIntent(pendingIntent)
       .build()
@@ -93,6 +97,9 @@ object StealthNotificationHelper {
     }
     try {
       NotificationManagerCompat.from(context).notify(STEALTH_NOTIFICATION_ID, notification)
+      if (!silent && vibrationPattern != VibrationPattern.SILENT) {
+        VaultHaptics.preview(context, vibrationPattern)
+      }
     } catch (e: SecurityException) {
       throw IllegalStateException("Notification permission denied", e)
     }

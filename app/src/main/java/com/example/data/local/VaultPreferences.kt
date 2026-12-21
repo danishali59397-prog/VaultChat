@@ -111,6 +111,9 @@ class VaultPreferences(
     val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
     val SEND_ORIGINAL_IMAGES = booleanPreferencesKey("send_original_images")
     val MAX_MEDIA_LIMIT_MB = intPreferencesKey("max_media_limit_mb")
+    val MY_ECDH_PRIV_ENC = stringPreferencesKey("my_ecdh_priv_enc")
+    val MY_ECDH_PUB_B64 = stringPreferencesKey("my_ecdh_pub_b64")
+    fun peerPublicKeyKey(vaultId: String) = stringPreferencesKey("peer_pubkey_enc_${vaultId.trim().uppercase()}")
     fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
 
@@ -423,6 +426,33 @@ class VaultPreferences(
     context.vaultDataStore.edit { it[Keys.VOLUNTARY_MOOD_ENC] = enc }
   }
 
+  suspend fun saveMyEcdhKeyPairEncrypted(privEncrypted: String, pubBase64: String) {
+    context.vaultDataStore.edit {
+      it[Keys.MY_ECDH_PRIV_ENC] = privEncrypted
+      it[Keys.MY_ECDH_PUB_B64] = pubBase64
+    }
+  }
+
+  suspend fun loadMyEcdhKeyPairEncrypted(): Pair<String, String>? {
+    val prefs = context.vaultDataStore.data.first()
+    val priv = prefs[Keys.MY_ECDH_PRIV_ENC] ?: return null
+    val pub = prefs[Keys.MY_ECDH_PUB_B64] ?: return null
+    if (priv.isBlank() || pub.isBlank()) return null
+    return priv to pub
+  }
+
+  suspend fun savePeerPublicKeyEncrypted(vaultId: String, publicKeyBase64: String) {
+    val cleanId = vaultId.trim().uppercase()
+    val enc = cryptoEngine.encryptText(publicKeyBase64, "peer_pubkey:$cleanId")
+    context.vaultDataStore.edit { it[Keys.peerPublicKeyKey(cleanId)] = enc }
+  }
+
+  suspend fun loadPeerPublicKeyEncrypted(vaultId: String): String? {
+    val cleanId = vaultId.trim().uppercase()
+    val enc = context.vaultDataStore.data.first()[Keys.peerPublicKeyKey(cleanId)] ?: return null
+    return cryptoEngine.decryptText(enc, "peer_pubkey:$cleanId").getOrNull()
+  }
+
   suspend fun enterDuressDummyMode() {
     val newId = cryptoEngine.generateVaultId()
     context.vaultDataStore.edit {
@@ -441,7 +471,11 @@ class VaultPreferences(
       it.remove(Keys.STATUS_INCLUDED_IDS)
       it.remove(Keys.VOLUNTARY_MOOD_ENC)
       it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
-      val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
+      it.remove(Keys.MY_ECDH_PRIV_ENC)
+      it.remove(Keys.MY_ECDH_PUB_B64)
+      val themeKeys = it.asMap().keys.filter { k ->
+        k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+      }
       themeKeys.forEach { key -> it.remove(key) }
     }
   }
@@ -464,7 +498,11 @@ class VaultPreferences(
       it.remove(Keys.STATUS_INCLUDED_IDS)
       it.remove(Keys.VOLUNTARY_MOOD_ENC)
       it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
-      val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
+      it.remove(Keys.MY_ECDH_PRIV_ENC)
+      it.remove(Keys.MY_ECDH_PUB_B64)
+      val themeKeys = it.asMap().keys.filter { k ->
+        k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+      }
       themeKeys.forEach { key -> it.remove(key) }
     }
   }

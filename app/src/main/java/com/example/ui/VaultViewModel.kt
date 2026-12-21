@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.backup.VaultBackupManager
 import com.example.core.crypto.CryptoEngine
+import com.example.core.crypto.EcdhKeyManager
 import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.media.SoundEmojiEngine
 import com.example.core.media.StickerProcessor
@@ -23,8 +24,9 @@ import com.example.data.local.PinCheckResult
 import com.example.data.local.VaultDatabase
 import com.example.data.local.VaultPreferences
 import com.example.data.local.VaultSecuritySettings
+import com.example.data.transport.FirebaseRtdbTransport
 import com.example.data.transport.LocalHybridRelayRepository
-import com.example.data.transport.LocalOnlyRealTimeTransport
+import com.example.data.transport.PeerPresence
 import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
@@ -118,18 +120,21 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val mediaStore = EncryptedMediaStore(application, cryptoEngine)
   private val personalVaultStore = PersonalVaultStore(application, cryptoEngine, mediaStore)
   private val preferences = VaultPreferences(application, cryptoEngine)
+  private val ecdhKeyManager = EcdhKeyManager(cryptoEngine, preferences)
   private val relayRepository = LocalHybridRelayRepository(vaultDao)
-  private val realTimeTransport = LocalOnlyRealTimeTransport(application, relayRepository)
+  private val rtdbTransport = FirebaseRtdbTransport(application, relayRepository)
   private val networkMonitor = NetworkMonitor(application)
   private val backupManager = VaultBackupManager(application, vaultDao, cryptoEngine, preferences)
   private val repository = VaultRepository(
     vaultDao = vaultDao,
     cryptoEngine = cryptoEngine,
+    ecdhKeyManager = ecdhKeyManager,
     mediaStore = mediaStore,
     personalVaultStore = personalVaultStore,
     preferences = preferences,
     relayRepository = relayRepository,
-    realTimeTransport = realTimeTransport,
+    rtdbTransport = rtdbTransport,
+    realTimeTransport = rtdbTransport,
     networkMonitor = networkMonitor,
     backupManager = backupManager
   )
@@ -140,6 +145,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecuritySettings())
 
   val connectionState: StateFlow<TransportConnectionState> = repository.connectionState
+  val peerPresenceMap: StateFlow<Map<String, PeerPresence>> = repository.peerPresenceMap
   val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
 
   val conversations: StateFlow<List<ConversationSummary>> = repository.visibleConversations
@@ -240,8 +246,40 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
+    observeIncomingRtdbEnvelopes()
     observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
+    viewModelScope.launch {
+      if (networkMonitor.isCurrentlyOnline()) {
+        val connected = repository.connectRtdbAndRegister()
+        if (connected) {
+          val flushed = repository.flushOfflineOutbox()
+          if (flushed > 0) _toastEvents.tryEmit("$flushed queued message(s) sent")
+          val schedSent = repository.dispatchDueScheduledMessages()
+          if (schedSent > 0) _toastEvents.tryEmit("$schedSent scheduled encrypted message sent")
+        }
+      }
+    }
+  }
+
+  private fun observeIncomingRtdbEnvelopes() {
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.incomingRtdbEnvelopes.collect { env ->
+        val notif = repository.processIncomingRtdbEnvelope(env)
+        if (notif != null && !_isDecoySession.value) {
+          val config = settings.value.stealthNotification
+          if (config.enabled) {
+            StealthNotificationHelper.showStealthNotification(
+              context = getApplication(),
+              config = config,
+              isPreview = false,
+              vibrationPattern = notif.vibrationPattern,
+              silent = notif.silent
+            )
+          }
+        }
+      }
+    }
   }
 
   private fun observeConnectivityForOutbox() {
@@ -250,6 +288,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         .drop(1)
         .filter { it }
         .collect {
+          if (!repository.isRtdbConnected()) {
+            repository.connectRtdbAndRegister()
+          }
           val flushed = repository.flushOfflineOutbox()
           if (flushed > 0) {
             _toastEvents.tryEmit("Back online · $flushed queued message(s) sent")
@@ -260,6 +301,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           }
         }
     }
+  }
+
+  fun observePeerPresence(peerVcId: String) {
+    repository.observePeerPresence(peerVcId)
+  }
+
+  fun stopObservingPeerPresence(peerVcId: String) {
+    repository.stopObservingPeerPresence(peerVcId)
   }
 
   private fun startBackgroundMaintenanceLoop() {
@@ -294,6 +343,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       suppressAutoLockUntilMs = 0L
       return
     }
+    repository.onAppBackgrounded()
     if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
       return
     }
@@ -306,6 +356,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppResumed() {
     suppressAutoLockUntilMs = 0L
+    repository.onAppForegrounded()
     val bgAt = backgroundedAtMs
     if (bgAt == 0L) return
     backgroundedAtMs = 0L
@@ -909,6 +960,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           ?: if (isVideo) "Could not encrypt video (${settings.value.maxMediaLimit.label} max)"
           else "Could not encrypt image (50 MB max)"
         _toastEvents.tryEmit(msg)
+      } else if (repository.isRtdbConnected()) {
+        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
       }
     }
   }
@@ -916,7 +969,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun sendCameraPhoto(contactId: String, bitmap: Bitmap, isViewOnce: Boolean) {
     viewModelScope.launch {
       val result = repository.sendCameraPhoto(contactId, bitmap, isViewOnce)
-      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt captured photo")
+      if (result.isFailure) {
+        _toastEvents.tryEmit("Could not encrypt captured photo")
+      } else if (repository.isRtdbConnected()) {
+        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
+      }
     }
   }
 
@@ -927,6 +984,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
           ?: "Could not encrypt audio (${settings.value.maxMediaLimit.label} max)"
         _toastEvents.tryEmit(msg)
+      } else if (repository.isRtdbConnected()) {
+        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
       }
     }
   }
@@ -938,6 +997,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
           ?: "Could not encrypt file (${settings.value.maxMediaLimit.label} max)"
         _toastEvents.tryEmit(msg)
+      } else if (repository.isRtdbConnected()) {
+        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
       }
     }
   }
@@ -1485,6 +1546,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     stopAmplitudePolling()
     stopPlaybackProgressPolling()
     discardVoicePreview()
+    rtdbTransport.goOfflinePresence()
+    rtdbTransport.detachAll()
     networkMonitor.unregister()
     voiceNoteManager.release()
     soundEmojiEngine.release()

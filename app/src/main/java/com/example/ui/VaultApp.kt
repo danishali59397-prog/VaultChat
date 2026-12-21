@@ -20,6 +20,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,6 +101,7 @@ fun VaultApp(
     val statusUpdates by viewModel.statusUpdates.collectAsStateWithLifecycle()
     val relayQueueCount by viewModel.relayQueueCount.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val peerPresenceMap by viewModel.peerPresenceMap.collectAsStateWithLifecycle()
     val voluntaryMood by viewModel.voluntaryMood.collectAsStateWithLifecycle()
     val customStickers by viewModel.customStickers.collectAsStateWithLifecycle()
     val globalChatTheme by viewModel.globalChatTheme.collectAsStateWithLifecycle()
@@ -542,12 +544,26 @@ fun VaultApp(
 
                   val shownProfileContact = if (isDecoySession) null else contact
                   val shownProfileMessages = if (isDecoySession) emptyList() else allMessages
+                  val shownPeerPresence = if (isDecoySession) null else peerPresenceMap[contactId.uppercase()]
+
+                  DisposableEffect(contactId, isDecoySession) {
+                    if (!isDecoySession && contactId.isNotBlank()) {
+                      viewModel.observePeerPresence(contactId)
+                    }
+                    onDispose {
+                      if (contactId.isNotBlank()) {
+                        viewModel.stopObservingPeerPresence(contactId)
+                      }
+                    }
+                  }
 
                   ContactProfileScreen(
                     contact = shownProfileContact,
                     messages = shownProfileMessages,
                     chatTheme = chatTheme,
                     playingMessageId = playingMessageId,
+                    connectionState = connectionState,
+                    peerPresence = shownPeerPresence,
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
                     onBack = { navController.popBackStack() },
                     onUpdateAlias = { alias -> viewModel.updateContactAlias(contactId, alias) },

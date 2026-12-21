@@ -380,7 +380,7 @@ fun ContactsScreen(
                   formError = null
                   onOpenChat(created.vaultId)
                 } else {
-                  formError = idExistsText
+                  formError = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: idExistsText
                 }
               }
             },

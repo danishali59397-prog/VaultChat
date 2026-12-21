@@ -14,9 +14,9 @@ import kotlinx.coroutines.flow.emptyFlow
  * Never claims live network connectivity when Firebase is unconfigured.
  */
 enum class TransportConnectionState(val badgeLabel: String, val isLive: Boolean) {
-  LOCAL_ONLY("LOCAL ONLY (Connect Firebase)", false),
-  CONNECTING("CONNECTING…", false),
-  CONNECTED_E2EE("E2EE CONNECTED", true)
+  LOCAL_ONLY("Local-Only", false),
+  CONNECTING("Connecting…", false),
+  CONNECTED_E2EE("Online", true)
 }
 
 /**

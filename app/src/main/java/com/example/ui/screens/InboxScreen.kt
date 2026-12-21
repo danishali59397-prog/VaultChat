@@ -410,16 +410,23 @@ fun InboxScreen(
       containerColor = palette.surfaceElevated,
       title = {
         Text(
-          if (connectionState.isLive) "E2EE Relay Connected" else "Connect Firebase (Spark Tier)",
+          when (connectionState) {
+            TransportConnectionState.CONNECTED_E2EE -> "Live E2EE Relay Online"
+            TransportConnectionState.CONNECTING -> "Connecting to Relay…"
+            TransportConnectionState.LOCAL_ONLY -> "Local-Only Mode"
+          },
           color = TextPrimary
         )
       },
       text = {
         Text(
-          text = if (connectionState.isLive) {
-            "Firebase configuration detected. Outgoing messages and 24h statuses are strictly AES-256-GCM encrypted client-side before dispatch."
-          } else {
-            "VaultChat is currently running locally with zero network tracking. To chat between two Android phones over the internet for free, add your Firebase Spark-tier google-services.json and follow FIREBASE_SETUP.md."
+          text = when (connectionState) {
+            TransportConnectionState.CONNECTED_E2EE ->
+              "Connected to Firebase Realtime Database with Anonymous Auth. Messages and control events are encrypted end-to-end with ECDH P-256 + AES-256-GCM before leaving this device, and deleted from the cloud inbox immediately on delivery."
+            TransportConnectionState.CONNECTING ->
+              "Establishing an anonymous session with the E2EE relay. Messages sent right now stay safely queued locally and send automatically once connected."
+            TransportConnectionState.LOCAL_ONLY ->
+              "Currently offline or local-only. All messages stay encrypted on this device with AndroidKeyStore AES-256-GCM and sync automatically once back online."
           },
           style = MaterialTheme.typography.bodySmall,
           color = TextSecondary

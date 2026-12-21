@@ -69,11 +69,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.security.VaultHaptics
+import com.example.data.transport.PeerPresence
+import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.ChatMessage
 import com.example.domain.model.ChatThemeConfig
@@ -103,6 +106,8 @@ fun ContactProfileScreen(
   messages: List<ChatMessage>,
   chatTheme: ChatThemeConfig,
   playingMessageId: String?,
+  connectionState: TransportConnectionState = TransportConnectionState.LOCAL_ONLY,
+  peerPresence: PeerPresence? = null,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   onBack: () -> Unit,
   onUpdateAlias: (String) -> Unit,
@@ -175,8 +180,39 @@ fun ContactProfileScreen(
         Text(
           text = "Contact Profile",
           style = MaterialTheme.typography.titleLarge,
-          color = TextPrimary
+          color = TextPrimary,
+          modifier = Modifier.weight(1f)
         )
+        val badgeTint = if (connectionState.isLive) VaultEmerald else VaultAmber
+        Surface(
+          shape = CircleShape,
+          color = badgeTint.copy(alpha = 0.12f),
+          border = BorderStroke(0.75.dp, badgeTint.copy(alpha = 0.42f)),
+          modifier = Modifier
+            .padding(end = 8.dp)
+            .testTag("profile_connection_badge")
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Box(
+              modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(badgeTint)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+              text = connectionState.badgeLabel,
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.SemiBold
+              ),
+              color = badgeTint
+            )
+          }
+        }
       }
     }
 
@@ -254,6 +290,35 @@ fun ContactProfileScreen(
                   contentDescription = "Copy Vault ID",
                   tint = TextSecondary,
                   modifier = Modifier.size(14.dp)
+                )
+              }
+            }
+            if (peerPresence != null) {
+              Spacer(modifier = Modifier.height(6.dp))
+              val locale = LocalLocale.current.platformLocale
+              val presenceLabel = when {
+                peerPresence.online -> "Peer online now"
+                peerPresence.lastSeenMs > 0L -> "Last seen ${
+                  SimpleDateFormat("MMM d · HH:mm", locale).format(Date(peerPresence.lastSeenMs))
+                }"
+                else -> "Peer offline"
+              }
+              val pColor = if (peerPresence.online) VaultEmerald else TextTertiary
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.testTag("profile_peer_presence")
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(pColor)
+                )
+                Text(
+                  text = presenceLabel,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = pColor
                 )
               }
             }

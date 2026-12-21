@@ -113,9 +113,9 @@ dependencies {
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
+  // Firebase Auth (Anonymous) and Realtime Database for live E2EE relay (initialized manually via FirebaseConfig.kt)
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.database)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
