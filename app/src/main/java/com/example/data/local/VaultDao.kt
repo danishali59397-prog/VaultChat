@@ -102,6 +102,9 @@ interface VaultDao {
   @Query("SELECT mediaBlobName FROM messages WHERE contactId = :contactId AND mediaBlobName IS NOT NULL")
   suspend fun getMediaBlobsForContact(contactId: String): List<String>
 
+  @Query("SELECT COUNT(*) FROM messages WHERE mediaBlobName = :blobName")
+  suspend fun countMessagesReferencingBlob(blobName: String): Int
+
   @Query("SELECT mediaBlobName FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs AND mediaBlobName IS NOT NULL")
   suspend fun getExpiredMediaBlobs(nowMs: Long): List<String>
 

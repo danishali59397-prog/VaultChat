@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -23,6 +24,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.vaultDataStore by preferencesDataStore(name = "vaultchat_prefs")
+
+enum class MediaSizeLimit(val mb: Int, val label: String) {
+  LIMIT_100_MB(100, "100 MB"),
+  LIMIT_500_MB(500, "500 MB"),
+  LIMIT_1_GB(1024, "1 GB");
+
+  val bytes: Long get() = mb.toLong() * 1024L * 1024L
+
+  companion object {
+    fun fromMb(value: Int?): MediaSizeLimit = entries.firstOrNull { it.mb == value } ?: LIMIT_500_MB
+  }
+}
 
 data class VaultSecuritySettings(
   val vaultId: String = "",
@@ -47,7 +60,9 @@ data class VaultSecuritySettings(
   val panicWipeEnabled: Boolean = false,
   val hasPanicCode: Boolean = false,
   val stealthNotification: StealthNotificationConfig = StealthNotificationConfig(),
-  val dataSaverEnabled: Boolean = false
+  val dataSaverEnabled: Boolean = false,
+  val sendOriginalImages: Boolean = false,
+  val maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB
 )
 
 enum class PinCheckResult {
@@ -94,6 +109,8 @@ class VaultPreferences(
     val PANIC_HASH = stringPreferencesKey("panic_hash")
     val STEALTH_NOTIF_ENC = stringPreferencesKey("stealth_notif_enc")
     val DATA_SAVER_ENABLED = booleanPreferencesKey("data_saver_enabled")
+    val SEND_ORIGINAL_IMAGES = booleanPreferencesKey("send_original_images")
+    val MAX_MEDIA_LIMIT_MB = intPreferencesKey("max_media_limit_mb")
     fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
 
@@ -130,7 +147,9 @@ class VaultPreferences(
         val raw = cryptoEngine.decryptText(enc, "stealth_notif").getOrNull()
         StealthNotificationConfig.fromJson(raw)
       } ?: StealthNotificationConfig(),
-      dataSaverEnabled = prefs[Keys.DATA_SAVER_ENABLED] ?: false
+      dataSaverEnabled = prefs[Keys.DATA_SAVER_ENABLED] ?: false,
+      sendOriginalImages = prefs[Keys.SEND_ORIGINAL_IMAGES] ?: false,
+      maxMediaLimit = MediaSizeLimit.fromMb(prefs[Keys.MAX_MEDIA_LIMIT_MB])
     )
   }
 
@@ -333,6 +352,14 @@ class VaultPreferences(
 
   suspend fun setDataSaverEnabled(enabled: Boolean) {
     context.vaultDataStore.edit { it[Keys.DATA_SAVER_ENABLED] = enabled }
+  }
+
+  suspend fun setSendOriginalImages(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.SEND_ORIGINAL_IMAGES] = enabled }
+  }
+
+  suspend fun setMaxMediaLimit(limit: MediaSizeLimit) {
+    context.vaultDataStore.edit { it[Keys.MAX_MEDIA_LIMIT_MB] = limit.mb }
   }
 
   suspend fun setThemePreset(preset: VaultThemePreset) {

@@ -26,12 +26,16 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DataSaverOn
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.SdStorage
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.media.LocalSafeMediaPicker
 import com.example.core.media.rememberSafeMediaPicker
+import com.example.data.local.MediaSizeLimit
 import com.example.domain.model.ChatStorageSummary
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.VaultBadge
@@ -79,8 +84,13 @@ import java.util.Locale
 fun StorageDataScreen(
   summaries: List<ChatStorageSummary>,
   dataSaverEnabled: Boolean,
+  sendOriginalImages: Boolean = false,
+  maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB,
+  availableFreeBytes: Long = 0L,
   onRefresh: () -> Unit,
   onToggleDataSaver: (Boolean) -> Unit,
+  onToggleSendOriginalImages: (Boolean) -> Unit = {},
+  onSelectMaxMediaLimit: (MediaSizeLimit) -> Unit = {},
   onClearChatMediaOnly: (String, String) -> Unit,
   onExportBackup: (Uri, String, (Boolean) -> Unit) -> Unit,
   onRestoreBackup: (Uri, String, (Boolean) -> Unit) -> Unit,
@@ -187,7 +197,13 @@ fun StorageDataScreen(
               )
             }
             Text(
-              text = "All outgoing photos auto-compress to lightweight WebP before AES-256-GCM encryption to save space & RAM.",
+              text = buildString {
+                append("Chunked AES-256-GCM streaming (512 KB chunks) keeps RAM tiny for large videos & files.")
+                if (availableFreeBytes > 0L && availableFreeBytes != Long.MAX_VALUE) {
+                  val freeGb = availableFreeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)
+                  append(String.format(Locale.US, " Free device space: %.2f GB.", freeGb))
+                }
+              },
               style = MaterialTheme.typography.bodySmall,
               color = TextTertiary
             )
@@ -220,6 +236,87 @@ fun StorageDataScreen(
               colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultEmerald),
               modifier = Modifier.testTag("data_saver_switch")
             )
+          }
+        }
+      }
+
+      // Image Quality toggle (Original up to 50 MB vs Compressed WebP)
+      item(key = "image_quality") {
+        ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Icon(Icons.Rounded.HighQuality, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+              Text(
+                if (sendOriginalImages) "Original / High Quality Images" else "Compressed Images (Data Saver)",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+              )
+              Text(
+                if (sendOriginalImages) "Stream original photos up to 50 MB with no recompression"
+                else "Downsample & compress outgoing photos to lightweight WebP",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextTertiary
+              )
+            }
+            Switch(
+              checked = sendOriginalImages,
+              onCheckedChange = onToggleSendOriginalImages,
+              colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+              modifier = Modifier.testTag("send_original_images_switch")
+            )
+          }
+        }
+      }
+
+      // Max Video / Audio / File Size Limit selector (100 MB, 500 MB, 1 GB)
+      item(key = "max_media_limit") {
+        ObsidianGlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.SdStorage, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(22.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text("Max Video / Audio / File Size", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text(
+                  "Current limit: ${maxMediaLimit.label} · Personal Vault checks free disk space (512 MB buffer)",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextTertiary
+                )
+              }
+            }
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              MediaSizeLimit.entries.forEach { limit ->
+                val selected = maxMediaLimit == limit
+                FilterChip(
+                  selected = selected,
+                  onClick = { onSelectMaxMediaLimit(limit) },
+                  label = { Text(limit.label, maxLines = 1) },
+                  colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = palette.accent.copy(alpha = 0.22f),
+                    selectedLabelColor = palette.accent,
+                    labelColor = TextSecondary
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("media_limit_${limit.mb}")
+                )
+              }
+            }
           }
         }
       }

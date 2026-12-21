@@ -67,7 +67,13 @@ class PersonalVaultStore(
     withContext(Dispatchers.IO) {
       runCatching {
         val itemId = UUID.randomUUID().toString()
-        val imported = mediaStore.importAndEncryptUri(uri, aadForMedia(itemId)).getOrThrow()
+        // No arbitrary file cap in Personal Vault; guard only via StatFs so >= 512 MB stays free
+        val imported = mediaStore.importAndEncryptUri(
+          uri = uri,
+          associatedId = aadForMedia(itemId),
+          maxBytes = null,
+          minFreeBytes = EncryptedMediaStore.PERSONAL_VAULT_MIN_FREE_BYTES
+        ).getOrThrow()
         val item = PersonalVaultMedia(
           id = itemId,
           blobName = imported.blobName,
@@ -89,6 +95,20 @@ class PersonalVaultStore(
     withContext(Dispatchers.IO) {
       mediaStore.readDecryptedBytes(item.blobName, aadForMedia(item.id))
     }
+
+  suspend fun decodeBitmap(
+    item: PersonalVaultMedia,
+    maxPx: Int,
+    preferredConfig: android.graphics.Bitmap.Config
+  ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    if (item.isVideo) return@withContext null
+    mediaStore.decodeDownsampledBitmap(
+      blobName = item.blobName,
+      associatedId = aadForMedia(item.id),
+      maxPx = maxPx,
+      preferredConfig = preferredConfig
+    )
+  }
 
   suspend fun deleteMedia(itemId: String) = withContext(Dispatchers.IO) {
     val targetBlob: String?

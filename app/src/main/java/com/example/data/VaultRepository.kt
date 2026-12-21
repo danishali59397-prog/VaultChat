@@ -6,6 +6,7 @@ import com.example.core.crypto.CryptoEngine
 import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.network.NetworkMonitor
 import com.example.data.local.ContactEntity
+import com.example.data.local.MediaSizeLimit
 import com.example.data.local.MessageEntity
 import com.example.data.local.PersonalVaultStore
 import com.example.data.local.PinCheckResult
@@ -514,35 +515,44 @@ class VaultRepository(
     val due = vaultDao.getDueScheduledMessages(now)
     if (due.isEmpty()) return@withContext 0
     val myVaultId = preferences.ensureVaultIdentity()
+    var sentCount = 0
     due.forEach { entity ->
-      val mode = TransportMode.fromName(entity.transportMode)
+      // Skip if deleted locally ("Delete for Me" / "Delete for Everyone") since snapshot was read
+      val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
+      if (!fresh.isScheduledPending || fresh.isDeleted) return@forEach
+      val mode = TransportMode.fromName(fresh.transportMode)
       val outcome = if (realTimeTransport.isCloudConfigured) {
         realTimeTransport.sendEnvelope(
           EncryptedPacket(
-            packetId = entity.id,
+            packetId = fresh.id,
             senderVaultId = myVaultId,
-            recipientVaultId = entity.contactId,
-            ciphertextEnvelope = entity.encryptedBody,
-            messageType = MessageType.fromName(entity.messageType),
+            recipientVaultId = fresh.contactId,
+            ciphertextEnvelope = fresh.encryptedBody,
+            messageType = MessageType.fromName(fresh.messageType),
             createdAt = now
           )
         )
       } else {
         relayRepository.dispatchEncryptedPacket(
           packet = EncryptedPacket(
-            packetId = entity.id,
+            packetId = fresh.id,
             senderVaultId = myVaultId,
-            recipientVaultId = entity.contactId,
-            ciphertextEnvelope = entity.encryptedBody,
-            messageType = MessageType.fromName(entity.messageType),
+            recipientVaultId = fresh.contactId,
+            ciphertextEnvelope = fresh.encryptedBody,
+            messageType = MessageType.fromName(fresh.messageType),
             createdAt = now
           ),
           preferredMode = mode
         )
       }
-      vaultDao.markScheduledSent(entity.id, now, outcome.deliveryState.name)
+      if (vaultDao.getMessageById(fresh.id) != null) {
+        vaultDao.markScheduledSent(fresh.id, now, outcome.deliveryState.name)
+        sentCount++
+      } else {
+        vaultDao.deleteRelayBlob(fresh.id)
+      }
     }
-    due.size
+    sentCount
   }
 
   suspend fun flushOfflineOutbox(): Int = withContext(Dispatchers.IO) {
@@ -550,24 +560,33 @@ class VaultRepository(
     val queued = vaultDao.getOfflineQueuedMessages()
     if (queued.isEmpty()) return@withContext 0
     val myVaultId = preferences.ensureVaultIdentity()
+    var flushedCount = 0
     queued.forEach { entity ->
-      val mode = TransportMode.fromName(entity.transportMode)
+      // Skip if deleted locally ("Delete for Me" / "Delete for Everyone") since snapshot was read
+      val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
+      if (!fresh.isQueuedOffline || fresh.isDeleted) return@forEach
+      val mode = TransportMode.fromName(fresh.transportMode)
       val packet = EncryptedPacket(
-        packetId = entity.id,
+        packetId = fresh.id,
         senderVaultId = myVaultId,
-        recipientVaultId = entity.contactId,
-        ciphertextEnvelope = entity.encryptedBody,
-        messageType = MessageType.fromName(entity.messageType),
-        createdAt = entity.createdAt
+        recipientVaultId = fresh.contactId,
+        ciphertextEnvelope = fresh.encryptedBody,
+        messageType = MessageType.fromName(fresh.messageType),
+        createdAt = fresh.createdAt
       )
       val outcome = if (realTimeTransport.isCloudConfigured) {
         realTimeTransport.sendEnvelope(packet)
       } else {
         relayRepository.dispatchEncryptedPacket(packet = packet, preferredMode = mode)
       }
-      vaultDao.markOfflineQueuedSent(entity.id, outcome.deliveryState.name)
+      if (vaultDao.getMessageById(fresh.id) != null) {
+        vaultDao.markOfflineQueuedSent(fresh.id, outcome.deliveryState.name)
+        flushedCount++
+      } else {
+        vaultDao.deleteRelayBlob(fresh.id)
+      }
     }
-    queued.size
+    flushedCount
   }
 
   suspend fun toggleReaction(messageId: String, emoji: String) = withContext(Dispatchers.IO) {
@@ -605,30 +624,65 @@ class VaultRepository(
       }
     }
 
+  private suspend fun shredIfUnreferenced(blobName: String?) {
+    if (blobName.isNullOrBlank()) return
+    if (vaultDao.countMessagesReferencingBlob(blobName) == 0) {
+      mediaStore.shredBlob(blobName)
+    }
+  }
+
+  suspend fun deleteMessageForMe(messageId: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val entity = vaultDao.getMessageById(messageId) ?: return@runCatching
+        val blobName = entity.mediaBlobName
+        // Cancel any pending blind relay blob / offline outbox / scheduled dispatch by deleting row + relay blob
+        vaultDao.deleteRelayBlob(messageId)
+        vaultDao.deleteMessageById(messageId)
+        shredIfUnreferenced(blobName)
+      }
+    }
+
+  suspend fun batchDeleteMessagesForMe(ids: List<String>): Int = withContext(Dispatchers.IO) {
+    var removed = 0
+    val candidateBlobs = mutableSetOf<String>()
+    ids.distinct().forEach { id ->
+      val entity = vaultDao.getMessageById(id) ?: return@forEach
+      entity.mediaBlobName?.takeIf { it.isNotBlank() }?.let { candidateBlobs.add(it) }
+      vaultDao.deleteRelayBlob(id)
+      vaultDao.deleteMessageById(id)
+      removed++
+    }
+    candidateBlobs.forEach { shredIfUnreferenced(it) }
+    removed
+  }
+
   suspend fun deleteMessageForEveryone(messageId: String): Result<Unit> =
     withContext(Dispatchers.IO) {
       runCatching {
         val entity = vaultDao.getMessageById(messageId) ?: error("Message not found")
         require(entity.isOutgoing && !entity.isDeleted) { "Only your active messages can be deleted" }
-        mediaStore.shredBlob(entity.mediaBlobName)
+        val blobName = entity.mediaBlobName
+        vaultDao.deleteRelayBlob(messageId)
         val enc = cryptoEngine.encryptText("This message was deleted", aadForMessage(messageId))
         vaultDao.markMessageDeleted(messageId, enc)
+        shredIfUnreferenced(blobName)
       }
     }
 
   suspend fun batchDeleteMessages(ids: List<String>): Int = withContext(Dispatchers.IO) {
     var removed = 0
-    ids.forEach { id ->
+    val candidateBlobs = mutableSetOf<String>()
+    ids.distinct().forEach { id ->
       val entity = vaultDao.getMessageById(id) ?: return@forEach
-      mediaStore.shredBlob(entity.mediaBlobName)
-      if (entity.isOutgoing && !entity.isDeleted) {
-        val enc = cryptoEngine.encryptText("This message was deleted", aadForMessage(id))
-        vaultDao.markMessageDeleted(id, enc)
-      } else {
-        vaultDao.deleteMessageById(id)
-      }
+      if (!entity.isOutgoing || entity.isDeleted) return@forEach
+      entity.mediaBlobName?.takeIf { it.isNotBlank() }?.let { candidateBlobs.add(it) }
+      vaultDao.deleteRelayBlob(id)
+      val enc = cryptoEngine.encryptText("This message was deleted", aadForMessage(id))
+      vaultDao.markMessageDeleted(id, enc)
       removed++
     }
+    candidateBlobs.forEach { shredIfUnreferenced(it) }
     removed
   }
 
@@ -683,10 +737,12 @@ class VaultRepository(
           MessageType.PHOTO, MessageType.VIDEO, MessageType.AUDIO, MessageType.FILE, MessageType.VOICE -> {
             val srcBlob = src.mediaBlobName
             if (srcBlob != null && !src.isViewOnce && !src.isConsumed) {
-              val bytes = mediaStore.readDecryptedBytes(srcBlob, aadForMessage(src.id)).getOrNull() ?: return@forEach
               val newId = UUID.randomUUID().toString()
-              val newBlob = mediaStore.saveEncryptedBytes(bytes, aadForMessage(newId))
-              bytes.fill(0)
+              val newBlob = mediaStore.copyAndReencryptBlob(
+                srcBlobName = srcBlob,
+                srcAssociatedId = aadForMessage(src.id),
+                dstAssociatedId = aadForMessage(newId)
+              ).getOrNull() ?: return@forEach
               persistAndDispatch(
                 contactId = targetContactId,
                 messageType = src.type,
@@ -956,10 +1012,20 @@ class VaultRepository(
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
+      val prefs = preferences.settingsFlow.first()
       val imported = if (isVideo) {
-        mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+        mediaStore.importAndEncryptUri(
+          uri = uri,
+          associatedId = aadForMessage(messageId),
+          maxBytes = prefs.maxMediaLimit.bytes,
+          minFreeBytes = EncryptedMediaStore.CHAT_MIN_FREE_BYTES
+        ).getOrThrow()
       } else {
-        mediaStore.importAndCompressImageUri(uri, aadForMessage(messageId)).getOrThrow()
+        mediaStore.importAndCompressImageUri(
+          uri = uri,
+          associatedId = aadForMessage(messageId),
+          sendOriginal = prefs.sendOriginalImages
+        ).getOrThrow()
       }
       val msgType = if (isVideo) MessageType.VIDEO else MessageType.PHOTO
       val caption = when {
@@ -1015,7 +1081,13 @@ class VaultRepository(
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
-      val imported = mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      val prefs = preferences.settingsFlow.first()
+      val imported = mediaStore.importAndEncryptUri(
+        uri = uri,
+        associatedId = aadForMessage(messageId),
+        maxBytes = prefs.maxMediaLimit.bytes,
+        minFreeBytes = EncryptedMediaStore.CHAT_MIN_FREE_BYTES
+      ).getOrThrow()
       val meta = AttachmentFileMeta(
         name = imported.displayName,
         sizeBytes = imported.sizeBytes,
@@ -1043,7 +1115,13 @@ class VaultRepository(
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
-      val imported = mediaStore.importAndEncryptUri(uri, aadForMessage(messageId)).getOrThrow()
+      val prefs = preferences.settingsFlow.first()
+      val imported = mediaStore.importAndEncryptUri(
+        uri = uri,
+        associatedId = aadForMessage(messageId),
+        maxBytes = prefs.maxMediaLimit.bytes,
+        minFreeBytes = EncryptedMediaStore.CHAT_MIN_FREE_BYTES
+      ).getOrThrow()
       val meta = AttachmentFileMeta(
         name = imported.displayName,
         sizeBytes = imported.sizeBytes,
@@ -1344,6 +1422,9 @@ class VaultRepository(
   suspend fun setBiometricEnabled(enabled: Boolean) = preferences.setBiometricEnabled(enabled)
   suspend fun setSilentSoundEmojis(silent: Boolean) = preferences.setSilentSoundEmojis(silent)
   suspend fun setDataSaverEnabled(enabled: Boolean) = preferences.setDataSaverEnabled(enabled)
+  suspend fun setSendOriginalImages(enabled: Boolean) = preferences.setSendOriginalImages(enabled)
+  suspend fun setMaxMediaLimit(limit: MediaSizeLimit) = preferences.setMaxMediaLimit(limit)
+  fun availableFreeStorageBytes(): Long = mediaStore.availableStorageBytes()
   suspend fun setThemePreset(preset: VaultThemePreset) = preferences.setThemePreset(preset)
   suspend fun setBubbleAccent(accent: BubbleAccentPreset) = preferences.setBubbleAccent(accent)
   suspend fun setDisguiseMode(mode: AppDisguiseMode) = preferences.setDisguiseMode(mode)
@@ -1402,10 +1483,25 @@ class VaultRepository(
   suspend fun restoreBackup(sourceUri: Uri, password: String): Result<VaultBackupManager.RestoreStats> =
     backupManager.restoreBackupFromUri(sourceUri, password)
 
+  suspend fun decodeMessageBitmap(
+    message: ChatMessage,
+    maxPx: Int,
+    preferredConfig: android.graphics.Bitmap.Config
+  ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    if (message.isConsumed || message.type == MessageType.VIDEO) return@withContext null
+    val blob = message.mediaBlobName ?: return@withContext null
+    mediaStore.decodeDownsampledBitmap(blob, aadForMessage(message.id), maxPx, preferredConfig)
+  }
+
   suspend fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean): Result<PersonalVaultMedia> =
     personalVaultStore.importMedia(uri, isVideo)
   suspend fun readPersonalVaultMediaBytes(item: PersonalVaultMedia): Result<ByteArray> =
     personalVaultStore.readMediaBytes(item)
+  suspend fun decodePersonalVaultBitmap(
+    item: PersonalVaultMedia,
+    maxPx: Int,
+    preferredConfig: android.graphics.Bitmap.Config
+  ): android.graphics.Bitmap? = personalVaultStore.decodeBitmap(item, maxPx, preferredConfig)
   suspend fun deletePersonalVaultMedia(itemId: String) = personalVaultStore.deleteMedia(itemId)
   suspend fun upsertPersonalVaultNote(existingId: String?, title: String, body: String): PersonalVaultNote =
     personalVaultStore.upsertNote(existingId, title, body)

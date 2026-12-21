@@ -111,6 +111,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -243,6 +245,9 @@ fun ChatDetailScreen(
   playbackProgress: Float = 0f,
   voiceSpeed: VoiceSpeed,
   silentSoundEmojis: Boolean,
+  sendOriginalImages: Boolean = false,
+  maxMediaLimitLabel: String = "500 MB",
+  onToggleSendOriginalImages: (Boolean) -> Unit = {},
   isOnline: Boolean = true,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
@@ -263,7 +268,9 @@ fun ChatDetailScreen(
   onSendText: (String, String?, String?, Boolean) -> Unit,
   onScheduleText: (String, Long, String?, String?) -> Unit,
   onEditMessage: (String, String) -> Unit,
+  onDeleteMessageForMe: (String) -> Unit = {},
   onDeleteMessageForEveryone: (String) -> Unit,
+  onBatchDeleteMessagesForMe: (List<String>) -> Unit = {},
   onBatchDeleteMessages: (List<String>) -> Unit = {},
   onBatchStarMessages: (List<String>, Boolean) -> Unit = { _, _ -> },
   onForwardMessages: (String, String, List<ChatMessage>) -> Unit = { _, _, _ -> },
@@ -324,6 +331,7 @@ fun ChatDetailScreen(
   var showBucketListDialog by remember { mutableStateOf(false) }
   var showSendOptionsMenu by remember { mutableStateOf(false) }
   var showForwardDialog by remember { mutableStateOf(false) }
+  var showBatchDeleteDialog by remember { mutableStateOf(false) }
   var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
   var editingTarget by remember { mutableStateOf<ChatMessage?>(null) }
   var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
@@ -396,6 +404,31 @@ fun ChatDetailScreen(
       val msgIdx = searchMatches[searchMatchIndex.coerceIn(0, searchMatches.lastIndex)]
       val headerOffset = if (hasOlderMessages) 2 else 1
       listState.animateScrollToItem(msgIdx + headerOffset)
+    } else if (searchMatches.isEmpty()) {
+      searchMatchIndex = 0
+    }
+  }
+
+  LaunchedEffect(messages) {
+    val activeIds = messages.mapTo(mutableSetOf()) { it.id }
+    if (selectedMessageIds.isNotEmpty()) {
+      val pruned = selectedMessageIds.intersect(activeIds)
+      if (pruned.size != selectedMessageIds.size) {
+        selectedMessageIds = pruned
+        if (pruned.isEmpty()) showBatchDeleteDialog = false
+      }
+    }
+    if (replyTarget != null && replyTarget?.id !in activeIds) {
+      replyTarget = null
+    }
+    if (actionTarget != null && actionTarget?.id !in activeIds) {
+      actionTarget = null
+    }
+    if (editingTarget != null && editingTarget?.id !in activeIds) {
+      editingTarget = null
+    }
+    if (activeViewOnceMessage != null && activeViewOnceMessage?.id !in activeIds) {
+      activeViewOnceMessage = null
     }
   }
 
@@ -620,11 +653,7 @@ fun ChatDetailScreen(
               Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = "Forward selected", tint = palette.accent)
             }
             IconButton(
-              onClick = {
-                val ids = selectedMessageIds.toList()
-                selectedMessageIds = emptySet()
-                onBatchDeleteMessages(ids)
-              },
+              onClick = { showBatchDeleteDialog = true },
               modifier = Modifier.testTag("multiselect_delete")
             ) {
               Icon(Icons.Rounded.DeleteForever, contentDescription = "Delete selected", tint = VaultCrimson)
@@ -1794,10 +1823,25 @@ fun ChatDetailScreen(
               Text("Select Multiple", color = TextPrimary)
             }
           }
+          TextButton(
+            onClick = {
+              actionTarget = null
+              if (replyTarget?.id == msg.id) replyTarget = null
+              onDeleteMessageForMe(msg.id)
+            },
+            modifier = Modifier.fillMaxWidth().testTag("action_delete_for_me")
+          ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = VaultCrimson, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Delete for Me", color = VaultCrimson)
+            }
+          }
           if (msg.isOutgoing && !msg.isDeleted) {
             TextButton(
               onClick = {
                 actionTarget = null
+                if (replyTarget?.id == msg.id) replyTarget = null
                 onDeleteMessageForEveryone(msg.id)
               },
               modifier = Modifier.fillMaxWidth().testTag("action_delete_for_everyone")
@@ -1805,7 +1849,7 @@ fun ChatDetailScreen(
               Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = VaultCrimson, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(10.dp))
-                Text("Delete for everyone", color = VaultCrimson)
+                Text("Delete for Everyone", color = VaultCrimson)
               }
             }
           }
@@ -1814,6 +1858,70 @@ fun ChatDetailScreen(
       confirmButton = {
         TextButton(onClick = { actionTarget = null }) {
           Text("Close", color = TextSecondary)
+        }
+      }
+    )
+  }
+
+  // Multi-select Batch Delete Dialog ("Delete for Me" always; "Delete for Everyone" only if all selected are outgoing)
+  if (showBatchDeleteDialog && selectedMessageIds.isNotEmpty()) {
+    val selectedMessages = messages.filter { it.id in selectedMessageIds }
+    val canDeleteAllForEveryone = selectedMessages.isNotEmpty() && selectedMessages.all { it.isOutgoing && !it.isDeleted }
+    AlertDialog(
+      onDismissRequest = { showBatchDeleteDialog = false },
+      containerColor = palette.surfaceElevated,
+      title = {
+        Text(
+          text = "Delete ${selectedMessages.size} message(s)?",
+          color = TextPrimary
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "\"Delete for Me\" permanently removes the selected message(s) from this device only, with no placeholder and nothing sent to the peer.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+          )
+          TextButton(
+            onClick = {
+              val ids = selectedMessages.map { it.id }
+              if (replyTarget?.id in ids) replyTarget = null
+              showBatchDeleteDialog = false
+              selectedMessageIds = emptySet()
+              onBatchDeleteMessagesForMe(ids)
+            },
+            modifier = Modifier.fillMaxWidth().testTag("batch_delete_for_me")
+          ) {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = VaultCrimson, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(10.dp))
+              Text("Delete for Me", color = VaultCrimson)
+            }
+          }
+          if (canDeleteAllForEveryone) {
+            TextButton(
+              onClick = {
+                val ids = selectedMessages.map { it.id }
+                if (replyTarget?.id in ids) replyTarget = null
+                showBatchDeleteDialog = false
+                selectedMessageIds = emptySet()
+                onBatchDeleteMessages(ids)
+              },
+              modifier = Modifier.fillMaxWidth().testTag("batch_delete_for_everyone")
+            ) {
+              Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = VaultCrimson, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text("Delete for Everyone", color = VaultCrimson)
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showBatchDeleteDialog = false }) {
+          Text("Cancel", color = TextSecondary)
         }
       }
     )
@@ -1883,10 +1991,38 @@ fun ChatDetailScreen(
           style = MaterialTheme.typography.titleMedium,
           color = TextPrimary
         )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          FilterChip(
+            selected = !sendOriginalImages,
+            onClick = { onToggleSendOriginalImages(false) },
+            label = { Text("Compressed", maxLines = 1) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = VaultEmerald.copy(alpha = 0.22f),
+              selectedLabelColor = VaultEmerald,
+              labelColor = TextSecondary
+            ),
+            modifier = Modifier.weight(1f).height(48.dp).testTag("image_quality_compressed")
+          )
+          FilterChip(
+            selected = sendOriginalImages,
+            onClick = { onToggleSendOriginalImages(true) },
+            label = { Text("Original (50 MB)", maxLines = 1) },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = palette.accent.copy(alpha = 0.22f),
+              selectedLabelColor = palette.accent,
+              labelColor = TextSecondary
+            ),
+            modifier = Modifier.weight(1f).height(48.dp).testTag("image_quality_original")
+          )
+        }
         AttachmentOptionRow(
           icon = Icons.Rounded.Image,
           title = "Image (Gallery)",
-          subtitle = "Zero-permission Photo Picker · AES-256-GCM",
+          subtitle = if (sendOriginalImages) "Original quality up to 50 MB · chunked AES-256-GCM"
+          else "Compressed WebP (Data Saver) · saves space & RAM",
           tint = palette.accent,
           onClick = {
             onSuppressAutoLock()
@@ -1920,7 +2056,7 @@ fun ChatDetailScreen(
         AttachmentOptionRow(
           icon = Icons.Rounded.Videocam,
           title = "Video",
-          subtitle = "Encrypt video up to 16 MB",
+          subtitle = "Stream-encrypted up to $maxMediaLimitLabel",
           tint = VaultSlateBlue,
           onClick = {
             onSuppressAutoLock()
@@ -1932,7 +2068,7 @@ fun ChatDetailScreen(
         AttachmentOptionRow(
           icon = Icons.Rounded.AudioFile,
           title = "Audio / Music File",
-          subtitle = "Send MP3, M4A, WAV, or OGG encrypted",
+          subtitle = "MP3, M4A, WAV, OGG · up to $maxMediaLimitLabel",
           tint = VaultAmber,
           onClick = {
             onSuppressAutoLock()
@@ -1944,7 +2080,7 @@ fun ChatDetailScreen(
         AttachmentOptionRow(
           icon = Icons.Rounded.Description,
           title = "Document / Any File",
-          subtitle = "PDF, ZIP, docs — encrypted locally up to 16 MB",
+          subtitle = "PDF, ZIP, docs · stream-encrypted up to $maxMediaLimitLabel",
           tint = TextPrimary,
           onClick = {
             onSuppressAutoLock()

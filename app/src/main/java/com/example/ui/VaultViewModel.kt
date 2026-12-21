@@ -534,12 +534,42 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun deleteMessageForEveryone(messageId: String) {
+  private fun stopPlaybackIfDeleted(deletedIds: Set<String>) {
+    if (_playingMessageId.value in deletedIds) {
+      stopPlaybackProgressPolling()
+      voiceNoteManager.stopPlayback()
+      _playingMessageId.value = null
+      _playbackProgress.value = 0f
+    }
+  }
+
+  fun deleteMessageForMe(messageId: String) {
+    if (_isDecoySession.value) return
     viewModelScope.launch {
+      stopPlaybackIfDeleted(setOf(messageId))
+      decryptedBitmapCache.remove(messageId)
+      val res = repository.deleteMessageForMe(messageId)
+      if (res.isSuccess) {
+        refreshStorageBreakdown()
+        _toastEvents.tryEmit("Deleted for you")
+      } else {
+        _toastEvents.tryEmit("Could not delete message")
+      }
+    }
+  }
+
+  fun deleteMessageForEveryone(messageId: String) {
+    if (_isDecoySession.value) return
+    viewModelScope.launch {
+      stopPlaybackIfDeleted(setOf(messageId))
       decryptedBitmapCache.remove(messageId)
       val res = repository.deleteMessageForEveryone(messageId)
-      if (res.isSuccess) _toastEvents.tryEmit("Deleted for everyone")
-      else _toastEvents.tryEmit("Could not delete message")
+      if (res.isSuccess) {
+        refreshStorageBreakdown()
+        _toastEvents.tryEmit("Deleted for everyone")
+      } else {
+        _toastEvents.tryEmit("Could not delete message")
+      }
     }
   }
 
@@ -580,11 +610,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.deleteBucketListItem(contactId, itemId) }
   }
 
-  fun batchDeleteMessages(ids: List<String>) {
+  fun batchDeleteMessagesForMe(ids: List<String>) {
+    if (_isDecoySession.value || ids.isEmpty()) return
     viewModelScope.launch {
+      stopPlaybackIfDeleted(ids.toSet())
+      ids.forEach { decryptedBitmapCache.remove(it) }
+      val count = repository.batchDeleteMessagesForMe(ids)
+      refreshStorageBreakdown()
+      _toastEvents.tryEmit("Deleted $count message(s) for you")
+    }
+  }
+
+  fun batchDeleteMessages(ids: List<String>) {
+    if (_isDecoySession.value || ids.isEmpty()) return
+    viewModelScope.launch {
+      stopPlaybackIfDeleted(ids.toSet())
       ids.forEach { decryptedBitmapCache.remove(it) }
       val count = repository.batchDeleteMessages(ids)
-      _toastEvents.tryEmit("Deleted $count message(s)")
+      refreshStorageBreakdown()
+      _toastEvents.tryEmit("Deleted $count message(s) for everyone")
     }
   }
 
@@ -634,6 +678,25 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       _toastEvents.tryEmit(if (enabled) "Data Saver enabled on mobile data" else "Data Saver disabled")
     }
   }
+
+  fun setSendOriginalImages(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setSendOriginalImages(enabled)
+      _toastEvents.tryEmit(
+        if (enabled) "Sending Original / High Quality images (up to 50 MB)"
+        else "Sending Compressed images (Data Saver)"
+      )
+    }
+  }
+
+  fun setMaxMediaLimit(limit: com.example.data.local.MediaSizeLimit) {
+    viewModelScope.launch {
+      repository.setMaxMediaLimit(limit)
+      _toastEvents.tryEmit("Max media size limit set to ${limit.label}")
+    }
+  }
+
+  fun availableFreeStorageBytes(): Long = repository.availableFreeStorageBytes()
 
   fun exportVaultBackup(targetUri: Uri, password: String, onDone: (Boolean) -> Unit = {}) {
     viewModelScope.launch {
@@ -841,7 +904,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun sendMediaUri(contactId: String, uri: Uri, isVideo: Boolean, isViewOnce: Boolean) {
     viewModelScope.launch {
       val result = repository.sendMediaAttachment(contactId, uri, isVideo, isViewOnce)
-      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected media (16 MB max)")
+      if (result.isFailure) {
+        val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+          ?: if (isVideo) "Could not encrypt video (${settings.value.maxMediaLimit.label} max)"
+          else "Could not encrypt image (50 MB max)"
+        _toastEvents.tryEmit(msg)
+      }
     }
   }
 
@@ -855,14 +923,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun sendAudioUri(contactId: String, uri: Uri, isViewOnce: Boolean) {
     viewModelScope.launch {
       val result = repository.sendAudioAttachment(contactId, uri, isViewOnce)
-      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected audio (16 MB max)")
+      if (result.isFailure) {
+        val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+          ?: "Could not encrypt audio (${settings.value.maxMediaLimit.label} max)"
+        _toastEvents.tryEmit(msg)
+      }
     }
   }
 
   fun sendFileUri(contactId: String, uri: Uri) {
     viewModelScope.launch {
       val result = repository.sendFileAttachment(contactId, uri)
-      if (result.isFailure) _toastEvents.tryEmit("Could not encrypt selected file (16 MB max)")
+      if (result.isFailure) {
+        val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+          ?: "Could not encrypt file (${settings.value.maxMediaLimit.label} max)"
+        _toastEvents.tryEmit(msg)
+      }
     }
   }
 
@@ -1115,27 +1191,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   suspend fun loadDecryptedThumbnail(message: ChatMessage): Bitmap? = withContext(Dispatchers.IO) {
-    if (message.isConsumed) return@withContext null
+    if (message.isConsumed || message.type == com.example.domain.model.MessageType.VIDEO) {
+      return@withContext null
+    }
     if (!message.isViewOnce) {
       decryptedBitmapCache.get(message.id)?.let { return@withContext it }
     }
-    val bytes = repository.decryptMediaBytes(message).getOrNull() ?: return@withContext null
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val maxPx = if (message.isViewOnce) 960 else devicePerf.maxThumbnailPx
-    var inSample = 1
-    while (bounds.outWidth / inSample > maxPx || bounds.outHeight / inSample > maxPx) {
-      inSample *= 2
+    val preferredConfig = if (message.type != com.example.domain.model.MessageType.STICKER && !message.isViewOnce) {
+      Bitmap.Config.RGB_565
+    } else {
+      Bitmap.Config.ARGB_8888
     }
-    val opts = BitmapFactory.Options().apply {
-      inSampleSize = inSample
-      // RGB_565 uses 50% less RAM than ARGB_8888 for photo thumbnails
-      if (message.type != com.example.domain.model.MessageType.STICKER && !message.isViewOnce) {
-        inPreferredConfig = Bitmap.Config.RGB_565
-      }
-    }
-    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-    bytes.fill(0)
+    val bitmap = repository.decodeMessageBitmap(message, maxPx, preferredConfig)
     if (bitmap != null && !message.isViewOnce) {
       decryptedBitmapCache.put(message.id, bitmap)
     }
@@ -1326,7 +1394,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       if (res.isSuccess) {
         _toastEvents.tryEmit("Encrypted & added to Personal Vault")
       } else {
-        _toastEvents.tryEmit("Could not import item (16 MB max)")
+        val msg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+          ?: "Could not import item — check available device storage"
+        _toastEvents.tryEmit(msg)
       }
     }
   }
@@ -1341,24 +1411,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   suspend fun loadPersonalVaultBitmap(item: PersonalVaultMedia, fullRes: Boolean = false): Bitmap? =
     withContext(Dispatchers.IO) {
+      if (item.isVideo) return@withContext null
       val cacheKey = "pv:${item.id}"
       if (!fullRes) {
         decryptedBitmapCache.get(cacheKey)?.let { return@withContext it }
       }
-      val bytes = repository.readPersonalVaultMediaBytes(item).getOrNull() ?: return@withContext null
-      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
       val maxPx = if (fullRes) 1280 else devicePerf.maxThumbnailPx
-      var inSample = 1
-      while (bounds.outWidth / inSample > maxPx || bounds.outHeight / inSample > maxPx) {
-        inSample *= 2
-      }
-      val opts = BitmapFactory.Options().apply {
-        inSampleSize = inSample
-        if (!fullRes) inPreferredConfig = Bitmap.Config.RGB_565
-      }
-      val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-      bytes.fill(0)
+      val preferredConfig = if (!fullRes) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+      val bitmap = repository.decodePersonalVaultBitmap(item, maxPx, preferredConfig)
       if (bitmap != null && !fullRes) {
         decryptedBitmapCache.put(cacheKey, bitmap)
       }

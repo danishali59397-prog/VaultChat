@@ -378,8 +378,13 @@ fun VaultApp(
                   StorageDataScreen(
                     summaries = if (isDecoySession) emptyList() else storageSummaries,
                     dataSaverEnabled = settings.dataSaverEnabled,
+                    sendOriginalImages = settings.sendOriginalImages,
+                    maxMediaLimit = settings.maxMediaLimit,
+                    availableFreeBytes = remember(storageSummaries) { viewModel.availableFreeStorageBytes() },
                     onRefresh = viewModel::refreshStorageBreakdown,
                     onToggleDataSaver = viewModel::setDataSaverEnabled,
+                    onToggleSendOriginalImages = viewModel::setSendOriginalImages,
+                    onSelectMaxMediaLimit = viewModel::setMaxMediaLimit,
                     onClearChatMediaOnly = viewModel::clearChatMediaOnly,
                     onExportBackup = viewModel::exportVaultBackup,
                     onRestoreBackup = viewModel::restoreVaultBackup,
@@ -408,17 +413,21 @@ fun VaultApp(
                   val chatTheme by viewModel.observeChatTheme(contactId)
                     .collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
 
-                  LaunchedEffect(contactId, messages.size) {
-                    viewModel.markThreadReadLocally(contactId)
+                  val shownChatContact = if (isDecoySession) null else contact
+                  val shownChatMessages = if (isDecoySession) emptyList() else messages
+                  val shownTotalCount = if (isDecoySession) 0 else totalCount
+
+                  LaunchedEffect(contactId, shownChatMessages.size, isDecoySession) {
+                    if (!isDecoySession) viewModel.markThreadReadLocally(contactId)
                   }
 
                   ChatDetailScreen(
-                    contact = contact,
+                    contact = shownChatContact,
                     allContacts = shownContacts,
-                    messages = messages,
-                    hasOlderMessages = totalCount > messages.size,
+                    messages = shownChatMessages,
+                    hasOlderMessages = shownTotalCount > shownChatMessages.size,
                     chatTheme = chatTheme,
-                    customStickers = customStickers,
+                    customStickers = if (isDecoySession) emptyList() else customStickers,
                     voluntaryMood = voluntaryMood,
                     isRecordingVoice = isRecordingVoice,
                     isVoiceLocked = isVoiceLocked,
@@ -430,6 +439,9 @@ fun VaultApp(
                     playbackProgress = playbackProgress,
                     voiceSpeed = voiceSpeed,
                     silentSoundEmojis = settings.silentSoundEmojis,
+                    sendOriginalImages = settings.sendOriginalImages,
+                    maxMediaLimitLabel = settings.maxMediaLimit.label,
+                    onToggleSendOriginalImages = viewModel::setSendOriginalImages,
                     isOnline = isOnline,
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
                     loadWallpaperBitmap = { blob -> viewModel.loadWallpaperBitmap(contactId, blob) },
@@ -458,7 +470,9 @@ fun VaultApp(
                       viewModel.scheduleTextMessage(contactId, text, whenMs, rId, rText)
                     },
                     onEditMessage = viewModel::editTextMessage,
+                    onDeleteMessageForMe = viewModel::deleteMessageForMe,
                     onDeleteMessageForEveryone = viewModel::deleteMessageForEveryone,
+                    onBatchDeleteMessagesForMe = viewModel::batchDeleteMessagesForMe,
                     onBatchDeleteMessages = viewModel::batchDeleteMessages,
                     onBatchStarMessages = viewModel::batchStarMessages,
                     onForwardMessages = viewModel::forwardMessages,
@@ -526,9 +540,12 @@ fun VaultApp(
                   val chatTheme by viewModel.observeChatTheme(contactId)
                     .collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
 
+                  val shownProfileContact = if (isDecoySession) null else contact
+                  val shownProfileMessages = if (isDecoySession) emptyList() else allMessages
+
                   ContactProfileScreen(
-                    contact = contact,
-                    messages = allMessages,
+                    contact = shownProfileContact,
+                    messages = shownProfileMessages,
                     chatTheme = chatTheme,
                     playingMessageId = playingMessageId,
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,

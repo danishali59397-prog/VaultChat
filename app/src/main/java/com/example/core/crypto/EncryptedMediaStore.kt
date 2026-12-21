@@ -5,22 +5,28 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import android.provider.OpenableColumns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.security.SecureRandom
 import java.util.UUID
 
 /**
- * Encrypts photos, videos, and voice notes directly into opaque `.vcb` ciphertext blobs
- * inside app-private storage (`filesDir/vault_media/`). Zero plaintext media is ever stored on disk.
+ * Encrypts photos, videos, audio, and documents directly into opaque `.vcb` ciphertext blobs
+ * inside app-private storage (`filesDir/vault_media/`) using backward-compatible chunked
+ * AES-256-GCM streaming ("VCCH" v1, 512 KB chunks) so large files never load into RAM at once.
+ * Legacy "VCB1" single-blob containers remain readable seamlessly.
  */
 class EncryptedMediaStore(
   private val context: Context,
@@ -44,110 +50,204 @@ class EncryptedMediaStore(
     return target
   }
 
-  suspend fun saveEncryptedBytes(
-    plaintextBytes: ByteArray,
-    associatedId: String
-  ): String = withContext(Dispatchers.IO) {
-    require(plaintextBytes.size <= MAX_MEDIA_BYTES) { "Attachment exceeds 16 MB encrypted cap" }
-    val fileName = "${UUID.randomUUID()}$BLOB_EXT"
-    val targetFile = resolveSafeFile(fileName)
-    val blob = cryptoEngine.encryptBytes(
-      plaintextBytes,
-      associatedId.toByteArray(StandardCharsets.UTF_8)
-    )
-    DataOutputStream(FileOutputStream(targetFile)).use { out ->
-      out.writeInt(BLOB_MAGIC)
-      out.writeInt(blob.iv.size)
-      out.write(blob.iv)
-      out.writeInt(blob.ciphertext.size)
-      out.write(blob.ciphertext)
+  fun availableStorageBytes(): Long = runCatching {
+    val stat = StatFs(mediaDir.absolutePath)
+    stat.availableBytes
+  }.getOrDefault(Long.MAX_VALUE)
+
+  private fun queryUriDisplayName(uri: Uri, fallback: String): String = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0) cursor.getString(idx) else null
+      } else null
     }
-    fileName
-  }
+  }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: fallback
 
-  suspend fun importAndEncryptUri(
-    uri: Uri,
-    associatedId: String
-  ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
-    runCatching {
-      val resolver = context.contentResolver
-      val mimeType = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
-      val displayName = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-          if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) cursor.getString(idx) else null
-          } else null
-        }
-      }.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Encrypted file"
+  private fun queryUriSizeBytes(uri: Uri): Long = runCatching {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+        if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else -1L
+      } else -1L
+    } ?: -1L
+  }.getOrDefault(-1L)
 
-      val bytes = resolver.openInputStream(uri)?.use { input ->
-        val buffer = ByteArrayOutputStream()
-        val chunk = ByteArray(8 * 1024)
-        var total = 0
-        while (true) {
-          val read = input.read(chunk)
-          if (read <= 0) break
-          total += read
-          if (total > MAX_MEDIA_BYTES) {
-            throw IllegalArgumentException("Media exceeds 16 MB limit")
-          }
-          buffer.write(chunk, 0, read)
-        }
-        buffer.toByteArray()
-      } ?: error("Unable to open selected file")
-
-      val sizeBytes = bytes.size.toLong()
-      val fileName = saveEncryptedBytes(bytes, associatedId)
-      bytes.fill(0)
-      EncryptedMediaImport(
-        blobName = fileName,
-        mimeType = mimeType,
-        displayName = displayName,
-        sizeBytes = sizeBytes
+  private fun ensureFreeSpace(estimatedBytes: Long, minFreeBytes: Long) {
+    val available = availableStorageBytes()
+    if (available == Long.MAX_VALUE) return
+    val needed = if (estimatedBytes > 0L) estimatedBytes + minFreeBytes else minFreeBytes
+    if (available < needed) {
+      val freeMb = available / (1024L * 1024L)
+      val keepMb = minFreeBytes / (1024L * 1024L)
+      throw IllegalStateException(
+        "Insufficient storage ($freeMb MB free; keep at least $keepMb MB free)"
       )
     }
   }
 
   /**
-   * Decodes and downsamples outgoing images safely off the main thread for <4GB RAM phones,
-   * compressing to lightweight WebP (fallback JPEG) before AES-256-GCM encryption.
+   * Encrypts an in-memory byte array (e.g., voice notes, stickers, compressed photos) using the
+   * chunked "VCCH" v1 format so all new blobs share one streaming format.
+   */
+  suspend fun saveEncryptedBytes(
+    plaintextBytes: ByteArray,
+    associatedId: String,
+    maxBytes: Long = MAX_IMAGE_BYTES
+  ): String = withContext(Dispatchers.IO) {
+    require(plaintextBytes.size.toLong() <= maxBytes) {
+      "Attachment exceeds ${maxBytes / (1024L * 1024L)} MB limit"
+    }
+    ensureFreeSpace(plaintextBytes.size.toLong(), CHAT_MIN_FREE_BYTES)
+    val fileName = "${UUID.randomUUID()}$BLOB_EXT"
+    val targetFile = resolveSafeFile(fileName)
+    val tempFile = File(mediaDir, "$fileName.tmp")
+    try {
+      BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
+        cryptoEngine.encryptChunkedStream(
+          input = ByteArrayInputStream(plaintextBytes),
+          output = out,
+          associatedContext = associatedId,
+          maxPlaintextBytes = maxBytes
+        )
+      }
+      if (!tempFile.renameTo(targetFile)) {
+        tempFile.copyTo(targetFile, overwrite = true)
+        overwriteAndDelete(tempFile)
+      }
+      fileName
+    } catch (e: Exception) {
+      overwriteAndDelete(tempFile)
+      throw e
+    }
+  }
+
+  /**
+   * Streams any URI (image, video, audio, document, or Personal Vault import) directly to an
+   * encrypted "VCCH" v1 `.vcb` file on `Dispatchers.IO` with only a single 512 KB chunk in RAM.
+   *
+   * @param maxBytes Optional explicit size cap (null = unlimited, guarded by [minFreeBytes] via StatFs).
+   * @param minFreeBytes Minimum free device storage to preserve after import.
+   */
+  suspend fun importAndEncryptUri(
+    uri: Uri,
+    associatedId: String,
+    maxBytes: Long? = DEFAULT_MAX_MEDIA_BYTES,
+    minFreeBytes: Long = CHAT_MIN_FREE_BYTES
+  ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
+    val fileName = "${UUID.randomUUID()}$BLOB_EXT"
+    val targetFile = resolveSafeFile(fileName)
+    val tempFile = File(mediaDir, "$fileName.tmp")
+    runCatching {
+      val resolver = context.contentResolver
+      val mimeType = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+      val displayName = queryUriDisplayName(uri, "Encrypted file")
+      val estimatedSize = queryUriSizeBytes(uri)
+
+      if (maxBytes != null && estimatedSize > maxBytes) {
+        throw IllegalArgumentException("File exceeds ${maxBytes / (1024L * 1024L)} MB limit")
+      }
+      ensureFreeSpace(estimatedSize, minFreeBytes)
+
+      var lastSpaceCheckBytes = 0L
+      val totalPlaintext = resolver.openInputStream(uri)?.use { rawInput ->
+        BufferedInputStream(rawInput, IO_BUFFER_BYTES).use { input ->
+          BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
+            cryptoEngine.encryptChunkedStream(
+              input = input,
+              output = out,
+              associatedContext = associatedId,
+              maxPlaintextBytes = maxBytes,
+              onChunkWritten = { written ->
+                if (written - lastSpaceCheckBytes >= STORAGE_RECHECK_INTERVAL_BYTES) {
+                  lastSpaceCheckBytes = written
+                  ensureFreeSpace(0L, minFreeBytes)
+                }
+              }
+            )
+          }
+        }
+      } ?: error("Unable to open selected file")
+
+      if (!tempFile.renameTo(targetFile)) {
+        tempFile.copyTo(targetFile, overwrite = true)
+        overwriteAndDelete(tempFile)
+      }
+
+      EncryptedMediaImport(
+        blobName = fileName,
+        mimeType = mimeType,
+        displayName = displayName,
+        sizeBytes = totalPlaintext
+      )
+    }.onFailure {
+      overwriteAndDelete(tempFile)
+      if (targetFile.exists()) overwriteAndDelete(targetFile)
+    }
+  }
+
+  /**
+   * Imports an outgoing image either in Original / High Quality mode (streamed up to 50 MB without
+   * lossy re-encoding) or in Compressed / Data Saver mode (downsampled WebP/JPEG for low-RAM speed).
    */
   suspend fun importAndCompressImageUri(
     uri: Uri,
     associatedId: String,
+    sendOriginal: Boolean = false,
     maxDimensionPx: Int = 1280,
     quality: Int = 78
   ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
+    if (sendOriginal) {
+      return@withContext importAndEncryptUri(
+        uri = uri,
+        associatedId = associatedId,
+        maxBytes = MAX_IMAGE_BYTES,
+        minFreeBytes = CHAT_MIN_FREE_BYTES
+      )
+    }
     runCatching {
       val resolver = context.contentResolver
-      val displayName = runCatching {
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-          if (cursor.moveToFirst()) {
-            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) cursor.getString(idx) else null
-          } else null
-        }
-      }.getOrNull()?.takeIf { it.isNotBlank() } ?: "encrypted_image.webp"
+      val displayName = queryUriDisplayName(uri, "encrypted_image.webp")
+      val estimatedSize = queryUriSizeBytes(uri)
+      if (estimatedSize > MAX_IMAGE_BYTES) {
+        throw IllegalArgumentException("Image exceeds 50 MB limit")
+      }
+      ensureFreeSpace(estimatedSize.coerceAtLeast(0L) / 2L, CHAT_MIN_FREE_BYTES)
 
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       resolver.openInputStream(uri)?.use { input ->
         BitmapFactory.decodeStream(input, null, bounds)
       }
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-        return@runCatching importAndEncryptUri(uri, associatedId).getOrThrow()
+        return@runCatching importAndEncryptUri(
+          uri = uri,
+          associatedId = associatedId,
+          maxBytes = MAX_IMAGE_BYTES,
+          minFreeBytes = CHAT_MIN_FREE_BYTES
+        ).getOrThrow()
       }
-      var inSample = 1
-      while (bounds.outWidth / inSample > maxDimensionPx || bounds.outHeight / inSample > maxDimensionPx) {
-        inSample *= 2
+      var inSample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
+      var bitmap: Bitmap? = null
+      while (bitmap == null && inSample <= 32) {
+        try {
+          val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = inSample
+            inPreferredConfig = Bitmap.Config.RGB_565
+          }
+          bitmap = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOpts)
+          }
+          if (bitmap == null) break
+        } catch (_: OutOfMemoryError) {
+          inSample *= 2
+        }
       }
-      val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = inSample
-        inPreferredConfig = Bitmap.Config.RGB_565
-      }
-      val bitmap = resolver.openInputStream(uri)?.use { input ->
-        BitmapFactory.decodeStream(input, null, decodeOpts)
-      } ?: return@runCatching importAndEncryptUri(uri, associatedId).getOrThrow()
+      val decoded = bitmap ?: return@runCatching importAndEncryptUri(
+        uri = uri,
+        associatedId = associatedId,
+        maxBytes = MAX_IMAGE_BYTES,
+        minFreeBytes = CHAT_MIN_FREE_BYTES
+      ).getOrThrow()
 
       val buffer = ByteArrayOutputStream()
       val (format, outMime) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -156,16 +256,16 @@ class EncryptedMediaStore(
         @Suppress("DEPRECATION")
         Bitmap.CompressFormat.WEBP to "image/webp"
       }
-      val compressedOk = bitmap.compress(format, quality.coerceIn(50, 92), buffer)
+      val compressedOk = decoded.compress(format, quality.coerceIn(50, 92), buffer)
       val finalMime = if (compressedOk) outMime else {
         buffer.reset()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(55, 92), buffer)
+        decoded.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(55, 92), buffer)
         "image/jpeg"
       }
-      bitmap.recycle()
+      decoded.recycle()
       val bytes = buffer.toByteArray()
       val sizeBytes = bytes.size.toLong()
-      val fileName = saveEncryptedBytes(bytes, associatedId)
+      val fileName = saveEncryptedBytes(bytes, associatedId, maxBytes = MAX_IMAGE_BYTES)
       bytes.fill(0)
       EncryptedMediaImport(
         blobName = fileName,
@@ -174,6 +274,198 @@ class EncryptedMediaStore(
         sizeBytes = sizeBytes
       )
     }
+  }
+
+  /**
+   * Streams decryption of a blob (supports both "VCCH" chunked and legacy "VCB1") to [output].
+   */
+  private fun decryptFileToStream(
+    file: File,
+    associatedId: String,
+    output: OutputStream,
+    maxPlaintextBytes: Long? = null
+  ): Long {
+    DataInputStream(BufferedInputStream(FileInputStream(file), IO_BUFFER_BYTES)).use { dis ->
+      val magic = dis.readInt()
+      return when (magic) {
+        CryptoEngine.CHUNKED_STREAM_MAGIC -> {
+          cryptoEngine.decryptChunkedStreamBody(
+            dis = dis,
+            output = output,
+            associatedContext = associatedId,
+            maxPlaintextBytes = maxPlaintextBytes
+          )
+        }
+        LEGACY_BLOB_MAGIC -> {
+          val ivLen = dis.readInt()
+          require(ivLen in 12..32) { "Invalid IV length" }
+          val iv = ByteArray(ivLen)
+          dis.readFully(iv)
+          val ctLen = dis.readInt()
+          require(ctLen in 16..LEGACY_MAX_CIPHERTEXT_BYTES) { "Invalid ciphertext length" }
+          val ct = ByteArray(ctLen)
+          dis.readFully(ct)
+          val plain = cryptoEngine.decryptBytes(
+            CryptoEngine.EncryptedBlob(iv, ct),
+            associatedId.toByteArray(StandardCharsets.UTF_8)
+          )
+          try {
+            if (maxPlaintextBytes != null && plain.size.toLong() > maxPlaintextBytes) {
+              throw IllegalArgumentException("Legacy media exceeds allowed limit")
+            }
+            output.write(plain)
+            output.flush()
+            plain.size.toLong()
+          } finally {
+            plain.fill(0)
+            ct.fill(0)
+          }
+        }
+        else -> throw IllegalArgumentException("Corrupted media container")
+      }
+    }
+  }
+
+  /**
+   * Decrypts a blob (either "VCCH" chunked or legacy "VCB1") directly to [destFile] on disk,
+   * never loading the entire file into RAM.
+   */
+  suspend fun decryptBlobToFile(
+    blobName: String,
+    associatedId: String,
+    destFile: File,
+    maxPlaintextBytes: Long? = null
+  ): Result<Long> = withContext(Dispatchers.IO) {
+    runCatching {
+      val file = resolveSafeFile(blobName)
+      if (!file.exists()) error("Encrypted media blob missing")
+      BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_BYTES).use { out ->
+        decryptFileToStream(file, associatedId, out, maxPlaintextBytes)
+      }
+    }.onFailure {
+      if (destFile.exists()) overwriteAndDelete(destFile)
+    }
+  }
+
+  /**
+   * Stream-copies and re-encrypts a blob under a new AAD context without holding the entire file
+   * in a single ByteArray — safe for forwarding 100 MB–1 GB videos/files on 2GB–3GB RAM phones.
+   */
+  suspend fun copyAndReencryptBlob(
+    srcBlobName: String,
+    srcAssociatedId: String,
+    dstAssociatedId: String,
+    minFreeBytes: Long = CHAT_MIN_FREE_BYTES
+  ): Result<String> = withContext(Dispatchers.IO) {
+    val dstFileName = "${UUID.randomUUID()}$BLOB_EXT"
+    val dstTarget = resolveSafeFile(dstFileName)
+    val dstTemp = File(mediaDir, "$dstFileName.tmp")
+    val plainTemp = File(context.cacheDir, "vc_copy_${UUID.randomUUID()}.tmp")
+    runCatching {
+      val srcFile = resolveSafeFile(srcBlobName)
+      if (!srcFile.exists()) error("Source encrypted media blob missing")
+      ensureFreeSpace(srcFile.length(), minFreeBytes)
+      BufferedOutputStream(FileOutputStream(plainTemp), IO_BUFFER_BYTES).use { out ->
+        decryptFileToStream(srcFile, srcAssociatedId, out, maxPlaintextBytes = null)
+      }
+      BufferedInputStream(FileInputStream(plainTemp), IO_BUFFER_BYTES).use { input ->
+        BufferedOutputStream(FileOutputStream(dstTemp), IO_BUFFER_BYTES).use { out ->
+          cryptoEngine.encryptChunkedStream(
+            input = input,
+            output = out,
+            associatedContext = dstAssociatedId
+          )
+        }
+      }
+      if (!dstTemp.renameTo(dstTarget)) {
+        dstTemp.copyTo(dstTarget, overwrite = true)
+        overwriteAndDelete(dstTemp)
+      }
+      dstFileName
+    }.onFailure {
+      overwriteAndDelete(dstTemp)
+      if (dstTarget.exists()) overwriteAndDelete(dstTarget)
+    }.also {
+      overwriteAndDelete(plainTemp)
+    }
+  }
+
+  /**
+   * Decodes a safely downsampled Bitmap for thumbnails/viewers on low-RAM (<4GB) devices.
+   * - Small images (<= 6 MB blob) decode in memory with 2-pass `inSampleSize` + `RGB_565`.
+   * - Large original images (up to 50 MB) stream-decrypt to a short-lived temp file inside
+   *   `cacheDir`, decode with `BitmapFactory.decodeFile` + `inSampleSize`, retry on OOM, and
+   *   immediately shred the temp file in `finally`.
+   */
+  suspend fun decodeDownsampledBitmap(
+    blobName: String,
+    associatedId: String,
+    maxPx: Int,
+    preferredConfig: Bitmap.Config = Bitmap.Config.RGB_565
+  ): Bitmap? = withContext(Dispatchers.IO) {
+    val file = runCatching { resolveSafeFile(blobName) }.getOrNull() ?: return@withContext null
+    if (!file.exists()) return@withContext null
+
+    if (file.length() <= INLINE_THUMB_DECODE_THRESHOLD_BYTES) {
+      val bytes = readDecryptedBytes(blobName, associatedId, INLINE_THUMB_DECODE_THRESHOLD_BYTES + 1024)
+        .getOrNull() ?: return@withContext null
+      try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        var inSample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxPx)
+        while (inSample <= 32) {
+          try {
+            val opts = BitmapFactory.Options().apply {
+              inSampleSize = inSample
+              inPreferredConfig = preferredConfig
+            }
+            return@withContext BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+          } catch (_: OutOfMemoryError) {
+            inSample *= 2
+          }
+        }
+        return@withContext null
+      } finally {
+        bytes.fill(0)
+      }
+    }
+
+    // Large original image (> 6 MB): stream to temporary cache file and shred immediately
+    val tempFile = File(context.cacheDir, "vc_img_${UUID.randomUUID()}.tmp")
+    try {
+      BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
+        decryptFileToStream(file, associatedId, out, maxPlaintextBytes = MAX_IMAGE_BYTES + 1024L * 1024L)
+      }
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+      var inSample = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxPx)
+      while (inSample <= 64) {
+        try {
+          val opts = BitmapFactory.Options().apply {
+            inSampleSize = inSample
+            inPreferredConfig = preferredConfig
+          }
+          return@withContext BitmapFactory.decodeFile(tempFile.absolutePath, opts)
+        } catch (_: OutOfMemoryError) {
+          inSample *= 2
+        }
+      }
+      null
+    } catch (_: Exception) {
+      null
+    } finally {
+      overwriteAndDelete(tempFile)
+    }
+  }
+
+  private fun computeInSampleSize(width: Int, height: Int, maxPx: Int): Int {
+    var inSample = 1
+    while (width / inSample > maxPx || height / inSample > maxPx) {
+      inSample *= 2
+    }
+    return inSample
   }
 
   fun blobSizeBytes(blobName: String?): Long {
@@ -199,7 +491,7 @@ class EncryptedMediaStore(
       bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), buffer)
       val bytes = buffer.toByteArray()
       val sizeBytes = bytes.size.toLong()
-      val fileName = saveEncryptedBytes(bytes, associatedId)
+      val fileName = saveEncryptedBytes(bytes, associatedId, maxBytes = MAX_IMAGE_BYTES)
       bytes.fill(0)
       EncryptedMediaImport(
         blobName = fileName,
@@ -210,29 +502,21 @@ class EncryptedMediaStore(
     }
   }
 
+  /**
+   * Bounded in-memory read supporting both "VCCH" chunked and legacy "VCB1" containers.
+   * For large videos/files, use [decryptBlobToFile] or [decodeDownsampledBitmap] instead.
+   */
   suspend fun readDecryptedBytes(
     blobName: String,
-    associatedId: String
+    associatedId: String,
+    maxBytes: Long = MAX_IN_MEMORY_READ_BYTES
   ): Result<ByteArray> = withContext(Dispatchers.IO) {
     runCatching {
       val file = resolveSafeFile(blobName)
       if (!file.exists()) error("Encrypted media blob missing")
-      DataInputStream(FileInputStream(file)).use { input ->
-        val magic = input.readInt()
-        require(magic == BLOB_MAGIC) { "Corrupted media container" }
-        val ivLen = input.readInt()
-        require(ivLen in 12..32) { "Invalid IV length" }
-        val iv = ByteArray(ivLen)
-        input.readFully(iv)
-        val ctLen = input.readInt()
-        require(ctLen in 1..(MAX_MEDIA_BYTES + 1024)) { "Invalid ciphertext length" }
-        val ct = ByteArray(ctLen)
-        input.readFully(ct)
-        cryptoEngine.decryptBytes(
-          CryptoEngine.EncryptedBlob(iv, ct),
-          associatedId.toByteArray(StandardCharsets.UTF_8)
-        )
-      }
+      val out = ByteArrayOutputStream()
+      decryptFileToStream(file, associatedId, out, maxPlaintextBytes = maxBytes)
+      out.toByteArray()
     }
   }
 
@@ -257,6 +541,7 @@ class EncryptedMediaStore(
   }
 
   private fun overwriteAndDelete(file: File) {
+    if (!file.exists()) return
     runCatching {
       val len = file.length().coerceAtMost(256 * 1024).toInt()
       if (len > 0) {
@@ -278,7 +563,16 @@ class EncryptedMediaStore(
   companion object {
     private const val MEDIA_DIR_NAME = "vault_media"
     private const val BLOB_EXT = ".vcb"
-    private const val BLOB_MAGIC = 0x56434231 // "VCB1"
-    const val MAX_MEDIA_BYTES = 16 * 1024 * 1024
+    private const val LEGACY_BLOB_MAGIC = 0x56434231 // "VCB1" (read-only legacy format)
+    private const val LEGACY_MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024
+    private const val IO_BUFFER_BYTES = 64 * 1024
+    private const val INLINE_THUMB_DECODE_THRESHOLD_BYTES = 6L * 1024L * 1024L
+    private const val STORAGE_RECHECK_INTERVAL_BYTES = 8L * 1024L * 1024L
+
+    const val MAX_IMAGE_BYTES = 50L * 1024L * 1024L // 50 MB images
+    const val DEFAULT_MAX_MEDIA_BYTES = 500L * 1024L * 1024L // 500 MB default videos/audio/files
+    const val MAX_IN_MEMORY_READ_BYTES = 64L * 1024L * 1024L // Guard against OOM on RAM reads
+    const val CHAT_MIN_FREE_BYTES = 256L * 1024L * 1024L // Keep >= 256 MB free
+    const val PERSONAL_VAULT_MIN_FREE_BYTES = 512L * 1024L * 1024L // Keep >= 512 MB free
   }
 }
