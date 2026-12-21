@@ -12,16 +12,23 @@ import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.media.SoundEmojiEngine
 import com.example.core.media.StickerProcessor
 import com.example.core.media.VoiceNoteManager
+import com.example.core.perf.DevicePerfProfile
 import com.example.data.VaultRepository
 import com.example.data.local.PinCheckResult
 import com.example.data.local.VaultDatabase
 import com.example.data.local.VaultPreferences
 import com.example.data.local.VaultSecuritySettings
 import com.example.data.transport.LocalHybridRelayRepository
+import com.example.data.transport.LocalOnlyRealTimeTransport
+import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
+import com.example.domain.model.MastiCard
+import com.example.domain.model.RapidFirePoll
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.StickerBorderStyle
@@ -29,6 +36,7 @@ import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.domain.model.VoiceSpeed
+import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
 import kotlinx.coroutines.Dispatchers
@@ -57,24 +65,29 @@ sealed interface LockUiState {
 
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
+  private val devicePerf = DevicePerfProfile.detect(application)
   private val cryptoEngine = CryptoEngine()
   private val database = VaultDatabase.getInstance(application)
   private val vaultDao = database.vaultDao()
   private val mediaStore = EncryptedMediaStore(application, cryptoEngine)
   private val preferences = VaultPreferences(application, cryptoEngine)
   private val relayRepository = LocalHybridRelayRepository(vaultDao)
+  private val realTimeTransport = LocalOnlyRealTimeTransport(application, relayRepository)
   private val repository = VaultRepository(
     vaultDao = vaultDao,
     cryptoEngine = cryptoEngine,
     mediaStore = mediaStore,
     preferences = preferences,
-    relayRepository = relayRepository
+    relayRepository = relayRepository,
+    realTimeTransport = realTimeTransport
   )
   private val voiceNoteManager = VoiceNoteManager(application)
   private val soundEmojiEngine = SoundEmojiEngine(application)
 
   val settings: StateFlow<VaultSecuritySettings> = repository.settings
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecuritySettings())
+
+  val connectionState: StateFlow<TransportConnectionState> = repository.connectionState
 
   val conversations: StateFlow<List<ConversationSummary>> = repository.visibleConversations
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -90,6 +103,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   val relayQueueCount: StateFlow<Int> = repository.relayQueueCount
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+  val voluntaryMood: StateFlow<VoluntaryMoodVibe> = repository.voluntaryMood
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VoluntaryMoodVibe.NONE)
+
+  val customStickers: StateFlow<List<ChatMessage>> = repository.observeCustomStickers()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
   private val _lockState = MutableStateFlow<LockUiState>(LockUiState.Initializing)
   val lockState: StateFlow<LockUiState> = _lockState.asStateFlow()
@@ -124,8 +143,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   @Volatile
   private var suppressNextAutoLock = false
+  @Volatile
+  private var backgroundedAtMs: Long = 0L
 
-  private val decryptedBitmapCache = object : LruCache<String, Bitmap>(16) {}
+  // Byte-sized LRU cache scaled to device RAM (3 MB on <4GB phones, 8 MB otherwise)
+  private val decryptedBitmapCache = object : LruCache<String, Bitmap>(devicePerf.bitmapCacheMaxBytes) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+  }
 
   init {
     viewModelScope.launch {
@@ -166,8 +190,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       suppressNextAutoLock = false
       return
     }
-    if (settings.value.autoLockOnBackground && _lockState.value is LockUiState.Unlocked) {
+    if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
+      return
+    }
+    if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
       lockVaultNow()
+    } else {
+      backgroundedAtMs = System.currentTimeMillis()
+    }
+  }
+
+  fun onAppResumed() {
+    val bgAt = backgroundedAtMs
+    if (bgAt == 0L) return
+    backgroundedAtMs = 0L
+    if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) return
+    val elapsed = System.currentTimeMillis() - bgAt
+    if (elapsed >= settings.value.autoLockTimeout.millis) {
+      lockVaultNow()
+    }
+  }
+
+  fun unlockViaBiometric() {
+    if (_lockState.value is LockUiState.Locked) {
+      backgroundedAtMs = 0L
+      _lockState.value = LockUiState.Unlocked
     }
   }
 
@@ -258,6 +305,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun observeContact(vaultId: String): Flow<VaultContact?> = repository.observeContact(vaultId)
   fun observeMessages(contactId: String): Flow<List<ChatMessage>> = repository.observeMessages(contactId)
+  fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> =
+    repository.observeRecentMessages(contactId, limit)
+  fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
+  fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> = repository.observeChatTheme(contactId)
 
   fun markThreadReadLocally(contactId: String) {
     viewModelScope.launch { repository.markThreadReadLocally(contactId) }
@@ -382,6 +433,78 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun sendBuiltInSticker(contactId: String, sticker: BuiltInSticker) {
     viewModelScope.launch { repository.sendBuiltInSticker(contactId, sticker) }
+  }
+
+  fun resendCustomSticker(contactId: String, source: ChatMessage) {
+    viewModelScope.launch {
+      val result = repository.resendCustomSticker(contactId, source)
+      if (result.isFailure) _toastEvents.tryEmit("Could not resend custom sticker")
+    }
+  }
+
+  fun saveChatTheme(
+    contactId: String,
+    config: ChatThemeConfig,
+    shareForBoth: Boolean,
+    galleryPhotoUri: Uri? = null
+  ) {
+    viewModelScope.launch {
+      val res = repository.saveChatTheme(contactId, config, shareForBoth, galleryPhotoUri)
+      if (res.isSuccess) {
+        _toastEvents.tryEmit(
+          if (shareForBoth) "Encrypted theme saved · Synced for both of us" else "Personal chat wallpaper updated"
+        )
+      } else {
+        _toastEvents.tryEmit("Could not save chat wallpaper")
+      }
+    }
+  }
+
+  suspend fun loadWallpaperBitmap(contactId: String, blobName: String?): Bitmap? =
+    withContext(Dispatchers.IO) {
+      if (blobName.isNullOrBlank()) return@withContext null
+      val cacheKey = "wp:$contactId:$blobName"
+      decryptedBitmapCache.get(cacheKey)?.let { return@withContext it }
+      val bytes = repository.loadWallpaperBytes(contactId, blobName) ?: return@withContext null
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+      val maxPx = if (devicePerf.isLowRamDevice) 640 else 960
+      var inSample = 1
+      while (bounds.outWidth / inSample > maxPx || bounds.outHeight / inSample > maxPx) {
+        inSample *= 2
+      }
+      val opts = BitmapFactory.Options().apply {
+        inSampleSize = inSample
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+      val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+      bytes.fill(0)
+      if (bitmap != null) decryptedBitmapCache.put(cacheKey, bitmap)
+      bitmap
+    }
+
+  fun saveVoluntaryMood(mood: VoluntaryMoodVibe) {
+    viewModelScope.launch { repository.saveVoluntaryMood(mood) }
+  }
+
+  fun sendMastiCard(contactId: String, card: MastiCard) {
+    viewModelScope.launch { repository.sendMastiCard(contactId, card) }
+  }
+
+  fun sendRapidFirePoll(contactId: String, poll: RapidFirePoll) {
+    viewModelScope.launch { repository.sendRapidFirePoll(contactId, poll) }
+  }
+
+  fun voteRapidFirePoll(messageId: String, optionIndex: Int) {
+    viewModelScope.launch { repository.voteRapidFirePoll(messageId, optionIndex) }
+  }
+
+  fun sendSecretNote(contactId: String, secretText: String) {
+    viewModelScope.launch { repository.sendSecretNote(contactId, secretText) }
+  }
+
+  fun revealSecretNote(messageId: String) {
+    viewModelScope.launch { repository.revealSecretNote(messageId) }
   }
 
   fun createAndSendCustomSticker(
@@ -526,7 +649,21 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       decryptedBitmapCache.get(message.id)?.let { return@withContext it }
     }
     val bytes = repository.decryptMediaBytes(message).getOrNull() ?: return@withContext null
-    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val maxPx = if (message.isViewOnce) 960 else devicePerf.maxThumbnailPx
+    var inSample = 1
+    while (bounds.outWidth / inSample > maxPx || bounds.outHeight / inSample > maxPx) {
+      inSample *= 2
+    }
+    val opts = BitmapFactory.Options().apply {
+      inSampleSize = inSample
+      // RGB_565 uses 50% less RAM than ARGB_8888 for photo thumbnails
+      if (message.type != com.example.domain.model.MessageType.STICKER && !message.isViewOnce) {
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+    }
+    val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
     bytes.fill(0)
     if (bitmap != null && !message.isViewOnce) {
       decryptedBitmapCache.put(message.id, bitmap)
@@ -588,6 +725,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.updateContactTransport(vaultId, mode) }
   }
 
+  fun setContactVerified(vaultId: String, verified: Boolean) {
+    viewModelScope.launch {
+      repository.setContactVerified(vaultId, verified)
+      _toastEvents.tryEmit(if (verified) "Safety Number verified" else "Verification cleared")
+    }
+  }
+
   fun setDefaultTimer(timer: AutoDestructTimer) {
     viewModelScope.launch { repository.setDefaultTimer(timer) }
   }
@@ -598,6 +742,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setAutoLockOnBackground(enabled: Boolean) {
     viewModelScope.launch { repository.setAutoLockOnBackground(enabled) }
+  }
+
+  fun setAutoLockTimeout(timeout: AutoLockTimeout) {
+    viewModelScope.launch { repository.setAutoLockTimeout(timeout) }
+  }
+
+  fun setBiometricEnabled(enabled: Boolean) {
+    viewModelScope.launch { repository.setBiometricEnabled(enabled) }
   }
 
   fun setSilentSoundEmojis(silent: Boolean) {
@@ -638,6 +790,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun computeFingerprint(material: String): String = repository.computeFingerprint(material)
+  fun generateInviteCode(vaultId: String): String = repository.generateInviteCode(vaultId)
+  fun computeSafetyNumber(localVaultId: String, remoteVaultId: String): String =
+    repository.computeSafetyNumber(localVaultId, remoteVaultId)
   fun isKeystoreActive(): Boolean = repository.isKeystoreActive()
   fun isValidVaultId(id: String): Boolean = repository.isValidVaultId(id)
 

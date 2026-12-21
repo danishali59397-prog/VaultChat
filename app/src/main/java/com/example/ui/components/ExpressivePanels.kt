@@ -196,11 +196,14 @@ fun SoundEmojiBar(
  */
 @Composable
 fun StickerPickerPanel(
+  customStickers: List<ChatMessage>,
+  loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   onSendBuiltInSticker: (BuiltInSticker) -> Unit,
+  onResendCustomSticker: (ChatMessage) -> Unit,
   onCreateFromPhotoClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  var selectedPack by remember { mutableStateOf(StickerPack.CIPHER_GLYPHS) }
+  var selectedPack by remember { mutableStateOf(StickerPack.FUNNY) }
   val packStickers = remember(selectedPack) { VaultStickerCatalog.byPack(selectedPack) }
 
   Surface(
@@ -208,7 +211,7 @@ fun StickerPickerPanel(
     border = BorderStroke(0.5.dp, ObsidianGlassBorder),
     modifier = modifier
       .fillMaxWidth()
-      .height(260.dp)
+      .height(272.dp)
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
       Row(
@@ -218,26 +221,33 @@ fun StickerPickerPanel(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        StickerPack.entries.forEach { pack ->
-          val active = pack == selectedPack
-          Surface(
-            onClick = { selectedPack = pack },
-            shape = CircleShape,
-            color = if (active) VaultCyan.copy(alpha = 0.16f) else Color.Transparent,
-            border = BorderStroke(1.dp, if (active) VaultCyan.copy(alpha = 0.65f) else ObsidianGlassBorder),
-            modifier = Modifier
-              .height(48.dp)
-              .testTag("sticker_pack_${pack.id}")
-          ) {
-            Box(
-              contentAlignment = Alignment.Center,
-              modifier = Modifier.padding(horizontal = 14.dp)
+        LazyRow(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          items(StickerPack.entries, key = { it.id }) { pack ->
+            val active = pack == selectedPack
+            Surface(
+              onClick = { selectedPack = pack },
+              shape = CircleShape,
+              color = if (active) VaultCyan.copy(alpha = 0.16f) else Color.Transparent,
+              border = BorderStroke(1.dp, if (active) VaultCyan.copy(alpha = 0.65f) else ObsidianGlassBorder),
+              modifier = Modifier
+                .height(48.dp)
+                .testTag("sticker_pack_${pack.id}")
             ) {
-              Text(
-                text = pack.title,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (active) VaultCyan else TextSecondary
-              )
+              Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.padding(horizontal = 12.dp)
+              ) {
+                Text(
+                  text = pack.title,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = if (active) VaultCyan else TextSecondary,
+                  maxLines = 1
+                )
+              }
             }
           }
         }
@@ -272,43 +282,90 @@ fun StickerPickerPanel(
         }
       }
 
-      LazyVerticalGrid(
-        columns = GridCells.Fixed(3),
-        modifier = Modifier
-          .fillMaxSize()
-          .padding(horizontal = 12.dp),
-        contentPadding = PaddingValues(bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        items(packStickers, key = { it.id }) { sticker ->
-          Surface(
-            onClick = { onSendBuiltInSticker(sticker) },
-            shape = RoundedCornerShape(16.dp),
-            color = ObsidianSurfaceElevated.copy(alpha = 0.68f),
-            border = BorderStroke(0.75.dp, ObsidianGlassBorder),
-            modifier = Modifier
-              .aspectRatio(1.1f)
-              .testTag("sticker_item_${sticker.id}")
-          ) {
-            Column(
-              modifier = Modifier
-                .fillMaxSize()
-                .padding(8.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center
-            ) {
-              BuiltInStickerArt(
-                stickerId = sticker.id,
-                size = 54.dp
-              )
-              Spacer(modifier = Modifier.height(4.dp))
-              Text(
-                text = sticker.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = TextSecondary,
-                maxLines = 1
-              )
+      if (selectedPack == StickerPack.CUSTOM && customStickers.isEmpty()) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+          contentAlignment = Alignment.Center
+        ) {
+          Text(
+            text = "No custom stickers yet. Tap Photo above to crop & encrypt any photo into your sticker pack!",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+            textAlign = TextAlign.Center
+          )
+        }
+      } else {
+        LazyVerticalGrid(
+          columns = GridCells.Fixed(3),
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp),
+          contentPadding = PaddingValues(bottom = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          if (selectedPack == StickerPack.CUSTOM) {
+            items(customStickers, key = { it.id }) { item ->
+              val bmp by produceState<Bitmap?>(initialValue = null, item.id) {
+                value = loadDecryptedBitmap(item)
+              }
+              Surface(
+                onClick = { onResendCustomSticker(item) },
+                shape = RoundedCornerShape(16.dp),
+                color = ObsidianSurfaceElevated.copy(alpha = 0.68f),
+                border = BorderStroke(0.75.dp, ObsidianGlassBorder),
+                modifier = Modifier
+                  .aspectRatio(1.0f)
+                  .testTag("custom_sticker_${item.id}")
+              ) {
+                val loaded = bmp
+                if (loaded != null) {
+                  Image(
+                    bitmap = loaded.asImageBitmap(),
+                    contentDescription = "Custom sticker",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().padding(6.dp).clip(RoundedCornerShape(12.dp))
+                  )
+                } else {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text("✨", fontSize = 24.sp)
+                  }
+                }
+              }
+            }
+          } else {
+            items(packStickers, key = { it.id }) { sticker ->
+              Surface(
+                onClick = { onSendBuiltInSticker(sticker) },
+                shape = RoundedCornerShape(16.dp),
+                color = ObsidianSurfaceElevated.copy(alpha = 0.68f),
+                border = BorderStroke(0.75.dp, ObsidianGlassBorder),
+                modifier = Modifier
+                  .aspectRatio(1.08f)
+                  .testTag("sticker_item_${sticker.id}")
+              ) {
+                Column(
+                  modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.Center
+                ) {
+                  BuiltInStickerArt(
+                    stickerId = sticker.id,
+                    size = 56.dp
+                  )
+                  Spacer(modifier = Modifier.height(2.dp))
+                  Text(
+                    text = sticker.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextSecondary,
+                    maxLines = 1
+                  )
+                }
+              }
             }
           }
         }
@@ -326,6 +383,48 @@ fun BuiltInStickerArt(
   size: Dp = 108.dp,
   modifier: Modifier = Modifier
 ) {
+  val expressive = remember(stickerId) { VaultStickerCatalog.find(stickerId)?.takeIf { it.glyph.isNotEmpty() } }
+  if (expressive != null) {
+    val badgeColor = when (expressive.pack) {
+      StickerPack.FUNNY -> VaultAmber
+      StickerPack.CUTE -> Color(0xFFF43F5E)
+      else -> VaultCyan
+    }
+    Surface(
+      shape = RoundedCornerShape(size * 0.24f),
+      color = ObsidianSurfaceElevated.copy(alpha = 0.92f),
+      border = BorderStroke(1.25.dp, badgeColor.copy(alpha = 0.65f)),
+      modifier = modifier.size(size)
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(horizontal = 4.dp, vertical = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+      ) {
+        Text(
+          text = expressive.glyph,
+          fontSize = (size.value * 0.44f).sp
+        )
+        if (expressive.badgeText.isNotEmpty()) {
+          Text(
+            text = expressive.badgeText,
+            style = MaterialTheme.typography.labelSmall.copy(
+              fontFamily = JetBrainsMonoFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = (size.value * 0.11f).coerceIn(7f, 12f).sp
+            ),
+            color = badgeColor,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+          )
+        }
+      }
+    }
+    return
+  }
+
   val infinite = rememberInfiniteTransition(label = "sticker_motion")
   val pulse by infinite.animateFloat(
     initialValue = 0.9f,

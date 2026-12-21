@@ -1,24 +1,25 @@
 package com.example
 
 import android.os.Bundle
-// TODO: Re-enable FLAG_SECURE before final release
+// TODO: Re-enable FLAG_SECURE only at final release
 // import android.view.WindowManager
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.example.core.security.BiometricHelper
 import com.example.ui.VaultApp
 import com.example.ui.VaultViewModel
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
   private val viewModel: VaultViewModel by viewModels()
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    // TODO: Re-enable FLAG_SECURE before final release
+    // TODO: Re-enable FLAG_SECURE only at final release
     // window.setFlags(
     //   WindowManager.LayoutParams.FLAG_SECURE,
     //   WindowManager.LayoutParams.FLAG_SECURE
@@ -32,14 +33,26 @@ class MainActivity : ComponentActivity() {
 
     lifecycle.addObserver(
       LifecycleEventObserver { _, event ->
-        if (event == Lifecycle.Event.ON_STOP) {
-          viewModel.onAppBackgrounded()
+        when (event) {
+          Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+          Lifecycle.Event.ON_START -> viewModel.onAppResumed()
+          else -> Unit
         }
       }
     )
 
     setContent {
-      VaultApp(viewModel = viewModel)
+      VaultApp(
+        viewModel = viewModel,
+        canUseBiometrics = BiometricHelper.canUseBiometrics(this),
+        onRequestBiometricUnlock = { onError ->
+          BiometricHelper.promptUnlock(
+            activity = this,
+            onSuccess = { viewModel.unlockViaBiometric() },
+            onError = onError
+          )
+        }
+      )
     }
   }
 }

@@ -251,6 +251,45 @@ class CryptoEngine(
       .joinToString(" ")
   }
 
+  /**
+   * Generates a shareable invite code (format: VCI-XXXX-XXXX) derived deterministically
+   * from the user's anonymous Vault ID + fingerprint so friends can connect with zero phone/email.
+   */
+  fun generateInviteCode(vaultId: String): String {
+    val raw = MessageDigest.getInstance("SHA-256")
+      .digest("invite:$vaultId".toByteArray(StandardCharsets.UTF_8))
+    val chars = VAULT_ID_ALPHABET
+    val seg1 = buildString(4) { for (i in 0 until 4) append(chars[(raw[i].toInt() and 0xFF) % chars.length]) }
+    val seg2 = buildString(4) { for (i in 4 until 8) append(chars[(raw[i].toInt() and 0xFF) % chars.length]) }
+    return "VCI-$seg1-$seg2"
+  }
+
+  /**
+   * Derives a symmetric 60-digit numeric Safety Number (12 groups of 5 digits) identical on both
+   * peers' devices regardless of sort order so users can visually verify E2EE keys match.
+   */
+  fun computeSafetyNumber(localVaultId: String, remoteVaultId: String): String {
+    val ordered = listOf(localVaultId.trim().uppercase(), remoteVaultId.trim().uppercase()).sorted()
+    val localFp = computeFingerprint(ordered[0])
+    val remoteFp = computeFingerprint(ordered[1])
+    val digest = MessageDigest.getInstance("SHA-256")
+      .digest("safety:${ordered[0]}|$localFp|${ordered[1]}|$remoteFp".toByteArray(StandardCharsets.UTF_8))
+    val digits = buildString(60) {
+      var seed = digest
+      while (length < 60) {
+        for (i in seed.indices step 2) {
+          if (length >= 60) break
+          val hi = seed[i].toInt() and 0xFF
+          val lo = seed.getOrElse(i + 1) { 0 }.toInt() and 0xFF
+          val chunk = ((hi shl 8) or lo) % 100_000
+          append(chunk.toString().padStart(5, '0'))
+        }
+        seed = MessageDigest.getInstance("SHA-256").digest(seed)
+      }
+    }
+    return digits.chunked(5).joinToString(" ")
+  }
+
   fun isValidVaultId(input: String): Boolean {
     return VAULT_ID_REGEX.matches(input.trim().uppercase())
   }

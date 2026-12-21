@@ -12,24 +12,35 @@ import com.example.data.local.VaultPreferences
 import com.example.data.local.VaultSecuritySettings
 import com.example.data.transport.ChatRelayRepository
 import com.example.data.transport.EncryptedPacket
+import com.example.data.transport.EncryptedStatusEnvelope
+import com.example.data.transport.RealTimeTransport
+import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.DeliveryState
+import com.example.domain.model.MastiCard
 import com.example.domain.model.MessageType
+import com.example.domain.model.RapidFirePoll
+import com.example.domain.model.SecretNotePayload
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.domain.model.VaultStickerCatalog
+import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -38,21 +49,24 @@ import java.util.UUID
  * Single source of truth coordinating hardware AES-256-GCM encryption, Room ciphertext storage,
  * hidden Chat Vault separation, encrypted drafts, scheduled messages, rich interactions,
  * 24-hour encrypted status updates, View-Once shredding, and hybrid P2P/Blind Relay dispatch.
+ * All crypto and Room decryption run strictly on [Dispatchers.IO] to keep <4GB RAM phones smooth.
  */
 class VaultRepository(
   private val vaultDao: VaultDao,
   private val cryptoEngine: CryptoEngine,
   private val mediaStore: EncryptedMediaStore,
   private val preferences: VaultPreferences,
-  private val relayRepository: ChatRelayRepository
+  private val relayRepository: ChatRelayRepository,
+  private val realTimeTransport: RealTimeTransport
 ) {
 
   val settings: Flow<VaultSecuritySettings> = preferences.settingsFlow
   val relayQueueCount: Flow<Int> = relayRepository.relayQueueCount
+  val connectionState: StateFlow<TransportConnectionState> = realTimeTransport.connectionState
 
-  val contacts: Flow<List<VaultContact>> = vaultDao.observeVisibleContacts().map { entities ->
-    entities.map { decryptContact(it) }
-  }
+  val contacts: Flow<List<VaultContact>> = vaultDao.observeVisibleContacts()
+    .map { entities -> entities.map { decryptContact(it) } }
+    .flowOn(Dispatchers.IO)
 
   // Strictly filtered at SQL level (`WHERE isHidden = 0`): hidden chats NEVER leak to main inbox
   val visibleConversations: Flow<List<ConversationSummary>> = combine(
@@ -60,7 +74,7 @@ class VaultRepository(
     vaultDao.observeAllMessages()
   ) { contactEntities, messageEntities ->
     buildSummaries(contactEntities, messageEntities)
-  }
+  }.flowOn(Dispatchers.IO)
 
   // Accessible strictly inside unlocked Chat Vault (`WHERE isHidden = 1`)
   val hiddenConversations: Flow<List<ConversationSummary>> = combine(
@@ -68,7 +82,7 @@ class VaultRepository(
     vaultDao.observeAllMessages()
   ) { contactEntities, messageEntities ->
     buildSummaries(contactEntities, messageEntities)
-  }
+  }.flowOn(Dispatchers.IO)
 
   // Strictly filtered live: 24h auto-expiry + mutual saved & accepted contacts + audience policy
   val activeStatuses: Flow<List<VaultStatusUpdate>> = combine(
@@ -99,7 +113,7 @@ class VaultRepository(
         if (allowed) decoded else null
       }
     }
-  }
+  }.flowOn(Dispatchers.IO)
 
   private fun buildSummaries(
     contactEntities: List<ContactEntity>,
@@ -128,6 +142,19 @@ class VaultRepository(
             val builtIn = VaultStickerCatalog.find(last.stickerId)
             if (builtIn != null) "Sticker · ${builtIn.label}" else "Encrypted sticker"
           }
+          MessageType.MASTI_CARD -> {
+            val card = MastiCard.fromJson(decryptMessageBody(last))
+            if (card != null) "${card.category.emoji} ${card.text.take(64)}" else "Masti Vibe Card"
+          }
+          MessageType.POLL_CARD -> {
+            val poll = RapidFirePoll.fromJson(decryptMessageBody(last))
+            if (poll != null) "⚡ ${poll.optionA} vs ${poll.optionB}" else "Rapid Fire Poll"
+          }
+          MessageType.SECRET_NOTE -> {
+            val note = SecretNotePayload.fromJson(decryptMessageBody(last))
+            if (note?.revealed == true) "Secret: ${note.secretText.take(48)}" else "🎁 Secret scratch note"
+          }
+          MessageType.THEME_EVENT -> decryptMessageBody(last).take(64)
         }
         else -> null
       }
@@ -143,12 +170,33 @@ class VaultRepository(
   }
 
   fun observeContact(vaultId: String): Flow<VaultContact?> =
-    vaultDao.observeContact(vaultId).map { it?.let(::decryptContact) }
+    vaultDao.observeContact(vaultId)
+      .map { it?.let(::decryptContact) }
+      .flowOn(Dispatchers.IO)
 
   fun observeMessages(contactId: String): Flow<List<ChatMessage>> =
-    vaultDao.observeMessages(contactId).map { list ->
-      list.map(::decryptMessage)
-    }
+    vaultDao.observeMessages(contactId)
+      .map { list -> list.map(::decryptMessage) }
+      .flowOn(Dispatchers.IO)
+
+  fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> =
+    vaultDao.observeRecentMessages(contactId, limit)
+      .map { list -> list.asReversed().map(::decryptMessage) }
+      .flowOn(Dispatchers.IO)
+
+  fun observeMessageCount(contactId: String): Flow<Int> =
+    vaultDao.observeMessageCount(contactId)
+
+  fun observeCustomStickers(): Flow<List<ChatMessage>> =
+    vaultDao.observeCustomStickers()
+      .map { list -> list.distinctBy { it.mediaBlobName }.map(::decryptMessage) }
+      .flowOn(Dispatchers.IO)
+
+  fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> =
+    preferences.observeChatTheme(contactId).flowOn(Dispatchers.IO)
+
+  val voluntaryMood: Flow<VoluntaryMoodVibe> =
+    preferences.voluntaryMoodFlow.flowOn(Dispatchers.IO)
 
   suspend fun initializeIdentity() = withContext(Dispatchers.IO) {
     preferences.ensureVaultIdentity()
@@ -188,6 +236,11 @@ class VaultRepository(
     withContext(Dispatchers.IO) {
       vaultDao.setContactAccepted(vaultId, mutualAccepted)
       vaultDao.setContactMutual(vaultId, mutualAccepted)
+    }
+
+  suspend fun setContactVerified(vaultId: String, verified: Boolean) =
+    withContext(Dispatchers.IO) {
+      vaultDao.setContactVerified(vaultId, verified)
     }
 
   suspend fun deleteContactAndThread(vaultId: String) = withContext(Dispatchers.IO) {
@@ -398,6 +451,152 @@ class VaultRepository(
       }
     }
 
+  suspend fun resendCustomSticker(contactId: String, source: ChatMessage): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val srcBlob = source.mediaBlobName ?: error("Sticker blob missing")
+        val bytes = mediaStore.readDecryptedBytes(srcBlob, aadForMessage(source.id)).getOrThrow()
+        val messageId = UUID.randomUUID().toString()
+        val newBlob = mediaStore.saveEncryptedBytes(bytes, aadForMessage(messageId))
+        bytes.fill(0)
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.STICKER,
+          plainCaption = "Custom encrypted sticker",
+          mediaBlobName = newBlob,
+          mediaMimeType = source.mediaMimeType ?: "image/png",
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null,
+          preAssignedId = messageId
+        )
+      }
+    }
+
+  suspend fun saveChatTheme(
+    contactId: String,
+    config: ChatThemeConfig,
+    shareForBoth: Boolean,
+    galleryPhotoUri: Uri? = null
+  ): Result<ChatThemeConfig> = withContext(Dispatchers.IO) {
+    runCatching {
+      val blobName = if (galleryPhotoUri != null) {
+        val imported = mediaStore.importAndEncryptUri(galleryPhotoUri, "wallpaper:$contactId").getOrThrow()
+        imported.blobName
+      } else {
+        config.galleryBlobName
+      }
+      val finalConfig = config.copy(
+        galleryBlobName = blobName,
+        sharedForBoth = shareForBoth,
+        updatedAt = System.currentTimeMillis()
+      )
+      preferences.saveChatTheme(contactId, finalConfig)
+      if (shareForBoth) {
+        val summary = "Updated theme · ${finalConfig.wallpaper.label} + ${finalConfig.bubbleStyle.label} (For Both of Us)"
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.THEME_EVENT,
+          plainCaption = summary,
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+      finalConfig
+    }
+  }
+
+  suspend fun loadWallpaperBytes(contactId: String, blobName: String): ByteArray? =
+    withContext(Dispatchers.IO) {
+      mediaStore.readDecryptedBytes(blobName, "wallpaper:$contactId").getOrNull()
+    }
+
+  suspend fun saveVoluntaryMood(mood: VoluntaryMoodVibe) = withContext(Dispatchers.IO) {
+    preferences.saveVoluntaryMood(mood)
+  }
+
+  suspend fun sendMastiCard(contactId: String, card: MastiCard): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.MASTI_CARD,
+          plainCaption = card.toJson(),
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
+
+  suspend fun sendRapidFirePoll(contactId: String, poll: RapidFirePoll): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.POLL_CARD,
+          plainCaption = poll.copy(myVote = -1, peerVote = -1).toJson(),
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
+
+  suspend fun voteRapidFirePoll(messageId: String, optionIndex: Int) =
+    withContext(Dispatchers.IO) {
+      val entity = vaultDao.getMessageById(messageId) ?: return@withContext
+      val current = RapidFirePoll.fromJson(decryptMessageBody(entity)) ?: return@withContext
+      val updated = current.copy(myVote = optionIndex.coerceIn(0, 1))
+      val enc = cryptoEngine.encryptText(updated.toJson(), aadForMessage(messageId))
+      vaultDao.updateMessageEncryptedBody(messageId, enc)
+    }
+
+  suspend fun sendSecretNote(contactId: String, secretText: String): Result<Unit> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val clean = secretText.trim()
+        require(clean.isNotEmpty()) { "Empty secret note" }
+        val payload = SecretNotePayload(secretText = clean, hint = "Tap to reveal secret!", revealed = false)
+        persistAndDispatch(
+          contactId = contactId,
+          messageType = MessageType.SECRET_NOTE,
+          plainCaption = payload.toJson(),
+          mediaBlobName = null,
+          mediaMimeType = null,
+          mediaDurationMs = 0L,
+          isViewOnce = false,
+          soundEmojiId = null,
+          stickerId = null,
+          waveformSamples = null
+        )
+      }
+    }
+
+  suspend fun revealSecretNote(messageId: String) = withContext(Dispatchers.IO) {
+    val entity = vaultDao.getMessageById(messageId) ?: return@withContext
+    val current = SecretNotePayload.fromJson(decryptMessageBody(entity)) ?: return@withContext
+    if (current.revealed) return@withContext
+    val updated = current.copy(revealed = true)
+    val enc = cryptoEngine.encryptText(updated.toJson(), aadForMessage(messageId))
+    vaultDao.updateMessageEncryptedBody(messageId, enc)
+  }
+
   suspend fun sendMediaAttachment(
     contactId: String,
     uri: Uri,
@@ -499,7 +698,7 @@ class VaultRepository(
         mediaBlobName = mediaBlobName,
         mediaMimeType = mediaMimeType,
         mediaDurationMs = mediaDurationMs,
-        deliveryState = DeliveryState.SEALED_LOCAL.name,
+        deliveryState = DeliveryState.SENDING.name,
         transportMode = preferredTransport.name,
         createdAt = now,
         expiresAt = expiresAt,
@@ -514,17 +713,33 @@ class VaultRepository(
       )
     )
 
-    val outcome = relayRepository.dispatchEncryptedPacket(
-      packet = EncryptedPacket(
-        packetId = messageId,
-        senderVaultId = myVaultId,
-        recipientVaultId = contactId,
-        ciphertextEnvelope = ciphertext,
-        messageType = messageType,
-        createdAt = now
-      ),
-      preferredMode = preferredTransport
-    )
+    // Smooth visual morphing: Sending -> Encrypted single tick -> Delivered double tick
+    vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
+
+    val outcome = if (realTimeTransport.isCloudConfigured) {
+      realTimeTransport.sendEnvelope(
+        EncryptedPacket(
+          packetId = messageId,
+          senderVaultId = myVaultId,
+          recipientVaultId = contactId,
+          ciphertextEnvelope = ciphertext,
+          messageType = messageType,
+          createdAt = now
+        )
+      )
+    } else {
+      relayRepository.dispatchEncryptedPacket(
+        packet = EncryptedPacket(
+          packetId = messageId,
+          senderVaultId = myVaultId,
+          recipientVaultId = contactId,
+          ciphertextEnvelope = ciphertext,
+          messageType = messageType,
+          createdAt = now
+        ),
+        preferredMode = preferredTransport
+      )
+    }
     vaultDao.updateDeliveryState(messageId, outcome.deliveryState.name)
   }
 
@@ -576,6 +791,19 @@ class VaultRepository(
         wrappedKeyEnvelope = wrappedKey,
         privacyMode = privacyMode.id,
         encryptedAudienceIds = encryptedAudience
+      )
+    )
+    realTimeTransport.publishEncryptedStatus(
+      EncryptedStatusEnvelope(
+        statusId = statusId,
+        authorVaultId = myId,
+        wrappedKeyEnvelope = wrappedKey,
+        encryptedAlias = encryptedAlias,
+        encryptedText = encryptedText,
+        accentKey = accentKey,
+        privacyMode = privacyMode.id,
+        encryptedAudienceIds = encryptedAudience,
+        expiresAtMs = expiresAt
       )
     )
   }
@@ -668,6 +896,8 @@ class VaultRepository(
   suspend fun setDefaultTimer(timer: AutoDestructTimer) = preferences.setDefaultTimer(timer)
   suspend fun setTransportMode(mode: TransportMode) = preferences.setTransportMode(mode)
   suspend fun setAutoLockOnBackground(enabled: Boolean) = preferences.setAutoLockOnBackground(enabled)
+  suspend fun setAutoLockTimeout(timeout: AutoLockTimeout) = preferences.setAutoLockTimeout(timeout)
+  suspend fun setBiometricEnabled(enabled: Boolean) = preferences.setBiometricEnabled(enabled)
   suspend fun setSilentSoundEmojis(silent: Boolean) = preferences.setSilentSoundEmojis(silent)
   suspend fun setThemePreset(preset: VaultThemePreset) = preferences.setThemePreset(preset)
   suspend fun setBubbleAccent(accent: BubbleAccentPreset) = preferences.setBubbleAccent(accent)
@@ -685,6 +915,9 @@ class VaultRepository(
   }
 
   fun computeFingerprint(material: String): String = cryptoEngine.computeFingerprint(material)
+  fun generateInviteCode(vaultId: String): String = cryptoEngine.generateInviteCode(vaultId)
+  fun computeSafetyNumber(localVaultId: String, remoteVaultId: String): String =
+    cryptoEngine.computeSafetyNumber(localVaultId, remoteVaultId)
   fun isKeystoreActive(): Boolean = cryptoEngine.isKeyActive()
   fun isValidVaultId(id: String): Boolean = cryptoEngine.isValidVaultId(id)
 

@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,14 +28,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.core.perf.LocalDevicePerf
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.VaultIndigoTint
 import com.example.ui.theme.VaultSlateBlue
 import com.example.ui.theme.VaultTheme
 
 /**
- * Shared dynamic Theme Studio container surface with subtle vertical gradient sheen.
- * Lightweight (no expensive RenderEffect blur per row) to sustain locked 120Hz scrolling.
+ * Shared dynamic Theme Studio container surface.
+ * On low-RAM (<4GB) phones, switches to a single-pass flat surface to avoid shader overdraw
+ * while preserving crisp borders and smooth scrolling.
  */
 @Composable
 fun ObsidianGlassCard(
@@ -45,11 +48,19 @@ fun ObsidianGlassCard(
   bottomTint: Color = VaultTheme.palette.surface.copy(alpha = 0.92f),
   content: @Composable BoxScope.() -> Unit
 ) {
-  val brush = Brush.verticalGradient(colors = listOf(topTint, bottomTint))
+  val perf = LocalDevicePerf.current
+  val bgModifier = if (perf.enableRichShadowsAndGradients) {
+    val brush = remember(topTint, bottomTint) {
+      Brush.verticalGradient(colors = listOf(topTint, bottomTint))
+    }
+    Modifier.background(brush = brush)
+  } else {
+    Modifier.background(color = bottomTint)
+  }
   Box(
     modifier = modifier
       .clip(shape)
-      .background(brush = brush)
+      .then(bgModifier)
       .border(BorderStroke(1.dp, accentBorder), shape = shape),
     content = content
   )
@@ -64,18 +75,18 @@ fun ObsidianBackdrop(
   content: @Composable BoxScope.() -> Unit
 ) {
   val palette = VaultTheme.palette
-  Box(
-    modifier = modifier.background(
-      brush = Brush.verticalGradient(
-        colors = listOf(
-          palette.backdropTop,
-          palette.baseBg,
-          palette.voidBg
-        )
+  val perf = LocalDevicePerf.current
+  val bgModifier = if (perf.enableRichShadowsAndGradients) {
+    val brush = remember(palette.backdropTop, palette.baseBg, palette.voidBg) {
+      Brush.verticalGradient(
+        colors = listOf(palette.backdropTop, palette.baseBg, palette.voidBg)
       )
-    ),
-    content = content
-  )
+    }
+    Modifier.background(brush = brush)
+  } else {
+    Modifier.background(color = palette.voidBg)
+  }
+  Box(modifier = modifier.then(bgModifier), content = content)
 }
 
 /**

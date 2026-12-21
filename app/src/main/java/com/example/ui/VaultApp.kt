@@ -1,43 +1,30 @@
 package com.example.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -46,8 +33,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.R
+import com.example.domain.model.VaultContact
+import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.components.ObsidianBackdrop
+import com.example.ui.components.SafetyNumberDialog
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatVaultPinDialog
 import com.example.ui.screens.ChatVaultScreen
@@ -56,7 +45,6 @@ import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
 import com.example.ui.screens.PrivacySettingsScreen
 import com.example.ui.theme.TextPrimary
-import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VaultChatTheme
 import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.launch
@@ -72,7 +60,11 @@ object VaultRoutes {
 }
 
 @Composable
-fun VaultApp(viewModel: VaultViewModel) {
+fun VaultApp(
+  viewModel: VaultViewModel,
+  canUseBiometrics: Boolean = false,
+  onRequestBiometricUnlock: ((String) -> Unit) -> Unit = {}
+) {
   val lockState by viewModel.lockState.collectAsStateWithLifecycle()
   val settings by viewModel.settings.collectAsStateWithLifecycle()
 
@@ -86,6 +78,9 @@ fun VaultApp(viewModel: VaultViewModel) {
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val statusUpdates by viewModel.statusUpdates.collectAsStateWithLifecycle()
     val relayQueueCount by viewModel.relayQueueCount.collectAsStateWithLifecycle()
+    val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val voluntaryMood by viewModel.voluntaryMood.collectAsStateWithLifecycle()
+    val customStickers by viewModel.customStickers.collectAsStateWithLifecycle()
     val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
     val isVoiceLocked by viewModel.isVoiceLocked.collectAsStateWithLifecycle()
     val recordingWaveform by viewModel.recordingWaveform.collectAsStateWithLifecycle()
@@ -97,6 +92,7 @@ fun VaultApp(viewModel: VaultViewModel) {
     val scope = rememberCoroutineScope()
     val navController = rememberNavController()
     var showChatVaultPinPrompt by remember { mutableStateOf(false) }
+    var safetyNumberPeerId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
       viewModel.toastEvents.collect { msg -> snackbarHostState.showSnackbar(msg) }
@@ -113,6 +109,9 @@ fun VaultApp(viewModel: VaultViewModel) {
         state = lockState,
         vaultId = settings.vaultId,
         hasDuressPin = settings.hasDuressPin,
+        biometricEnabled = settings.biometricEnabled,
+        canUseBiometrics = canUseBiometrics,
+        onRequestBiometricUnlock = onRequestBiometricUnlock,
         onDigit = viewModel::onPinDigit,
         onBackspace = viewModel::onPinBackspace
       )
@@ -131,6 +130,14 @@ fun VaultApp(viewModel: VaultViewModel) {
       scope.launch { snackbarHostState.showSnackbar(message) }
     }
 
+    val navigateTab: (String) -> Unit = { route ->
+      navController.navigate(route) {
+        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+      }
+    }
+
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
       Scaffold(
         containerColor = Color.Transparent,
@@ -147,95 +154,28 @@ fun VaultApp(viewModel: VaultViewModel) {
         },
         bottomBar = {
           if (showBottomBar) {
-            Surface(
-              color = palette.surface.copy(alpha = 0.94f),
-              border = BorderStroke(0.5.dp, palette.glassBorder)
-            ) {
-              NavigationBar(
-                containerColor = Color.Transparent,
-                tonalElevation = 0.dp,
-                windowInsets = WindowInsets.navigationBars
-              ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                  selectedIconColor = palette.accent,
-                  selectedTextColor = palette.accent,
-                  indicatorColor = palette.accentContainer,
-                  unselectedIconColor = TextTertiary,
-                  unselectedTextColor = TextTertiary
-                )
-
-                NavigationBarItem(
-                  selected = currentRoute == VaultRoutes.INBOX,
-                  onClick = {
-                    navController.navigate(VaultRoutes.INBOX) {
-                      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                      launchSingleTop = true
-                      restoreState = true
-                    }
-                  },
-                  icon = {
-                    Icon(
-                      if (currentRoute == VaultRoutes.INBOX) Icons.Rounded.ChatBubble else Icons.Outlined.ChatBubbleOutline,
-                      contentDescription = stringResource(R.string.nav_inbox)
-                    )
-                  },
-                  label = { Text(stringResource(R.string.nav_inbox), style = MaterialTheme.typography.labelLarge) },
-                  colors = itemColors,
-                  modifier = Modifier.testTag("nav_inbox")
-                )
-
-                NavigationBarItem(
-                  selected = currentRoute == VaultRoutes.CONTACTS,
-                  onClick = {
-                    navController.navigate(VaultRoutes.CONTACTS) {
-                      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                      launchSingleTop = true
-                      restoreState = true
-                    }
-                  },
-                  icon = {
-                    Icon(
-                      if (currentRoute == VaultRoutes.CONTACTS) Icons.Rounded.Groups else Icons.Outlined.Groups,
-                      contentDescription = stringResource(R.string.nav_contacts)
-                    )
-                  },
-                  label = { Text(stringResource(R.string.nav_contacts), style = MaterialTheme.typography.labelLarge) },
-                  colors = itemColors,
-                  modifier = Modifier.testTag("nav_contacts")
-                )
-
-                NavigationBarItem(
-                  selected = currentRoute == VaultRoutes.SETTINGS,
-                  onClick = {
-                    navController.navigate(VaultRoutes.SETTINGS) {
-                      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                      launchSingleTop = true
-                      restoreState = true
-                    }
-                  },
-                  icon = {
-                    Icon(
-                      if (currentRoute == VaultRoutes.SETTINGS) Icons.Rounded.Shield else Icons.Outlined.Shield,
-                      contentDescription = stringResource(R.string.nav_settings)
-                    )
-                  },
-                  label = { Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.labelLarge) },
-                  colors = itemColors,
-                  modifier = Modifier.testTag("nav_settings")
-                )
-              }
-            }
+            FloatingPillNavBar(
+              currentRoute = currentRoute,
+              onNavigate = navigateTab,
+              inboxRoute = VaultRoutes.INBOX,
+              contactsRoute = VaultRoutes.CONTACTS,
+              settingsRoute = VaultRoutes.SETTINGS
+            )
           }
         }
       ) { innerPadding ->
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .padding(bottom = innerPadding.calculateBottomPadding())
+            .padding(top = innerPadding.calculateTopPadding())
         ) {
           NavHost(
             navController = navController,
             startDestination = VaultRoutes.INBOX,
+            enterTransition = { fadeIn(tween(170)) },
+            exitTransition = { fadeOut(tween(150)) },
+            popEnterTransition = { fadeIn(tween(170)) },
+            popExitTransition = { fadeOut(tween(150)) },
             modifier = Modifier.fillMaxSize()
           ) {
             composable(VaultRoutes.INBOX) {
@@ -247,24 +187,25 @@ fun VaultApp(viewModel: VaultViewModel) {
                 defaultStatusExcludedIds = settings.statusExcludedIds,
                 defaultStatusIncludedIds = settings.statusIncludedIds,
                 transportMode = settings.transportMode,
+                connectionState = connectionState,
+                voluntaryMood = voluntaryMood,
+                onSelectVoluntaryMood = viewModel::saveVoluntaryMood,
                 onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                 onMoveToVault = { contactId -> viewModel.setContactHidden(contactId, true) },
                 onTriggerChatVault = { showChatVaultPinPrompt = true },
                 onPostStatus = viewModel::postStatusUpdate,
                 onDeleteStatus = viewModel::deleteStatusUpdate,
-                onOpenContacts = {
-                  navController.navigate(VaultRoutes.CONTACTS) {
-                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                    launchSingleTop = true
-                    restoreState = true
-                  }
-                },
+                onOpenContacts = { navigateTab(VaultRoutes.CONTACTS) },
                 onLockNow = viewModel::lockVaultNow,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
               )
             }
 
-            composable(VaultRoutes.CHAT_VAULT) {
+            composable(
+              route = VaultRoutes.CHAT_VAULT,
+              enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
+              popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+            ) {
               ChatVaultScreen(
                 hiddenConversations = hiddenConversations,
                 onBack = { navController.popBackStack() },
@@ -277,12 +218,17 @@ fun VaultApp(viewModel: VaultViewModel) {
               val myFingerprint = remember(settings.vaultId) {
                 if (settings.vaultId.isNotBlank()) viewModel.computeFingerprint(settings.vaultId) else ""
               }
+              val myInviteCode = remember(settings.vaultId) {
+                if (settings.vaultId.isNotBlank()) viewModel.generateInviteCode(settings.vaultId) else ""
+              }
               ContactsScreen(
                 myVaultId = settings.vaultId,
                 myFingerprint = myFingerprint,
+                inviteCode = myInviteCode,
                 contacts = contacts,
                 onAddContact = viewModel::addContact,
                 onToggleMutualAccepted = viewModel::setContactMutualAccepted,
+                onVerifyPeer = { peer -> safetyNumberPeerId = peer.vaultId },
                 onDeleteContact = viewModel::deleteContactAndThread,
                 onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                 onShowToast = showToast,
@@ -297,12 +243,15 @@ fun VaultApp(viewModel: VaultViewModel) {
                 contacts = contacts,
                 keystoreActive = remember(settings.vaultId) { viewModel.isKeystoreActive() },
                 relayQueueCount = relayQueueCount,
+                canUseBiometrics = canUseBiometrics,
                 onSelectThemePreset = viewModel::setThemePreset,
                 onSelectBubbleAccent = viewModel::setBubbleAccent,
                 onSelectDefaultTimer = viewModel::setDefaultTimer,
                 onSelectTransportMode = viewModel::setTransportMode,
                 onUpdateStatusPrivacy = viewModel::setStatusPrivacyConfig,
                 onToggleAutoLock = viewModel::setAutoLockOnBackground,
+                onSelectAutoLockTimeout = viewModel::setAutoLockTimeout,
+                onToggleBiometric = viewModel::setBiometricEnabled,
                 onToggleSilentSoundEmojis = viewModel::setSilentSoundEmojis,
                 onUpdateVaultPin = viewModel::updateVaultPin,
                 onUpdateDuressPin = viewModel::updateDuressPin,
@@ -318,13 +267,22 @@ fun VaultApp(viewModel: VaultViewModel) {
 
             composable(
               route = VaultRoutes.CHAT_DETAIL,
-              arguments = listOf(navArgument("contactId") { type = NavType.StringType })
+              arguments = listOf(navArgument("contactId") { type = NavType.StringType }),
+              enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
+              exitTransition = { fadeOut(tween(140)) },
+              popEnterTransition = { fadeIn(tween(180)) },
+              popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
             ) { entry ->
               val contactId = entry.arguments?.getString("contactId").orEmpty()
               val contact by viewModel.observeContact(contactId)
                 .collectAsStateWithLifecycle(initialValue = null)
-              val messages by viewModel.observeMessages(contactId)
+              var messageLimit by remember(contactId) { mutableIntStateOf(60) }
+              val messages by viewModel.observeRecentMessages(contactId, messageLimit)
                 .collectAsStateWithLifecycle(initialValue = emptyList())
+              val totalCount by viewModel.observeMessageCount(contactId)
+                .collectAsStateWithLifecycle(initialValue = 0)
+              val chatTheme by viewModel.observeChatTheme(contactId)
+                .collectAsStateWithLifecycle(initialValue = com.example.domain.model.ChatThemeConfig())
 
               LaunchedEffect(contactId, messages.size) {
                 viewModel.markThreadReadLocally(contactId)
@@ -333,6 +291,10 @@ fun VaultApp(viewModel: VaultViewModel) {
               ChatDetailScreen(
                 contact = contact,
                 messages = messages,
+                hasOlderMessages = totalCount > messages.size,
+                chatTheme = chatTheme,
+                customStickers = customStickers,
+                voluntaryMood = voluntaryMood,
                 isRecordingVoice = isRecordingVoice,
                 isVoiceLocked = isVoiceLocked,
                 recordingWaveform = recordingWaveform,
@@ -341,6 +303,19 @@ fun VaultApp(viewModel: VaultViewModel) {
                 voiceSpeed = voiceSpeed,
                 silentSoundEmojis = settings.silentSoundEmojis,
                 loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
+                loadWallpaperBitmap = { blob -> viewModel.loadWallpaperBitmap(contactId, blob) },
+                onLoadOlderMessages = { messageLimit += 60 },
+                onOpenSafetyNumber = { if (contact != null) safetyNumberPeerId = contactId },
+                onSaveChatTheme = { cfg, shareBoth, photoUri ->
+                  viewModel.saveChatTheme(contactId, cfg, shareBoth, photoUri)
+                },
+                onSelectVoluntaryMood = viewModel::saveVoluntaryMood,
+                onSendMastiCard = { card -> viewModel.sendMastiCard(contactId, card) },
+                onSendRapidFirePoll = { poll -> viewModel.sendRapidFirePoll(contactId, poll) },
+                onVoteRapidFirePoll = viewModel::voteRapidFirePoll,
+                onSendSecretNote = { text -> viewModel.sendSecretNote(contactId, text) },
+                onRevealSecretNote = viewModel::revealSecretNote,
+                onResendCustomSticker = { src -> viewModel.resendCustomSticker(contactId, src) },
                 onBack = { navController.popBackStack() },
                 onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
                 onSaveDraft = { draft -> viewModel.saveDraftDebounced(contactId, draft) },
@@ -380,6 +355,23 @@ fun VaultApp(viewModel: VaultViewModel) {
           }
         }
       }
+    }
+
+    val verifiedPeer: VaultContact? = safetyNumberPeerId?.let { id ->
+      contacts.firstOrNull { it.vaultId == id }
+    }
+    if (verifiedPeer != null) {
+      val safetyNumber = remember(settings.vaultId, verifiedPeer.vaultId) {
+        viewModel.computeSafetyNumber(settings.vaultId, verifiedPeer.vaultId)
+      }
+      SafetyNumberDialog(
+        contact = verifiedPeer,
+        myVaultId = settings.vaultId,
+        safetyNumber = safetyNumber,
+        onToggleVerified = { verified -> viewModel.setContactVerified(verifiedPeer.vaultId, verified) },
+        onCopied = { showToast("Safety Number copied") },
+        onDismiss = { safetyNumberPeerId = null }
+      )
     }
 
     if (showChatVaultPinPrompt) {

@@ -4,13 +4,27 @@ import androidx.compose.runtime.Immutable
 
 enum class AutoDestructTimer(val seconds: Long, val label: String, val shortLabel: String) {
   OFF(0L, "Off", "Off"),
-  ONE_MIN(60L, "1 minute", "1m"),
+  FIVE_MIN(300L, "5 minutes", "5m"),
   ONE_HOUR(3600L, "1 hour", "1h"),
-  TWENTY_FOUR_HOURS(86400L, "24 hours", "24h");
+  TWENTY_FOUR_HOURS(86400L, "24 hours", "24h"),
+  SEVEN_DAYS(604800L, "7 days", "7d");
 
   companion object {
     fun fromSeconds(seconds: Long): AutoDestructTimer =
-      entries.firstOrNull { it.seconds == seconds } ?: OFF
+      entries.firstOrNull { it.seconds == seconds }
+        ?: if (seconds == 60L) FIVE_MIN else OFF
+  }
+}
+
+enum class AutoLockTimeout(val millis: Long, val label: String, val shortLabel: String) {
+  IMMEDIATE(0L, "Immediate", "Now"),
+  THIRTY_SEC(30_000L, "30 seconds", "30s"),
+  ONE_MIN(60_000L, "1 minute", "1m"),
+  FIVE_MIN(300_000L, "5 minutes", "5m");
+
+  companion object {
+    fun fromMillis(millis: Long): AutoLockTimeout =
+      entries.firstOrNull { it.millis == millis } ?: IMMEDIATE
   }
 }
 
@@ -30,7 +44,11 @@ enum class MessageType {
   VIDEO,
   VOICE,
   SOUND_EMOJI,
-  STICKER;
+  STICKER,
+  MASTI_CARD,
+  POLL_CARD,
+  SECRET_NOTE,
+  THEME_EVENT;
 
   companion object {
     fun fromName(name: String): MessageType =
@@ -39,9 +57,11 @@ enum class MessageType {
 }
 
 enum class DeliveryState(val label: String) {
-  SEALED_LOCAL("Sealed locally"),
-  RELAYED_PURGED("Relayed · blob purged"),
-  P2P_DELIVERED("P2P delivered");
+  SENDING("Sending…"),
+  SEALED_LOCAL("Encrypted"),
+  RELAYED_PURGED("Delivered"),
+  P2P_DELIVERED("Delivered"),
+  READ_LOCAL("Read");
 
   companion object {
     fun fromName(name: String): DeliveryState =
@@ -84,34 +104,67 @@ object ReactionCatalog {
 }
 
 enum class StickerPack(val id: String, val title: String) {
-  CIPHER_GLYPHS("cipher", "Cipher Glyphs"),
-  NEON_PULSE("pulse", "Neon Pulse")
+  FUNNY("funny", "Funny"),
+  SERIOUS("mood", "Mood"),
+  CUTE("cute", "Cute"),
+  CUSTOM("custom", "Mine")
 }
 
 @Immutable
 data class BuiltInSticker(
   val id: String,
   val pack: StickerPack,
-  val label: String
+  val label: String,
+  val glyph: String = "",
+  val badgeText: String = ""
 )
 
 object VaultStickerCatalog {
   val all: List<BuiltInSticker> = listOf(
-    BuiltInSticker("glyph_shield", StickerPack.CIPHER_GLYPHS, "Ghost Shield"),
-    BuiltInSticker("glyph_lock", StickerPack.CIPHER_GLYPHS, "Vault Sealed"),
-    BuiltInSticker("glyph_eye", StickerPack.CIPHER_GLYPHS, "Zero Trace"),
-    BuiltInSticker("glyph_key", StickerPack.CIPHER_GLYPHS, "Key Verified"),
-    BuiltInSticker("glyph_burn", StickerPack.CIPHER_GLYPHS, "Burn Mode"),
-    BuiltInSticker("glyph_node", StickerPack.CIPHER_GLYPHS, "P2P Direct"),
-    BuiltInSticker("pulse_radar", StickerPack.NEON_PULSE, "Clear Channel"),
-    BuiltInSticker("pulse_bolt", StickerPack.NEON_PULSE, "Fast Burst"),
-    BuiltInSticker("pulse_orb", StickerPack.NEON_PULSE, "Stealth Orb"),
-    BuiltInSticker("pulse_hex", StickerPack.NEON_PULSE, "Cipher Hex"),
-    BuiltInSticker("pulse_wave", StickerPack.NEON_PULSE, "Signal Safe"),
-    BuiltInSticker("pulse_star", StickerPack.NEON_PULSE, "Vault Prime")
+    // Funny / Desi Humor
+    BuiltInSticker("fun_chai", StickerPack.FUNNY, "Chai First", "☕", "PEHLE CHAI"),
+    BuiltInSticker("fun_dramay", StickerPack.FUNNY, "Full Drama", "🎭", "FULL DRAMA"),
+    BuiltInSticker("fun_bas_kar", StickerPack.FUNNY, "Bas Kar Yaar", "🤣", "BAS KAR YAAR"),
+    BuiltInSticker("fun_jugaad", StickerPack.FUNNY, "Pro Jugaad", "🛠️", "100% JUGAAD"),
+    BuiltInSticker("fun_seen", StickerPack.FUNNY, "No Seen", "👀", "SHAKK NA KAR"),
+    BuiltInSticker("fun_paisay", StickerPack.FUNNY, "Broke Vibe", "🫠", "AAJ BROKE"),
+
+    // Serious / Mood
+    BuiltInSticker("mood_calm", StickerPack.SERIOUS, "Calm Mode", "🧘", "SUKOON"),
+    BuiltInSticker("mood_think", StickerPack.SERIOUS, "Thinking", "🤔", "SOCH RAHA"),
+    BuiltInSticker("mood_respect", StickerPack.SERIOUS, "Respect", "🫡", "RESPECT"),
+    BuiltInSticker("mood_sorry", StickerPack.SERIOUS, "Sorry", "🙏", "MAFF KAR DO"),
+    BuiltInSticker("mood_angry", StickerPack.SERIOUS, "Gussa", "😤", "GUSSA HU"),
+    BuiltInSticker("mood_dramatic", StickerPack.SERIOUS, "Dramatic", "⚡", "SERIOUS"),
+
+    // Cute / Romance
+    BuiltInSticker("cute_miss", StickerPack.CUTE, "Miss You", "🥺", "MISS U"),
+    BuiltInSticker("cute_heart", StickerPack.CUTE, "Dil Se", "💖", "DIL SE"),
+    BuiltInSticker("cute_hug", StickerPack.CUTE, "Warm Hug", "🫂", "JAADU HUG"),
+    BuiltInSticker("cute_blush", StickerPack.CUTE, "Blush", "😊", "SHARMA GAYA"),
+    BuiltInSticker("cute_star", StickerPack.CUTE, "Mera Star", "✨", "SPECIAL"),
+    BuiltInSticker("cute_goodnight", StickerPack.CUTE, "Sweet Dreams", "🌙", "SHAB BAKHAIR"),
+
+    // Keep legacy built-in IDs discoverable so existing saved threads render seamlessly
+    BuiltInSticker("glyph_shield", StickerPack.SERIOUS, "Ghost Shield"),
+    BuiltInSticker("glyph_lock", StickerPack.SERIOUS, "Vault Sealed"),
+    BuiltInSticker("glyph_eye", StickerPack.SERIOUS, "Zero Trace"),
+    BuiltInSticker("glyph_key", StickerPack.SERIOUS, "Key Verified"),
+    BuiltInSticker("glyph_burn", StickerPack.FUNNY, "Burn Mode"),
+    BuiltInSticker("glyph_node", StickerPack.SERIOUS, "P2P Direct"),
+    BuiltInSticker("pulse_radar", StickerPack.SERIOUS, "Clear Channel"),
+    BuiltInSticker("pulse_bolt", StickerPack.FUNNY, "Fast Burst"),
+    BuiltInSticker("pulse_orb", StickerPack.CUTE, "Stealth Orb"),
+    BuiltInSticker("pulse_hex", StickerPack.SERIOUS, "Cipher Hex"),
+    BuiltInSticker("pulse_wave", StickerPack.CUTE, "Signal Safe"),
+    BuiltInSticker("pulse_star", StickerPack.CUTE, "Vault Prime")
   )
 
-  fun byPack(pack: StickerPack): List<BuiltInSticker> = all.filter { it.pack == pack }
+  fun byPack(pack: StickerPack): List<BuiltInSticker> = when (pack) {
+    StickerPack.CUSTOM -> emptyList()
+    else -> all.filter { it.pack == pack && it.glyph.isNotEmpty() }
+  }
+
   fun find(id: String?): BuiltInSticker? = all.firstOrNull { it.id == id }
 }
 

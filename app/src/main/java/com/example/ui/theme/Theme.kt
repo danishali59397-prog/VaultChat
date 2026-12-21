@@ -8,7 +8,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.core.perf.DevicePerfProfile
+import com.example.core.perf.LocalDevicePerf
 
 private val ColorOutlineSubtle = Color(0x1AA7C2E0)
 
@@ -25,6 +28,8 @@ fun VaultChatTheme(
   bubbleAccent: BubbleAccentPreset = BubbleAccentPreset.CYAN,
   content: @Composable () -> Unit
 ) {
+  val context = LocalContext.current
+  val devicePerf = remember(context) { DevicePerfProfile.detect(context) }
   val palette = remember(themePreset, bubbleAccent) {
     resolveVaultPalette(themePreset, bubbleAccent)
   }
@@ -60,7 +65,10 @@ fun VaultChatTheme(
     )
   }
 
-  CompositionLocalProvider(LocalVaultPalette provides palette) {
+  CompositionLocalProvider(
+    LocalVaultPalette provides palette,
+    LocalDevicePerf provides devicePerf
+  ) {
     MaterialTheme(
       colorScheme = colorScheme,
       typography = VaultTypography,

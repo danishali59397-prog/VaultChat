@@ -9,8 +9,11 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.crypto.CryptoEngine
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.AutoLockTimeout
+import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
+import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +30,8 @@ data class VaultSecuritySettings(
   val defaultTimer: AutoDestructTimer = AutoDestructTimer.TWENTY_FOUR_HOURS,
   val transportMode: TransportMode = TransportMode.DIRECT_P2P,
   val autoLockOnBackground: Boolean = true,
+  val autoLockTimeout: AutoLockTimeout = AutoLockTimeout.IMMEDIATE,
+  val biometricEnabled: Boolean = false,
   val isDuressDummyMode: Boolean = false,
   val silentSoundEmojis: Boolean = false,
   val themePreset: VaultThemePreset = VaultThemePreset.OBSIDIAN_GLASS,
@@ -58,6 +63,8 @@ class VaultPreferences(
     val DEFAULT_TIMER_SEC = longPreferencesKey("default_timer_sec")
     val TRANSPORT_MODE = stringPreferencesKey("transport_mode")
     val AUTO_LOCK_BG = booleanPreferencesKey("auto_lock_bg")
+    val AUTO_LOCK_TIMEOUT_MS = longPreferencesKey("auto_lock_timeout_ms")
+    val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
     val DURESS_DUMMY_MODE = booleanPreferencesKey("duress_dummy_mode")
     val SILENT_SOUND_EMOJIS = booleanPreferencesKey("silent_sound_emojis")
     val THEME_PRESET = stringPreferencesKey("theme_preset")
@@ -65,6 +72,8 @@ class VaultPreferences(
     val STATUS_PRIVACY_MODE = stringPreferencesKey("status_privacy_mode")
     val STATUS_EXCLUDED_IDS = stringSetPreferencesKey("status_excluded_ids")
     val STATUS_INCLUDED_IDS = stringSetPreferencesKey("status_included_ids")
+    val VOLUNTARY_MOOD_ENC = stringPreferencesKey("voluntary_mood_enc")
+    fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
 
   val settingsFlow: Flow<VaultSecuritySettings> = context.vaultDataStore.data.map { prefs ->
@@ -80,6 +89,10 @@ class VaultPreferences(
         prefs[Keys.TRANSPORT_MODE] ?: TransportMode.DIRECT_P2P.name
       ),
       autoLockOnBackground = prefs[Keys.AUTO_LOCK_BG] ?: true,
+      autoLockTimeout = AutoLockTimeout.fromMillis(
+        prefs[Keys.AUTO_LOCK_TIMEOUT_MS] ?: AutoLockTimeout.IMMEDIATE.millis
+      ),
+      biometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
       isDuressDummyMode = prefs[Keys.DURESS_DUMMY_MODE] ?: false,
       silentSoundEmojis = prefs[Keys.SILENT_SOUND_EMOJIS] ?: false,
       themePreset = VaultThemePreset.fromId(prefs[Keys.THEME_PRESET]),
@@ -186,6 +199,14 @@ class VaultPreferences(
     context.vaultDataStore.edit { it[Keys.AUTO_LOCK_BG] = enabled }
   }
 
+  suspend fun setAutoLockTimeout(timeout: AutoLockTimeout) {
+    context.vaultDataStore.edit { it[Keys.AUTO_LOCK_TIMEOUT_MS] = timeout.millis }
+  }
+
+  suspend fun setBiometricEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
+  }
+
   suspend fun setSilentSoundEmojis(silent: Boolean) {
     context.vaultDataStore.edit { it[Keys.SILENT_SOUND_EMOJIS] = silent }
   }
@@ -210,6 +231,30 @@ class VaultPreferences(
     }
   }
 
+  fun observeChatTheme(vaultId: String): Flow<ChatThemeConfig> =
+    context.vaultDataStore.data.map { prefs ->
+      val enc = prefs[Keys.chatThemeKey(vaultId)] ?: return@map ChatThemeConfig()
+      val json = cryptoEngine.decryptText(enc, "chat_theme:$vaultId").getOrNull()
+      ChatThemeConfig.fromJson(json)
+    }
+
+  suspend fun saveChatTheme(vaultId: String, config: ChatThemeConfig) {
+    val enc = cryptoEngine.encryptText(config.toJson(), "chat_theme:$vaultId")
+    context.vaultDataStore.edit { it[Keys.chatThemeKey(vaultId)] = enc }
+  }
+
+  val voluntaryMoodFlow: Flow<VoluntaryMoodVibe> =
+    context.vaultDataStore.data.map { prefs ->
+      val enc = prefs[Keys.VOLUNTARY_MOOD_ENC] ?: return@map VoluntaryMoodVibe.NONE
+      val raw = cryptoEngine.decryptText(enc, "voluntary_mood").getOrNull()
+      VoluntaryMoodVibe.fromId(raw)
+    }
+
+  suspend fun saveVoluntaryMood(mood: VoluntaryMoodVibe) {
+    val enc = cryptoEngine.encryptText(mood.id, "voluntary_mood")
+    context.vaultDataStore.edit { it[Keys.VOLUNTARY_MOOD_ENC] = enc }
+  }
+
   suspend fun enterDuressDummyMode() {
     val newId = cryptoEngine.generateVaultId()
     context.vaultDataStore.edit {
@@ -220,6 +265,9 @@ class VaultPreferences(
       it.remove(Keys.STATUS_PRIVACY_MODE)
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)
+      it.remove(Keys.VOLUNTARY_MOOD_ENC)
+      val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
+      themeKeys.forEach { key -> it.remove(key) }
     }
   }
 
@@ -233,6 +281,9 @@ class VaultPreferences(
       it.remove(Keys.STATUS_PRIVACY_MODE)
       it.remove(Keys.STATUS_EXCLUDED_IDS)
       it.remove(Keys.STATUS_INCLUDED_IDS)
+      it.remove(Keys.VOLUNTARY_MOOD_ENC)
+      val themeKeys = it.asMap().keys.filter { k -> k.name.startsWith("chat_theme_enc_") }
+      themeKeys.forEach { key -> it.remove(key) }
     }
   }
 }

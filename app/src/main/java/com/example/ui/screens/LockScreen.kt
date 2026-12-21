@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
@@ -66,6 +67,7 @@ import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultCrimson
 import com.example.ui.theme.VaultCyan
 import kotlin.math.roundToInt
@@ -75,12 +77,21 @@ fun LockScreen(
   state: LockUiState,
   vaultId: String,
   hasDuressPin: Boolean,
+  biometricEnabled: Boolean = false,
+  canUseBiometrics: Boolean = false,
+  onRequestBiometricUnlock: ((String) -> Unit) -> Unit = {},
   onDigit: (String) -> Unit,
   onBackspace: () -> Unit,
   modifier: Modifier = Modifier
 ) {
   val view = LocalView.current
   val shakeOffset = remember { Animatable(0f) }
+
+  LaunchedEffect(state is LockUiState.Locked, biometricEnabled, canUseBiometrics) {
+    if (state is LockUiState.Locked && biometricEnabled && canUseBiometrics) {
+      onRequestBiometricUnlock {}
+    }
+  }
 
   val enteredCount = when (state) {
     is LockUiState.SetupPin -> state.entered.length
@@ -175,7 +186,7 @@ fun LockScreen(
         VaultBadge(
           label = stringResource(R.string.lock_badge_flag_secure),
           icon = Icons.Rounded.Shield,
-          tint = VaultCyan
+          tint = VaultAmber
         )
 
         Spacer(modifier = Modifier.height(28.dp))
@@ -316,12 +327,41 @@ fun LockScreen(
           }
         }
 
-        // Bottom Row: empty spacer, 0, backspace
+        // Bottom Row: biometric (if enabled), 0, backspace
         Row(
           horizontalArrangement = Arrangement.spacedBy(22.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          Spacer(modifier = Modifier.size(72.dp))
+          if (state is LockUiState.Locked && biometricEnabled && canUseBiometrics) {
+            Surface(
+              modifier = Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .clickable(
+                  interactionSource = remember { MutableInteractionSource() },
+                  indication = ripple(bounded = true, color = VaultCyan),
+                  onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onRequestBiometricUnlock {}
+                  }
+                )
+                .testTag("pin_key_biometric"),
+              shape = CircleShape,
+              color = VaultCyan.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, VaultCyan.copy(alpha = 0.45f))
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Rounded.Fingerprint,
+                  contentDescription = "Unlock with biometrics",
+                  tint = VaultCyan,
+                  modifier = Modifier.size(28.dp)
+                )
+              }
+            }
+          } else {
+            Spacer(modifier = Modifier.size(72.dp))
+          }
           PinKeyButton(
             label = "0",
             onClick = {

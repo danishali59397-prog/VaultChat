@@ -47,10 +47,19 @@ interface VaultDao {
   @Query("UPDATE contacts SET isMutual = :mutual WHERE vaultId = :vaultId")
   suspend fun setContactMutual(vaultId: String, mutual: Boolean)
 
+  @Query("UPDATE contacts SET verified = :verified WHERE vaultId = :vaultId")
+  suspend fun setContactVerified(vaultId: String, verified: Boolean)
+
   @Query("DELETE FROM contacts WHERE vaultId = :vaultId")
   suspend fun deleteContact(vaultId: String)
 
-  // Messages
+  // Messages (windowed pagination keeps memory tiny on <4GB RAM phones)
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC LIMIT :limit")
+  fun observeRecentMessages(contactId: String, limit: Int): Flow<List<MessageEntity>>
+
+  @Query("SELECT COUNT(*) FROM messages WHERE contactId = :contactId")
+  fun observeMessageCount(contactId: String): Flow<Int>
+
   @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt ASC")
   fun observeMessages(contactId: String): Flow<List<MessageEntity>>
 
@@ -89,6 +98,12 @@ interface VaultDao {
 
   @Query("UPDATE messages SET isConsumed = 1, mediaBlobName = NULL, encryptedBody = :consumedEnvelope WHERE id = :id")
   suspend fun markViewOnceConsumed(id: String, consumedEnvelope: String)
+
+  @Query("UPDATE messages SET encryptedBody = :encryptedBody WHERE id = :id")
+  suspend fun updateMessageEncryptedBody(id: String, encryptedBody: String)
+
+  @Query("SELECT * FROM messages WHERE messageType = 'STICKER' AND mediaBlobName IS NOT NULL ORDER BY createdAt DESC LIMIT 24")
+  fun observeCustomStickers(): Flow<List<MessageEntity>>
 
   @Query("UPDATE messages SET isUnreadLocal = 0 WHERE contactId = :contactId AND isUnreadLocal = 1")
   suspend fun markConversationReadLocally(contactId: String)

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
@@ -64,8 +65,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.perf.LocalDevicePerf
 import com.example.data.local.VaultSecuritySettings
 import com.example.domain.model.AutoDestructTimer
+import com.example.domain.model.AutoLockTimeout
 import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
@@ -91,12 +94,15 @@ fun PrivacySettingsScreen(
   contacts: List<VaultContact>,
   keystoreActive: Boolean,
   relayQueueCount: Int,
+  canUseBiometrics: Boolean,
   onSelectThemePreset: (VaultThemePreset) -> Unit,
   onSelectBubbleAccent: (BubbleAccentPreset) -> Unit,
   onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
   onSelectTransportMode: (TransportMode) -> Unit,
   onUpdateStatusPrivacy: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit,
   onToggleAutoLock: (Boolean) -> Unit,
+  onSelectAutoLockTimeout: (AutoLockTimeout) -> Unit,
+  onToggleBiometric: (Boolean) -> Unit,
   onToggleSilentSoundEmojis: (Boolean) -> Unit,
   onUpdateVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onUpdateDuressPin: (String, (Boolean) -> Unit) -> Unit,
@@ -109,6 +115,7 @@ fun PrivacySettingsScreen(
   modifier: Modifier = Modifier
 ) {
   val palette = VaultTheme.palette
+  val perf = LocalDevicePerf.current
   var showChangePinDialog by remember { mutableStateOf(false) }
   var showDuressPinDialog by remember { mutableStateOf(false) }
   var showChatVaultPinDialog by remember { mutableStateOf(false) }
@@ -119,7 +126,7 @@ fun PrivacySettingsScreen(
     modifier = modifier
       .fillMaxSize()
       .testTag("settings_list"),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item(key = "title") {
@@ -278,6 +285,13 @@ fun PrivacySettingsScreen(
           )
           Spacer(modifier = Modifier.height(4.dp))
           Text(stringResource(R.string.settings_keystore_status), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+          Spacer(modifier = Modifier.height(8.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            VaultBadge(
+              label = if (perf.isLowRamDevice) "LOW-RAM OPTIMIZED" else "STANDARD ENGINE",
+              tint = if (perf.isLowRamDevice) VaultEmerald else palette.accent
+            )
+          }
         }
       }
     }
@@ -311,7 +325,7 @@ fun PrivacySettingsScreen(
           Spacer(modifier = Modifier.height(4.dp))
           Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
           Spacer(modifier = Modifier.height(12.dp))
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AutoDestructTimer.entries.forEach { timer ->
               val selected = settings.defaultTimer == timer
               Surface(
@@ -324,6 +338,7 @@ fun PrivacySettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                   Text(
                     timer.shortLabel,
+                    maxLines = 1,
                     style = MaterialTheme.typography.labelMedium.copy(
                       fontFamily = JetBrainsMonoFamily,
                       fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
@@ -405,6 +420,90 @@ fun PrivacySettingsScreen(
               onCheckedChange = onToggleAutoLock,
               colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
               modifier = Modifier.testTag("auto_lock_switch")
+            )
+          }
+
+          if (settings.autoLockOnBackground) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+              text = "Auto-Lock Timeout",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              AutoLockTimeout.entries.forEach { timeout ->
+                val selected = settings.autoLockTimeout == timeout
+                Surface(
+                  onClick = { onSelectAutoLockTimeout(timeout) },
+                  shape = RoundedCornerShape(10.dp),
+                  color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.5f),
+                  border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("auto_lock_timeout_${timeout.name.lowercase()}")
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Text(
+                      text = timeout.shortLabel,
+                      maxLines = 1,
+                      style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                      ),
+                      color = if (selected) palette.accent else TextSecondary
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Row(
+              modifier = Modifier.weight(1f).padding(end = 12.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Fingerprint,
+                contentDescription = null,
+                tint = if (canUseBiometrics) palette.accent else TextTertiary,
+                modifier = Modifier.size(20.dp)
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column {
+                Text(
+                  text = "Biometric Unlock",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = if (canUseBiometrics) TextPrimary else TextSecondary
+                )
+                Text(
+                  text = if (canUseBiometrics) {
+                    "Unlock VaultChat with Fingerprint or Face"
+                  } else {
+                    "No enrolled biometric hardware detected"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextTertiary
+                )
+              }
+            }
+            Switch(
+              checked = settings.biometricEnabled && canUseBiometrics,
+              enabled = canUseBiometrics,
+              onCheckedChange = onToggleBiometric,
+              colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+              modifier = Modifier.testTag("biometric_unlock_switch")
             )
           }
 

@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -76,9 +78,11 @@ import com.example.ui.theme.VaultEmerald
 fun ContactsScreen(
   myVaultId: String,
   myFingerprint: String,
+  inviteCode: String,
   contacts: List<VaultContact>,
   onAddContact: (String, String, Boolean, (Result<VaultContact>) -> Unit) -> Unit,
   onToggleMutualAccepted: (String, Boolean) -> Unit,
+  onVerifyPeer: (VaultContact) -> Unit,
   onDeleteContact: (String) -> Unit,
   onOpenChat: (String) -> Unit,
   onShowToast: (String) -> Unit,
@@ -99,7 +103,7 @@ fun ContactsScreen(
     modifier = modifier
       .fillMaxSize()
       .testTag("contacts_list"),
-    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 32.dp),
+    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 112.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item(key = "header") {
@@ -161,6 +165,61 @@ fun ContactsScreen(
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
               color = TextTertiary
             )
+          }
+
+          Spacer(modifier = Modifier.height(6.dp))
+
+          if (inviteCode.isNotBlank()) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = ObsidianSurfaceElevated.copy(alpha = 0.7f),
+              border = BorderStroke(0.75.dp, ObsidianGlassBorder),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Column {
+                  Text(
+                    text = "SHAREABLE INVITE CODE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextTertiary
+                  )
+                  Text(
+                    text = inviteCode,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                      fontFamily = JetBrainsMonoFamily,
+                      fontWeight = FontWeight.SemiBold
+                    ),
+                    color = VaultEmerald
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                      type = "text/plain"
+                      putExtra(
+                        Intent.EXTRA_TEXT,
+                        "Connect with me on VaultChat (E2EE, zero phone/email)\nVault ID: $myVaultId\nInvite Code: $inviteCode"
+                      )
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share VaultChat Invite"))
+                  },
+                  modifier = Modifier.testTag("share_invite_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Share,
+                    contentDescription = "Share Vault ID and invite code",
+                    tint = VaultEmerald,
+                    modifier = Modifier.size(20.dp)
+                  )
+                }
+              }
+            }
           }
 
           Spacer(modifier = Modifier.height(14.dp))
@@ -449,6 +508,17 @@ fun ContactsScreen(
               }
             }
             IconButton(
+              onClick = { onVerifyPeer(peer) },
+              modifier = Modifier.testTag("peer_verify_${peer.vaultId}")
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.VerifiedUser,
+                contentDescription = "Verify safety number for ${peer.alias}",
+                tint = if (peer.verified) VaultEmerald else TextSecondary,
+                modifier = Modifier.size(20.dp)
+              )
+            }
+            IconButton(
               onClick = { onOpenChat(peer.vaultId) },
               modifier = Modifier.testTag("peer_chat_${peer.vaultId}")
             ) {
@@ -489,7 +559,7 @@ fun ContactsScreen(
           modifier = Modifier.fillMaxWidth()
         ) {
           VaultQrPreview(
-            payload = "$myVaultId|$myFingerprint",
+            payload = "$myVaultId|$inviteCode|$myFingerprint",
             modifier = Modifier.size(216.dp)
           )
           Spacer(modifier = Modifier.height(14.dp))

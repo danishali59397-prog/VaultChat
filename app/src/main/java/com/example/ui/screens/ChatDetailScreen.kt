@@ -8,13 +8,16 @@ import android.view.HapticFeedbackConstants
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -59,12 +62,15 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.LooksOne
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -73,8 +79,10 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -95,6 +103,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,13 +112,17 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -118,21 +131,38 @@ import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.BuiltInSticker
+import com.example.domain.model.ChatBubbleStyle
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.DeliveryState
+import com.example.domain.model.MastiCard
+import com.example.domain.model.MastiDeckCatalog
 import com.example.domain.model.MessageType
+import com.example.domain.model.ParticleBurstStyle
+import com.example.domain.model.RapidFirePoll
 import com.example.domain.model.ReactionCatalog
+import com.example.domain.model.SecretNotePayload
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StickerBorderStyle
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VoiceSpeed
+import com.example.domain.model.VoluntaryMoodVibe
+import com.example.domain.model.detectBurstStyle
 import com.example.ui.components.BuiltInStickerArt
-import com.example.ui.components.ObsidianBackdrop
+import com.example.ui.components.ChatWallpaperLayer
+import com.example.ui.components.ChatWallpaperThemeDialog
+import com.example.ui.components.MastiCardBubble
+import com.example.ui.components.MastiDeckDialog
+import com.example.ui.components.MoodVibeBar
 import com.example.ui.components.ObsidianGlassCard
+import com.example.ui.components.ParticleBurstOverlay
+import com.example.ui.components.RapidFirePollBubble
+import com.example.ui.components.SecretScratchNoteBubble
 import com.example.ui.components.SoundEmojiBar
 import com.example.ui.components.StickerCreatorDialog
 import com.example.ui.components.StickerPickerPanel
+import com.example.ui.components.ThemeEventPill
 import com.example.ui.components.VaultAvatar
 import com.example.ui.components.VaultBadge
 import com.example.ui.components.ViewOnceMediaDialog
@@ -158,6 +188,10 @@ import kotlin.math.roundToInt
 fun ChatDetailScreen(
   contact: VaultContact?,
   messages: List<ChatMessage>,
+  hasOlderMessages: Boolean,
+  chatTheme: ChatThemeConfig,
+  customStickers: List<ChatMessage>,
+  voluntaryMood: VoluntaryMoodVibe,
   isRecordingVoice: Boolean,
   isVoiceLocked: Boolean,
   recordingWaveform: List<Float>,
@@ -166,6 +200,17 @@ fun ChatDetailScreen(
   voiceSpeed: VoiceSpeed,
   silentSoundEmojis: Boolean,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
+  loadWallpaperBitmap: suspend (String?) -> Bitmap?,
+  onLoadOlderMessages: () -> Unit,
+  onOpenSafetyNumber: () -> Unit,
+  onSaveChatTheme: (ChatThemeConfig, Boolean, Uri?) -> Unit,
+  onSelectVoluntaryMood: (VoluntaryMoodVibe) -> Unit,
+  onSendMastiCard: (MastiCard) -> Unit,
+  onSendRapidFirePoll: (RapidFirePoll) -> Unit,
+  onVoteRapidFirePoll: (String, Int) -> Unit,
+  onSendSecretNote: (String) -> Unit,
+  onRevealSecretNote: (String) -> Unit,
+  onResendCustomSticker: (ChatMessage) -> Unit,
   onBack: () -> Unit,
   onSuppressAutoLock: () -> Unit,
   onSaveDraft: (String) -> Unit,
@@ -199,12 +244,20 @@ fun ChatDetailScreen(
   val scope = rememberCoroutineScope()
   val listState = rememberLazyListState()
 
-  var draftText by remember { mutableStateOf("") }
-  var draftRestored by remember { mutableStateOf(false) }
+  var draftField by remember(contact?.vaultId) { mutableStateOf(TextFieldValue("")) }
+  var draftRestored by remember(contact?.vaultId) { mutableStateOf(false) }
   var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
+  var highlightedMessageId by remember { mutableStateOf<String?>(null) }
   var actionTarget by remember { mutableStateOf<ChatMessage?>(null) }
   var showScheduleDialog by remember { mutableStateOf(false) }
   var showStarredDialog by remember { mutableStateOf(false) }
+  var showWallpaperDialog by remember { mutableStateOf(false) }
+  var showMastiDeck by remember { mutableStateOf(false) }
+  var showMoodStrip by remember { mutableStateOf(false) }
+  var pendingWallpaperUri by remember { mutableStateOf<Uri?>(null) }
+
+  var burstStyle by remember { mutableStateOf<ParticleBurstStyle?>(null) }
+  var burstToken by remember { mutableIntStateOf(0) }
 
   var inspectCiphertext by remember { mutableStateOf(false) }
   var showTimerMenu by remember { mutableStateOf(false) }
@@ -217,13 +270,32 @@ fun ChatDetailScreen(
   var pendingStickerUri by remember { mutableStateOf<Uri?>(null) }
   var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
-  // Restore encrypted draft once per chat open
-  LaunchedEffect(contact?.vaultId) {
+  val triggerBurst: (ParticleBurstStyle) -> Unit = { style ->
+    burstStyle = style
+    burstToken += 1
+  }
+
+  val wallpaperBitmap by produceState<Bitmap?>(initialValue = null, chatTheme.galleryBlobName) {
+    value = loadWallpaperBitmap(chatTheme.galleryBlobName)
+  }
+
+  // Restore encrypted draft once per chat open with cursor placed cleanly at the end
+  LaunchedEffect(contact?.vaultId, contact?.draftText) {
     if (!draftRestored && contact != null) {
-      if (contact.draftText.isNotEmpty() && draftText.isEmpty()) {
-        draftText = contact.draftText
+      if (contact.draftText.isNotEmpty() && draftField.text.isEmpty()) {
+        draftField = TextFieldValue(
+          text = contact.draftText,
+          selection = TextRange(contact.draftText.length)
+        )
       }
       draftRestored = true
+    }
+  }
+
+  LaunchedEffect(highlightedMessageId) {
+    if (highlightedMessageId != null) {
+      delay(1_400L)
+      highlightedMessageId = null
     }
   }
 
@@ -302,7 +374,17 @@ fun ChatDetailScreen(
     }
   }
 
-  ObsidianBackdrop(modifier = modifier.fillMaxSize()) {
+  val wallpaperPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia()
+  ) { uri ->
+    if (uri != null) pendingWallpaperUri = uri
+  }
+
+  Box(modifier = modifier.fillMaxSize()) {
+    ChatWallpaperLayer(
+      config = chatTheme,
+      wallpaperBitmap = wallpaperBitmap
+    )
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -327,33 +409,55 @@ fun ChatDetailScreen(
           }
 
           if (contact != null) {
-            VaultAvatar(alias = contact.alias, vaultId = contact.vaultId, size = 38.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = contact.alias,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-              )
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-              ) {
-                Text(
-                  text = contact.vaultId,
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                  color = TextSecondary
-                )
-                Text(
-                  text = if (contact.transportPreference == TransportMode.DIRECT_P2P) "· P2P" else "· RELAY",
-                  style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = JetBrainsMonoFamily,
-                    fontWeight = FontWeight.SemiBold
-                  ),
-                  color = if (contact.transportPreference == TransportMode.DIRECT_P2P) palette.accent else VaultSlateBlue
-                )
+            Row(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onOpenSafetyNumber)
+                .padding(vertical = 2.dp, horizontal = 2.dp)
+                .testTag("chat_header_verify"),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              VaultAvatar(alias = contact.alias, vaultId = contact.vaultId, size = 38.dp)
+              Spacer(modifier = Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(
+                    text = contact.alias,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                  )
+                  if (contact.verified) {
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(
+                      imageVector = Icons.Rounded.VerifiedUser,
+                      contentDescription = "Safety number verified",
+                      tint = VaultEmerald,
+                      modifier = Modifier.size(14.dp)
+                    )
+                  }
+                }
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  Text(
+                    text = contact.vaultId,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = TextSecondary
+                  )
+                  Text(
+                    text = if (contact.transportPreference == TransportMode.DIRECT_P2P) "· P2P" else "· RELAY",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                      fontFamily = JetBrainsMonoFamily,
+                      fontWeight = FontWeight.SemiBold
+                    ),
+                    color = if (contact.transportPreference == TransportMode.DIRECT_P2P) palette.accent else VaultSlateBlue
+                  )
+                }
               }
             }
           } else {
@@ -411,6 +515,30 @@ fun ChatDetailScreen(
               onDismissRequest = { showOverflowMenu = false },
               containerColor = palette.surfaceElevated
             ) {
+              DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, tint = Color(chatTheme.bubbleAccentHex)) },
+                text = { Text("Chat Wallpaper & Theme", color = TextPrimary) },
+                onClick = {
+                  showOverflowMenu = false
+                  showWallpaperDialog = true
+                }
+              )
+              DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Rounded.Style, contentDescription = null, tint = VaultAmber) },
+                text = { Text("Masti / Vibe Deck", color = TextPrimary) },
+                onClick = {
+                  showOverflowMenu = false
+                  showMastiDeck = true
+                }
+              )
+              DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = VaultEmerald) },
+                text = { Text("Verify Safety Number", color = TextPrimary) },
+                onClick = {
+                  showOverflowMenu = false
+                  onOpenSafetyNumber()
+                }
+              )
               DropdownMenuItem(
                 leadingIcon = { Icon(Icons.Rounded.Star, contentDescription = null, tint = VaultAmber) },
                 text = { Text("Starred Messages (${starredMessages.size})", color = TextPrimary) },
@@ -481,7 +609,8 @@ fun ChatDetailScreen(
             .clickable {
               val idx = messages.indexOfFirst { it.id == pinned.id }
               if (idx >= 0) {
-                scope.launch { listState.animateScrollToItem(idx + 1) } // +1 for banner item
+                val headerOffset = if (hasOlderMessages) 2 else 1
+                scope.launch { listState.animateScrollToItem(idx + headerOffset) }
               }
             }
             .testTag("pinned_message_banner")
@@ -495,7 +624,7 @@ fun ChatDetailScreen(
             Icon(Icons.Rounded.PushPin, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = pinned.decryptedBody,
+              text = replyPreviewTextFor(pinned),
               style = MaterialTheme.typography.bodySmall,
               color = TextPrimary,
               maxLines = 1,
@@ -542,6 +671,38 @@ fun ChatDetailScreen(
             }
           }
 
+          if (hasOlderMessages) {
+            item(key = "load_older_button", contentType = "loader") {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Surface(
+                  onClick = onLoadOlderMessages,
+                  shape = CircleShape,
+                  color = palette.surfaceElevated.copy(alpha = 0.85f),
+                  border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                  modifier = Modifier
+                    .height(48.dp)
+                    .testTag("chat_load_older_button")
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 18.dp)
+                  ) {
+                    Text(
+                      text = "Load older messages",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = palette.accent
+                    )
+                  }
+                }
+              }
+            }
+          }
+
           items(
             items = messages,
             key = { it.id },
@@ -549,12 +710,34 @@ fun ChatDetailScreen(
           ) { message ->
             MessageBubble(
               message = message,
+              chatTheme = chatTheme,
+              isHighlighted = highlightedMessageId == message.id,
               showCiphertext = inspectCiphertext,
               isPlayingVoice = playingMessageId == message.id,
               voiceSpeed = voiceSpeed,
               nowMs = nowTick,
               loadDecryptedBitmap = loadDecryptedBitmap,
               onSwipeReply = { replyTarget = message },
+              onDoubleTapHeart = {
+                onToggleReaction(message.id, "❤️")
+                triggerBurst(ParticleBurstStyle.HEARTS)
+              },
+              onQuoteTap = { targetId ->
+                val idx = messages.indexOfFirst { it.id == targetId }
+                if (idx >= 0) {
+                  val headerOffset = if (hasOlderMessages) 2 else 1
+                  highlightedMessageId = targetId
+                  scope.launch { listState.animateScrollToItem(idx + headerOffset) }
+                }
+              },
+              onShuffleMastiNext = { cat ->
+                onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
+              },
+              onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
+              onRevealSecret = {
+                onRevealSecretNote(message.id)
+                triggerBurst(ParticleBurstStyle.SPARKLES)
+              },
               onLongPress = { actionTarget = message },
               onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
               onReplaySoundEmoji = onReplaySoundEmoji,
@@ -596,13 +779,31 @@ fun ChatDetailScreen(
         }
       }
 
+      AnimatedVisibility(visible = showMoodStrip) {
+        Surface(
+          color = palette.surface.copy(alpha = 0.92f),
+          border = BorderStroke(0.5.dp, palette.glassBorder),
+          modifier = Modifier.fillMaxWidth()
+        ) {
+          Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            MoodVibeBar(
+              activeMood = voluntaryMood,
+              onSelectMood = onSelectVoluntaryMood
+            )
+          }
+        }
+      }
+
       AnimatedVisibility(visible = showSoundBar) {
         SoundEmojiBar(silentModeEnabled = silentSoundEmojis, onSelectEmoji = onSendSoundEmoji)
       }
 
       AnimatedVisibility(visible = showStickerPicker) {
         StickerPickerPanel(
+          customStickers = customStickers,
+          loadDecryptedBitmap = loadDecryptedBitmap,
           onSendBuiltInSticker = onSendBuiltInSticker,
+          onResendCustomSticker = onResendCustomSticker,
           onCreateFromPhotoClick = {
             onSuppressAutoLock()
             stickerPhotoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -669,7 +870,7 @@ fun ChatDetailScreen(
                 color = palette.accent
               )
               Text(
-                text = target.decryptedBody,
+                text = replyPreviewTextFor(target),
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 maxLines = 1,
@@ -726,6 +927,32 @@ fun ChatDetailScreen(
               )
             }
             IconButton(
+              onClick = { showMastiDeck = true },
+              modifier = Modifier.testTag("chat_masti_deck_button")
+            ) {
+              Icon(
+                Icons.Rounded.Style,
+                contentDescription = "Open Masti / Vibe Deck",
+                tint = VaultAmber,
+                modifier = Modifier.size(20.dp)
+              )
+            }
+            IconButton(
+              onClick = {
+                showMoodStrip = !showMoodStrip
+                if (showMoodStrip) {
+                  showSoundBar = false
+                  showStickerPicker = false
+                }
+              },
+              modifier = Modifier.testTag("chat_mood_vibe_toggle")
+            ) {
+              Text(
+                text = if (voluntaryMood != VoluntaryMoodVibe.NONE) voluntaryMood.emoji else "😊",
+                fontSize = 18.sp
+              )
+            }
+            IconButton(
               onClick = {
                 onSuppressAutoLock()
                 mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -736,14 +963,14 @@ fun ChatDetailScreen(
             }
             // Schedule encrypted message trigger
             IconButton(
-              enabled = draftText.isNotBlank(),
+              enabled = draftField.text.isNotBlank(),
               onClick = { showScheduleDialog = true },
               modifier = Modifier.testTag("chat_schedule_button")
             ) {
               Icon(
                 Icons.Rounded.Schedule,
                 contentDescription = "Schedule encrypted message",
-                tint = if (draftText.isNotBlank()) palette.accent else TextTertiary.copy(alpha = 0.5f),
+                tint = if (draftField.text.isNotBlank()) palette.accent else TextTertiary.copy(alpha = 0.5f),
                 modifier = Modifier.size(20.dp)
               )
             }
@@ -795,7 +1022,7 @@ fun ChatDetailScreen(
                   .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart
               ) {
-                if (draftText.isEmpty()) {
+                if (draftField.text.isEmpty()) {
                   Text(
                     text = stringResource(R.string.chat_input_placeholder),
                     style = MaterialTheme.typography.bodyLarge,
@@ -803,10 +1030,10 @@ fun ChatDetailScreen(
                   )
                 }
                 BasicTextField(
-                  value = draftText,
+                  value = draftField,
                   onValueChange = { next ->
-                    draftText = next
-                    onSaveDraft(next)
+                    draftField = next
+                    onSaveDraft(next.text)
                   },
                   textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
                   cursorBrush = SolidColor(palette.accent),
@@ -819,15 +1046,17 @@ fun ChatDetailScreen(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            if (draftText.isNotBlank()) {
+            if (draftField.text.isNotBlank()) {
               Surface(
                 onClick = {
-                  val payload = draftText
+                  val payload = draftField.text
                   val rId = replyTarget?.id
-                  val rText = replyTarget?.decryptedBody?.take(80)
-                  draftText = ""
+                  val rText = replyTarget?.let { replyPreviewTextFor(it) }
+                  draftField = TextFieldValue("")
                   replyTarget = null
+                  onSaveDraft("")
                   onSendText(payload, rId, rText)
+                  detectBurstStyle(payload)?.let(triggerBurst)
                 },
                 shape = CircleShape,
                 color = palette.accent,
@@ -875,6 +1104,13 @@ fun ChatDetailScreen(
         }
       }
     }
+
+    ParticleBurstOverlay(
+      burstStyle = burstStyle,
+      burstToken = burstToken,
+      onBurstFinished = { burstStyle = null },
+      modifier = Modifier.fillMaxSize()
+    )
   }
 
   // Long-press Reactions / Reply / Pin / Star Modal
@@ -985,12 +1221,13 @@ fun ChatDetailScreen(
           options.forEach { (label, delayMs) ->
             Surface(
               onClick = {
-                val payload = draftText
+                val payload = draftField.text
                 val rId = replyTarget?.id
-                val rText = replyTarget?.decryptedBody?.take(80)
-                draftText = ""
+                val rText = replyTarget?.let { replyPreviewTextFor(it) }
+                draftField = TextFieldValue("")
                 replyTarget = null
                 showScheduleDialog = false
+                onSaveDraft("")
                 onScheduleText(payload, System.currentTimeMillis() + delayMs, rId, rText)
               },
               shape = RoundedCornerShape(12.dp),
@@ -1083,6 +1320,35 @@ fun ChatDetailScreen(
     )
   }
 
+  if (showWallpaperDialog) {
+    ChatWallpaperThemeDialog(
+      currentConfig = chatTheme,
+      pendingPhotoUri = pendingWallpaperUri,
+      onPickGalleryPhoto = {
+        onSuppressAutoLock()
+        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+      },
+      onApply = { updated, shareForBoth ->
+        onSaveChatTheme(updated, shareForBoth, pendingWallpaperUri)
+        pendingWallpaperUri = null
+        showWallpaperDialog = false
+      },
+      onDismiss = {
+        pendingWallpaperUri = null
+        showWallpaperDialog = false
+      }
+    )
+  }
+
+  if (showMastiDeck) {
+    MastiDeckDialog(
+      onSendCard = onSendMastiCard,
+      onSendPoll = onSendRapidFirePoll,
+      onSendSecretNote = onSendSecretNote,
+      onDismiss = { showMastiDeck = false }
+    )
+  }
+
   if (showDeleteDialog) {
     AlertDialog(
       onDismissRequest = { showDeleteDialog = false },
@@ -1111,16 +1377,35 @@ fun ChatDetailScreen(
   }
 }
 
+private fun replyPreviewTextFor(message: ChatMessage): String {
+  return when (message.type) {
+    MessageType.MASTI_CARD -> MastiCard.fromJson(message.decryptedBody)?.text?.take(80) ?: "Masti Card"
+    MessageType.POLL_CARD -> RapidFirePoll.fromJson(message.decryptedBody)?.question?.take(80) ?: "Rapid Fire Poll"
+    MessageType.SECRET_NOTE -> {
+      val note = SecretNotePayload.fromJson(message.decryptedBody)
+      if (note?.revealed == true) note.secretText.take(80) else "Secret scratch note"
+    }
+    else -> message.decryptedBody.take(80)
+  }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
   message: ChatMessage,
+  chatTheme: ChatThemeConfig,
+  isHighlighted: Boolean,
   showCiphertext: Boolean,
   isPlayingVoice: Boolean,
   voiceSpeed: VoiceSpeed,
   nowMs: Long,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   onSwipeReply: () -> Unit,
+  onDoubleTapHeart: () -> Unit,
+  onQuoteTap: (String) -> Unit,
+  onShuffleMastiNext: (com.example.domain.model.MastiCategory) -> Unit,
+  onVotePoll: (Int) -> Unit,
+  onRevealSecret: () -> Unit,
   onLongPress: () -> Unit,
   onReactionTap: (String) -> Unit,
   onReplaySoundEmoji: (SoundEmoji) -> Unit,
@@ -1130,8 +1415,19 @@ private fun MessageBubble(
 ) {
   val palette = VaultTheme.palette
   val view = LocalView.current
+  val density = LocalDensity.current
   val scope = rememberCoroutineScope()
-  val swipeOffset = remember { Animatable(0f) }
+  val swipeOffset = remember(message.id) { Animatable(0f) }
+  val latestOnSwipeReply by rememberUpdatedState(onSwipeReply)
+  val thresholdPx = with(density) { 56.dp.toPx() }
+  val maxDragPx = with(density) { 84.dp.toPx() }
+
+  val accentColor = remember(chatTheme.bubbleAccentHex) { Color(chatTheme.bubbleAccentHex) }
+
+  if (message.type == MessageType.THEME_EVENT) {
+    ThemeEventPill(text = message.decryptedBody)
+    return
+  }
 
   val alignment = if (message.isOutgoing) Alignment.CenterEnd else Alignment.CenterStart
   val formattedTime = remember(message.createdAt) {
@@ -1153,15 +1449,17 @@ private fun MessageBubble(
       detectHorizontalDragGestures(
         onDragStart = { fired = false },
         onDragEnd = {
-          if (fired) onSwipeReply()
-          scope.launch { swipeOffset.animateTo(0f, spring(stiffness = 650f)) }
+          if (fired) latestOnSwipeReply()
+          scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 560f)) }
         },
         onDragCancel = {
-          scope.launch { swipeOffset.animateTo(0f, spring(stiffness = 650f)) }
+          fired = false
+          scope.launch { swipeOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 560f)) }
         },
-        onHorizontalDrag = { _, dragAmount ->
-          val next = (swipeOffset.value + dragAmount).coerceIn(0f, 120f)
-          if (next >= 82f && !fired) {
+        onHorizontalDrag = { change, dragAmount ->
+          val next = (swipeOffset.value + dragAmount).coerceIn(0f, maxDragPx)
+          if (next > 0f) change.consume()
+          if (next >= thresholdPx && !fired) {
             fired = true
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
           }
@@ -1170,61 +1468,133 @@ private fun MessageBubble(
       )
     }
 
+  val replyRevealFraction by remember(message.id, thresholdPx) {
+    derivedStateOf { (swipeOffset.value / thresholdPx).coerceIn(0f, 1f) }
+  }
+
   if (message.type == MessageType.STICKER) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .then(swipeModifier)
-        .combinedClickable(onClick = {}, onLongClick = {
-          view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-          onLongPress()
-        }),
-      contentAlignment = alignment
-    ) {
-      Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
-        if (message.stickerId != null) {
-          BuiltInStickerArt(stickerId = message.stickerId, size = 128.dp)
-        } else {
-          EncryptedPhotoPreview(
-            message = message,
-            loadDecryptedBitmap = loadDecryptedBitmap,
-            modifier = Modifier.size(136.dp).clip(RoundedCornerShape(22.dp))
+    Box(modifier = Modifier.fillMaxWidth()) {
+      Box(
+        modifier = Modifier
+          .align(Alignment.CenterStart)
+          .padding(start = 6.dp)
+          .size(30.dp)
+          .graphicsLayer {
+            alpha = replyRevealFraction
+            val s = 0.55f + (0.45f * replyRevealFraction)
+            scaleX = s
+            scaleY = s
+          }
+          .clip(CircleShape)
+          .background(accentColor.copy(alpha = 0.22f)),
+        contentAlignment = Alignment.Center
+      ) {
+        Icon(
+          imageVector = Icons.AutoMirrored.Rounded.Reply,
+          contentDescription = null,
+          tint = accentColor,
+          modifier = Modifier.size(16.dp)
+        )
+      }
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .then(swipeModifier)
+          .combinedClickable(
+            onClick = {},
+            onDoubleClick = {
+              view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              onDoubleTapHeart()
+            },
+            onLongClick = {
+              view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+              onLongPress()
+            }
+          ),
+        contentAlignment = alignment
+      ) {
+        Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
+          if (message.stickerId != null) {
+            BuiltInStickerArt(stickerId = message.stickerId, size = 128.dp)
+          } else {
+            EncryptedPhotoPreview(
+              message = message,
+              loadDecryptedBitmap = loadDecryptedBitmap,
+              modifier = Modifier.size(136.dp).clip(RoundedCornerShape(22.dp))
+            )
+          }
+          Spacer(modifier = Modifier.height(2.dp))
+          Text(
+            text = if (showCiphertext) "AES: ${message.ciphertextPreview}" else formattedTime,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = TextTertiary
           )
         }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-          text = if (showCiphertext) "AES: ${message.ciphertextPreview}" else formattedTime,
-          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-          color = TextTertiary
-        )
       }
     }
     return
   }
 
-  val bg = if (message.isOutgoing) palette.bubbleOutgoing else palette.bubbleIncoming
-  val border = if (message.isOutgoing) palette.bubbleOutgoingBorder else palette.bubbleIncomingBorder
+  val bg = when {
+    !message.isOutgoing -> palette.bubbleIncoming
+    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_OUTLINE -> ObsidianVoid.copy(alpha = 0.72f)
+    else -> accentColor.copy(alpha = 0.22f)
+  }
+  val border = when {
+    isHighlighted -> VaultAmber
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_OUTLINE -> accentColor
+    message.isOutgoing -> accentColor.copy(alpha = 0.55f)
+    else -> palette.bubbleIncomingBorder
+  }
+  val corner = chatTheme.bubbleStyle.cornerDp.dp
   val shape = if (message.isOutgoing) {
-    RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    RoundedCornerShape(topStart = corner, topEnd = 6.dp, bottomStart = corner, bottomEnd = corner)
   } else {
-    RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    RoundedCornerShape(topStart = 6.dp, topEnd = corner, bottomStart = corner, bottomEnd = corner)
   }
 
-  Box(
-    modifier = Modifier
-      .fillMaxWidth()
-      .then(swipeModifier),
-    contentAlignment = alignment
-  ) {
-    Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
+  Box(modifier = Modifier.fillMaxWidth()) {
+    Box(
+      modifier = Modifier
+        .align(Alignment.CenterStart)
+        .padding(start = 6.dp)
+        .size(30.dp)
+        .graphicsLayer {
+          alpha = replyRevealFraction
+          val s = 0.55f + (0.45f * replyRevealFraction)
+          scaleX = s
+          scaleY = s
+        }
+        .clip(CircleShape)
+        .background(accentColor.copy(alpha = 0.22f)),
+      contentAlignment = Alignment.Center
+    ) {
+      Icon(
+        imageVector = Icons.AutoMirrored.Rounded.Reply,
+        contentDescription = null,
+        tint = accentColor,
+        modifier = Modifier.size(16.dp)
+      )
+    }
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .then(swipeModifier),
+      contentAlignment = alignment
+    ) {
+      Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
       Column(
         modifier = Modifier
           .widthIn(max = 320.dp)
           .clip(shape)
           .background(bg)
-          .border(BorderStroke(0.9.dp, border), shape)
+          .border(BorderStroke(if (isHighlighted) 2.dp else 1.dp, border), shape)
           .combinedClickable(
             onClick = {},
+            onDoubleClick = {
+              view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              onDoubleTapHeart()
+            },
             onLongClick = {
               view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
               onLongPress()
@@ -1232,24 +1602,40 @@ private fun MessageBubble(
           )
           .padding(horizontal = 13.dp, vertical = 10.dp)
       ) {
-        // Quoted reply preview inside bubble
+        // Quoted reply preview strictly AT THE TOP (ABOVE message content) & tappable to scroll/highlight
         if (!message.replyPreviewText.isNullOrBlank()) {
           Surface(
             shape = RoundedCornerShape(10.dp),
-            color = ObsidianVoid.copy(alpha = 0.45f),
-            border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.4f)),
+            color = ObsidianVoid.copy(alpha = 0.52f),
+            border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.5f)),
             modifier = Modifier
               .fillMaxWidth()
               .padding(bottom = 6.dp)
+              .clickable(enabled = !message.replyToMessageId.isNullOrBlank()) {
+                message.replyToMessageId?.let(onQuoteTap)
+              }
+              .testTag("reply_quote_top_${message.id}")
           ) {
-            Text(
-              text = message.replyPreviewText,
-              style = MaterialTheme.typography.bodySmall,
-              color = TextSecondary,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-            )
+            Row(
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Box(
+                modifier = Modifier
+                  .width(3.dp)
+                  .height(18.dp)
+                  .clip(CircleShape)
+                  .background(accentColor)
+              )
+              Spacer(modifier = Modifier.width(7.dp))
+              Text(
+                text = message.replyPreviewText,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+              )
+            }
           }
         }
 
@@ -1371,6 +1757,43 @@ private fun MessageBubble(
               color = TextPrimary
             )
           }
+          MessageType.MASTI_CARD -> {
+            val card = MastiCard.fromJson(message.decryptedBody)
+            if (card != null) {
+              MastiCardBubble(
+                card = card,
+                accentColor = accentColor,
+                onReplyToCard = onSwipeReply,
+                onShuffleNext = { onShuffleMastiNext(card.category) }
+              )
+            } else {
+              Text(message.decryptedBody, color = TextPrimary)
+            }
+          }
+          MessageType.POLL_CARD -> {
+            val poll = RapidFirePoll.fromJson(message.decryptedBody)
+            if (poll != null) {
+              RapidFirePollBubble(
+                poll = poll,
+                accentColor = accentColor,
+                onVote = onVotePoll
+              )
+            } else {
+              Text(message.decryptedBody, color = TextPrimary)
+            }
+          }
+          MessageType.SECRET_NOTE -> {
+            val note = SecretNotePayload.fromJson(message.decryptedBody)
+            if (note != null) {
+              SecretScratchNoteBubble(
+                note = note,
+                onReveal = onRevealSecret
+              )
+            } else {
+              Text(message.decryptedBody, color = TextPrimary)
+            }
+          }
+          MessageType.THEME_EVENT -> Unit
           MessageType.STICKER -> Unit
         }
 
@@ -1424,19 +1847,35 @@ private fun MessageBubble(
             }
           }
           if (message.isOutgoing && !message.isScheduledPending) {
-            Text(
-              text = when (message.deliveryState) {
-                DeliveryState.P2P_DELIVERED -> "P2P"
-                DeliveryState.RELAYED_PURGED -> "RELAY PURGED"
-                DeliveryState.SEALED_LOCAL -> "SEALED"
-              },
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-              color = when (message.deliveryState) {
-                DeliveryState.P2P_DELIVERED -> palette.accent.copy(alpha = 0.85f)
-                DeliveryState.RELAYED_PURGED -> VaultEmerald.copy(alpha = 0.85f)
-                DeliveryState.SEALED_LOCAL -> TextTertiary
+            AnimatedContent(
+              targetState = message.deliveryState,
+              transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+              label = "delivery_state_morph"
+            ) { state ->
+              val (icon, tint, caption) = when (state) {
+                DeliveryState.SENDING -> Triple(Icons.Rounded.Schedule, TextTertiary, "Sending")
+                DeliveryState.SEALED_LOCAL -> Triple(Icons.Rounded.Done, TextSecondary, "Encrypted")
+                DeliveryState.P2P_DELIVERED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
+                DeliveryState.RELAYED_PURGED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
+                DeliveryState.READ_LOCAL -> Triple(Icons.Rounded.DoneAll, palette.accent, "Read")
               }
-            )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+              ) {
+                Icon(
+                  imageVector = icon,
+                  contentDescription = caption,
+                  tint = tint,
+                  modifier = Modifier.size(13.dp)
+                )
+                Text(
+                  text = caption,
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = tint
+                )
+              }
+            }
           }
         }
       }
@@ -1461,6 +1900,7 @@ private fun MessageBubble(
               )
             }
           }
+        }
         }
       }
     }

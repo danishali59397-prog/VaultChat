@@ -1,10 +1,16 @@
 package com.example.ui.screens
 
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +59,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
@@ -65,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.MessageType
@@ -72,6 +80,8 @@ import com.example.domain.model.StatusPrivacyMode
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
+import com.example.domain.model.VoluntaryMoodVibe
+import com.example.ui.components.MoodVibeBar
 import com.example.ui.components.ObsidianGlassCard
 import com.example.ui.components.StatusComposerDialog
 import com.example.ui.components.StatusStripRow
@@ -101,6 +111,9 @@ fun InboxScreen(
   defaultStatusExcludedIds: Set<String>,
   defaultStatusIncludedIds: Set<String>,
   transportMode: TransportMode,
+  connectionState: TransportConnectionState,
+  voluntaryMood: VoluntaryMoodVibe,
+  onSelectVoluntaryMood: (VoluntaryMoodVibe) -> Unit,
   onOpenChat: (String) -> Unit,
   onMoveToVault: (String) -> Unit,
   onTriggerChatVault: () -> Unit,
@@ -114,6 +127,7 @@ fun InboxScreen(
   val view = LocalView.current
   var searchQuery by remember { mutableStateOf("") }
   var showStatusComposer by remember { mutableStateOf(false) }
+  var showBackendInfoDialog by remember { mutableStateOf(false) }
   var activeStatus by remember { mutableStateOf<VaultStatusUpdate?>(null) }
   var longPressedChat by remember { mutableStateOf<ConversationSummary?>(null) }
 
@@ -159,15 +173,55 @@ fun InboxScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            VaultBadge(
-              label = if (transportMode == TransportMode.DIRECT_P2P) {
-                stringResource(R.string.inbox_pill_p2p)
-              } else {
-                stringResource(R.string.inbox_pill_relay)
-              },
-              icon = Icons.Rounded.Shield,
-              tint = if (transportMode == TransportMode.DIRECT_P2P) palette.accent else VaultSlateBlue
-            )
+            // Honest backend badge with lightweight alpha-only pulsing dot when live
+            val dotAlpha = if (connectionState.isLive) {
+              val pulse = rememberInfiniteTransition(label = "live_dot")
+              pulse.animateFloat(
+                initialValue = 0.35f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                label = "live_dot_alpha"
+              ).value
+            } else 1f
+            val badgeTint = if (connectionState.isLive) VaultEmerald else VaultAmber
+            Surface(
+              shape = CircleShape,
+              color = badgeTint.copy(alpha = 0.12f),
+              border = BorderStroke(0.75.dp, badgeTint.copy(alpha = 0.42f)),
+              modifier = Modifier
+                .clickable { showBackendInfoDialog = true }
+                .testTag("inbox_connection_badge")
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(7.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(badgeTint)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = connectionState.badgeLabel,
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.SemiBold
+                  ),
+                  color = badgeTint
+                )
+              }
+            }
+
+            if (transportMode == TransportMode.BLIND_RELAY) {
+              VaultBadge(
+                label = "RELAY",
+                icon = Icons.Rounded.Shield,
+                tint = VaultSlateBlue
+              )
+            }
           }
         }
 
@@ -210,6 +264,13 @@ fun InboxScreen(
         statuses = statuses,
         onAddStatus = { showStatusComposer = true },
         onViewStatus = { activeStatus = it }
+      )
+
+      // Voluntary one-tap Mood Vibe Bar (NOT automatic presence/last-seen)
+      MoodVibeBar(
+        activeMood = voluntaryMood,
+        onSelectMood = onSelectVoluntaryMood,
+        modifier = Modifier.padding(bottom = 6.dp)
       )
 
       // Search Input
@@ -284,7 +345,7 @@ fun InboxScreen(
           modifier = Modifier
             .fillMaxSize()
             .testTag("inbox_list"),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 112.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           items(
@@ -313,7 +374,7 @@ fun InboxScreen(
       shape = CircleShape,
       modifier = Modifier
         .align(Alignment.BottomEnd)
-        .padding(end = 20.dp, bottom = 20.dp)
+        .padding(end = 22.dp, bottom = 92.dp)
         .testTag("inbox_fab_new_chat")
     ) {
       Icon(
@@ -322,6 +383,35 @@ fun InboxScreen(
         modifier = Modifier.size(26.dp)
       )
     }
+  }
+
+  if (showBackendInfoDialog) {
+    AlertDialog(
+      onDismissRequest = { showBackendInfoDialog = false },
+      containerColor = palette.surfaceElevated,
+      title = {
+        Text(
+          if (connectionState.isLive) "E2EE Relay Connected" else "Connect Firebase (Spark Tier)",
+          color = TextPrimary
+        )
+      },
+      text = {
+        Text(
+          text = if (connectionState.isLive) {
+            "Firebase configuration detected. Outgoing messages and 24h statuses are strictly AES-256-GCM encrypted client-side before dispatch."
+          } else {
+            "VaultChat is currently running locally with zero network tracking. To chat between two Android phones over the internet for free, add your Firebase Spark-tier google-services.json and follow FIREBASE_SETUP.md."
+          },
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = { showBackendInfoDialog = false }) {
+          Text("Got it", color = palette.accent)
+        }
+      }
+    )
   }
 
   if (showStatusComposer) {
@@ -478,18 +568,30 @@ private fun ConversationCard(
             }
           }
 
-          Text(
-            text = summary.lastMessagePreview ?: summary.contact.vaultId,
-            style = MaterialTheme.typography.bodyMedium,
-            color = when {
-              hasDraft -> VaultAmber
-              summary.unreadCount > 0 -> TextPrimary
-              else -> TextSecondary
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-          )
+          if (hasDraft) {
+            Text(
+              text = "Draft: ",
+              style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+              color = VaultAmber
+            )
+            Text(
+              text = summary.contact.draftText.replace('\n', ' '),
+              style = MaterialTheme.typography.bodyMedium,
+              color = VaultAmber.copy(alpha = 0.88f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+          } else {
+            Text(
+              text = summary.lastMessagePreview ?: summary.contact.vaultId,
+              style = MaterialTheme.typography.bodyMedium,
+              color = if (summary.unreadCount > 0) TextPrimary else TextSecondary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f)
+            )
+          }
 
           if (summary.unreadCount > 0) {
             Spacer(modifier = Modifier.width(8.dp))
