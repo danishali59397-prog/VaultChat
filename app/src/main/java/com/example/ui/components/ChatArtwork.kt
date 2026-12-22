@@ -1,13 +1,12 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -93,12 +92,12 @@ private val scenePastelHearts by lazy {
   }
 }
 
-private val uiAccentPath = Path()
 private val uiStitchDashEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
 
 /**
  * Pure Jetpack Compose Vector/Canvas illustrated scene wallpapers.
- * Static seeded geometry is cached once lazily so rendering stays buttery-smooth at 60fps.
+ * Static seeded geometry, Path, and Brush objects are cached per size/preset via [drawWithCache]
+ * so scrolling and redraws stay allocation-free at 60fps on 4GB RAM devices.
  */
 @Composable
 fun ChatWallpaperSceneCanvas(
@@ -107,23 +106,119 @@ fun ChatWallpaperSceneCanvas(
   modifier: Modifier = Modifier,
   isThumbnail: Boolean = false
 ) {
-  val reusablePath = remember { Path() }
-
-  Canvas(modifier = modifier.fillMaxSize()) {
-    when (preset) {
-      ChatWallpaperPreset.MOONLIT_NIGHT -> drawMoonlitNightScene(sceneStars, accentColor, reusablePath, isThumbnail)
-      ChatWallpaperPreset.FLORAL_BOTANICAL -> drawFloralBotanicalScene(reusablePath, isThumbnail)
-      ChatWallpaperPreset.RAINY_NEON_CITY -> drawRainyNeonCityScene(sceneSkylineBack, sceneSkylineFront, sceneRaindrops, isThumbnail)
-      ChatWallpaperPreset.CUTE_DOODLE_ART -> drawCuteDoodleArtScene(sceneDoodles, reusablePath, isThumbnail)
-      ChatWallpaperPreset.GOLDEN_DESERT_DUSK -> drawGoldenDesertDuskScene(sceneStars, reusablePath, isThumbnail)
-      ChatWallpaperPreset.AURORA_GLASS -> drawAuroraGlassScene(sceneStars, accentColor, reusablePath, isThumbnail)
-      ChatWallpaperPreset.OBSIDIAN_SLATE -> drawObsidianSlateScene(accentColor, isThumbnail)
-      ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> drawPastelHeartsScene(scenePastelHearts, reusablePath, isThumbnail)
-      ChatWallpaperPreset.CYBER_NEON -> drawCyberNeonGridScene(accentColor, isThumbnail)
-      ChatWallpaperPreset.SUNSET_CORAL -> drawSunsetCoralScene(reusablePath, isThumbnail)
-      ChatWallpaperPreset.GALLERY_PHOTO -> drawRect(Color(0xFF0A0F14))
-    }
-  }
+  Spacer(
+    modifier = modifier
+      .fillMaxSize()
+      .drawWithCache {
+        val reusablePath = Path()
+        val w = size.width
+        val h = size.height
+        val bgBrush = when (preset) {
+          ChatWallpaperPreset.MOONLIT_NIGHT -> Brush.verticalGradient(
+            listOf(Color(0xFF060B1E), Color(0xFF0F1B3D), Color(0xFF1A2854), Color(0xFF101830))
+          )
+          ChatWallpaperPreset.FLORAL_BOTANICAL -> Brush.verticalGradient(
+            listOf(Color(0xFF0B1412), Color(0xFF101C18), Color(0xFF131D1B), Color(0xFF0A100F))
+          )
+          ChatWallpaperPreset.RAINY_NEON_CITY -> Brush.verticalGradient(
+            listOf(Color(0xFF070917), Color(0xFF10132A), Color(0xFF1D1536), Color(0xFF0B1020))
+          )
+          ChatWallpaperPreset.CUTE_DOODLE_ART -> Brush.verticalGradient(
+            listOf(Color(0xFF141826), Color(0xFF1C2135), Color(0xFF151929))
+          )
+          ChatWallpaperPreset.GOLDEN_DESERT_DUSK -> Brush.verticalGradient(
+            listOf(Color(0xFF1A0D2E), Color(0xFF4A1D3D), Color(0xFF9A3448), Color(0xFFD97706), Color(0xFFF59E0B))
+          )
+          ChatWallpaperPreset.AURORA_GLASS -> Brush.verticalGradient(
+            listOf(Color(0xFF040D1A), Color(0xFF071C2B), Color(0xFF09232F), Color(0xFF050B14))
+          )
+          ChatWallpaperPreset.OBSIDIAN_SLATE -> Brush.verticalGradient(
+            listOf(Color(0xFF0A0D12), Color(0xFF121822), Color(0xFF0B0F16))
+          )
+          ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> Brush.verticalGradient(
+            listOf(Color(0xFF1C0E1E), Color(0xFF28142B), Color(0xFF160B18))
+          )
+          ChatWallpaperPreset.CYBER_NEON -> Brush.verticalGradient(
+            listOf(Color(0xFF040714), Color(0xFF0F0D2E), Color(0xFF1F1240), Color(0xFF070B1A))
+          )
+          ChatWallpaperPreset.SUNSET_CORAL -> Brush.verticalGradient(
+            listOf(Color(0xFF1A0F24), Color(0xFF3E1834), Color(0xFF812844), Color(0xFFD96459), Color(0xFF281223))
+          )
+          ChatWallpaperPreset.GALLERY_PHOTO -> null
+        }
+        val scale = if (isThumbnail) 0.45f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.5f)
+        val moonCenter = Offset(w * 0.74f, h * 0.21f)
+        val moonR = (if (isThumbnail) 16f else 28f) * scale
+        val glowBrushA = when (preset) {
+          ChatWallpaperPreset.MOONLIT_NIGHT -> Brush.radialGradient(
+            listOf(Color(0xFFFEF3C7).copy(alpha = 0.28f), Color(0xFF93C5FD).copy(alpha = 0.14f), Color.Transparent),
+            center = moonCenter,
+            radius = moonR * 4.4f
+          )
+          ChatWallpaperPreset.FLORAL_BOTANICAL -> Brush.radialGradient(
+            listOf(Color(0xFFF9A8D4).copy(alpha = 0.11f), Color.Transparent),
+            center = Offset(w * 0.08f, h * 0.12f),
+            radius = (w * 0.55f).coerceAtLeast(1f)
+          )
+          ChatWallpaperPreset.RAINY_NEON_CITY -> Brush.radialGradient(
+            listOf(Color(0xFF22D3EE).copy(alpha = 0.22f), Color.Transparent),
+            center = Offset(w * 0.22f, h * 0.72f),
+            radius = (w * 0.6f).coerceAtLeast(1f)
+          )
+          ChatWallpaperPreset.CUTE_DOODLE_ART -> Brush.radialGradient(
+            listOf(Color(0xFFF472B6).copy(alpha = 0.09f), Color.Transparent),
+            center = Offset(w * 0.2f, h * 0.22f),
+            radius = (w * 0.62f).coerceAtLeast(1f)
+          )
+          ChatWallpaperPreset.OBSIDIAN_SLATE -> Brush.radialGradient(
+            listOf(accentColor.copy(alpha = 0.09f), Color.Transparent),
+            center = Offset(w * 0.78f, h * 0.18f),
+            radius = (w * 0.68f).coerceAtLeast(1f)
+          )
+          ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> Brush.radialGradient(
+            listOf(Color(0xFFF472B6).copy(alpha = 0.16f), Color.Transparent),
+            center = Offset(w * 0.78f, h * 0.25f),
+            radius = (w * 0.65f).coerceAtLeast(1f)
+          )
+          ChatWallpaperPreset.CYBER_NEON -> Brush.radialGradient(
+            listOf(Color(0xFFEC4899).copy(alpha = 0.24f), accentColor.copy(alpha = 0.14f), Color.Transparent),
+            center = Offset(w * 0.5f, h * 0.62f),
+            radius = (w * 0.65f).coerceAtLeast(1f)
+          )
+          else -> null
+        }
+        onDrawBehind {
+          if (bgBrush != null) {
+            drawRect(brush = bgBrush)
+          }
+          if (glowBrushA != null) {
+            when (preset) {
+              ChatWallpaperPreset.MOONLIT_NIGHT -> drawCircle(brush = glowBrushA, center = moonCenter, radius = moonR * 4.4f)
+              ChatWallpaperPreset.FLORAL_BOTANICAL -> drawCircle(brush = glowBrushA, center = Offset(w * 0.08f, h * 0.12f), radius = w * 0.55f)
+              ChatWallpaperPreset.RAINY_NEON_CITY -> drawCircle(brush = glowBrushA, center = Offset(w * 0.22f, h * 0.72f), radius = w * 0.6f)
+              ChatWallpaperPreset.CUTE_DOODLE_ART -> drawCircle(brush = glowBrushA, center = Offset(w * 0.2f, h * 0.22f), radius = w * 0.62f)
+              ChatWallpaperPreset.OBSIDIAN_SLATE -> drawCircle(brush = glowBrushA, center = Offset(w * 0.78f, h * 0.18f), radius = w * 0.68f)
+              ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> drawCircle(brush = glowBrushA, center = Offset(w * 0.78f, h * 0.25f), radius = w * 0.65f)
+              ChatWallpaperPreset.CYBER_NEON -> drawCircle(brush = glowBrushA, center = Offset(w * 0.5f, h * 0.62f), radius = w * 0.65f)
+              else -> Unit
+            }
+          }
+          when (preset) {
+            ChatWallpaperPreset.MOONLIT_NIGHT -> drawMoonlitNightScene(sceneStars, accentColor, reusablePath, isThumbnail)
+            ChatWallpaperPreset.FLORAL_BOTANICAL -> drawFloralBotanicalScene(reusablePath, isThumbnail)
+            ChatWallpaperPreset.RAINY_NEON_CITY -> drawRainyNeonCityScene(sceneSkylineBack, sceneSkylineFront, sceneRaindrops, isThumbnail)
+            ChatWallpaperPreset.CUTE_DOODLE_ART -> drawCuteDoodleArtScene(sceneDoodles, reusablePath, isThumbnail)
+            ChatWallpaperPreset.GOLDEN_DESERT_DUSK -> drawGoldenDesertDuskScene(sceneStars, reusablePath, isThumbnail)
+            ChatWallpaperPreset.AURORA_GLASS -> drawAuroraGlassScene(sceneStars, accentColor, reusablePath, isThumbnail)
+            ChatWallpaperPreset.OBSIDIAN_SLATE -> drawObsidianSlateScene(accentColor, isThumbnail)
+            ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> drawPastelHeartsScene(scenePastelHearts, reusablePath, isThumbnail)
+            ChatWallpaperPreset.CYBER_NEON -> drawCyberNeonGridScene(accentColor, isThumbnail)
+            ChatWallpaperPreset.SUNSET_CORAL -> drawSunsetCoralScene(reusablePath, isThumbnail)
+            ChatWallpaperPreset.GALLERY_PHOTO -> drawRect(Color(0xFF0A0F14))
+          }
+        }
+      }
+  )
 }
 
 private fun DrawScope.drawMoonlitNightScene(
@@ -135,30 +230,8 @@ private fun DrawScope.drawMoonlitNightScene(
   val w = size.width
   val h = size.height
   val scale = if (isThumbnail) 0.45f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.5f)
-
-  // Deep indigo twilight sky
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF060B1E), Color(0xFF0F1B3D), Color(0xFF1A2854), Color(0xFF101830))
-    )
-  )
-
-  // Soft moonlight radial halo
   val moonCenter = Offset(w * 0.74f, h * 0.21f)
   val moonR = (if (isThumbnail) 16f else 28f) * scale
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(
-        Color(0xFFFEF3C7).copy(alpha = 0.28f),
-        Color(0xFF93C5FD).copy(alpha = 0.14f),
-        Color.Transparent
-      ),
-      center = moonCenter,
-      radius = moonR * 4.4f
-    ),
-    center = moonCenter,
-    radius = moonR * 4.4f
-  )
 
   // Glowing stars + occasional 4-point sparkles
   stars.forEachIndexed { idx, (geom, alpha) ->
@@ -236,22 +309,7 @@ private fun DrawScope.drawFloralBotanicalScene(path: Path, isThumbnail: Boolean)
   val h = size.height
   val scale = if (isThumbnail) 0.46f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.45f)
 
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF0B1412), Color(0xFF101C18), Color(0xFF131D1B), Color(0xFF0A100F))
-    )
-  )
-
-  // Soft botanical corner haze keeps center dark & calm for reading
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFFF9A8D4).copy(alpha = 0.11f), Color.Transparent),
-      center = Offset(w * 0.08f, h * 0.12f),
-      radius = w * 0.55f
-    ),
-    center = Offset(w * 0.08f, h * 0.12f),
-    radius = w * 0.55f
-  )
+  // Secondary botanical corner haze keeps center dark & calm for reading
   drawCircle(
     brush = Brush.radialGradient(
       colors = listOf(Color(0xFF6EE7B7).copy(alpha = 0.1f), Color.Transparent),
@@ -353,23 +411,7 @@ private fun DrawScope.drawRainyNeonCityScene(
   val w = size.width
   val h = size.height
 
-  // Moody rainy midnight indigo-to-magenta sky
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF070917), Color(0xFF10132A), Color(0xFF1D1536), Color(0xFF0B1020))
-    )
-  )
-
-  // Soft neon city smog / horizon glow
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFF22D3EE).copy(alpha = 0.22f), Color.Transparent),
-      center = Offset(w * 0.22f, h * 0.72f),
-      radius = w * 0.6f
-    ),
-    center = Offset(w * 0.22f, h * 0.72f),
-    radius = w * 0.6f
-  )
+  // Secondary neon city smog / horizon glow
   drawCircle(
     brush = Brush.radialGradient(
       colors = listOf(Color(0xFFF472B6).copy(alpha = 0.22f), Color.Transparent),
@@ -457,20 +499,6 @@ private fun DrawScope.drawCuteDoodleArtScene(
   val w = size.width
   val h = size.height
   val scale = if (isThumbnail) 0.52f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF141826), Color(0xFF1C2135), Color(0xFF151929))
-    )
-  )
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFFF472B6).copy(alpha = 0.09f), Color.Transparent),
-      center = Offset(w * 0.2f, h * 0.22f),
-      radius = w * 0.62f
-    ),
-    center = Offset(w * 0.2f, h * 0.22f),
-    radius = w * 0.62f
-  )
   drawCircle(
     brush = Brush.radialGradient(
       colors = listOf(Color(0xFF38BDF8).copy(alpha = 0.08f), Color.Transparent),
@@ -589,19 +617,6 @@ private fun DrawScope.drawGoldenDesertDuskScene(
   val h = size.height
   val scale = if (isThumbnail) 0.45f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.4f)
 
-  // Warm twilight plum-to-amber-gold horizon sky
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(
-        Color(0xFF1A0D2E),
-        Color(0xFF4A1D3D),
-        Color(0xFF9A3448),
-        Color(0xFFD97706),
-        Color(0xFFF59E0B)
-      )
-    )
-  )
-
   // Faint early-evening stars high in the twilight sky
   stars.forEachIndexed { idx, (geom, alpha) ->
     if (geom.second > 0.42f) return@forEachIndexed
@@ -688,11 +703,6 @@ private fun DrawScope.drawAuroraGlassScene(
 ) {
   val w = size.width
   val h = size.height
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF040D1A), Color(0xFF071C2B), Color(0xFF09232F), Color(0xFF050B14))
-    )
-  )
   // Sweeping northern lights ribbons
   path.reset()
   path.moveTo(-w * 0.1f, h * 0.38f)
@@ -732,20 +742,6 @@ private fun DrawScope.drawAuroraGlassScene(
 private fun DrawScope.drawObsidianSlateScene(accentColor: Color, isThumbnail: Boolean) {
   val w = size.width
   val h = size.height
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF0A0D12), Color(0xFF121822), Color(0xFF0B0F16))
-    )
-  )
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(accentColor.copy(alpha = 0.09f), Color.Transparent),
-      center = Offset(w * 0.78f, h * 0.18f),
-      radius = w * 0.68f
-    ),
-    center = Offset(w * 0.78f, h * 0.18f),
-    radius = w * 0.68f
-  )
   val step = if (isThumbnail) 18f else 48f
   val lineColor = Color.White.copy(alpha = 0.032f)
   var x = -h
@@ -763,20 +759,6 @@ private fun DrawScope.drawPastelHeartsScene(
   val w = size.width
   val h = size.height
   val scale = if (isThumbnail) 0.5f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF1C0E1E), Color(0xFF28142B), Color(0xFF160B18))
-    )
-  )
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFFF472B6).copy(alpha = 0.16f), Color.Transparent),
-      center = Offset(w * 0.78f, h * 0.25f),
-      radius = w * 0.65f
-    ),
-    center = Offset(w * 0.78f, h * 0.25f),
-    radius = w * 0.65f
-  )
   val tints = listOf(
     Color(0xFFF9A8D4).copy(alpha = 0.22f),
     Color(0xFFDDD6FE).copy(alpha = 0.18f),
@@ -801,22 +783,7 @@ private fun DrawScope.drawPastelHeartsScene(
 private fun DrawScope.drawCyberNeonGridScene(accentColor: Color, isThumbnail: Boolean) {
   val w = size.width
   val h = size.height
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF040714), Color(0xFF0F0D2E), Color(0xFF1F1240), Color(0xFF070B1A))
-    )
-  )
   val horizonY = h * 0.62f
-  // Horizon neon glow
-  drawCircle(
-    brush = Brush.radialGradient(
-      colors = listOf(Color(0xFFEC4899).copy(alpha = 0.24f), accentColor.copy(alpha = 0.14f), Color.Transparent),
-      center = Offset(w * 0.5f, horizonY),
-      radius = w * 0.65f
-    ),
-    center = Offset(w * 0.5f, horizonY),
-    radius = w * 0.65f
-  )
   // Perspective grid lines below horizon
   val gridColor = accentColor.copy(alpha = 0.24f)
   val cols = if (isThumbnail) 6 else 10
@@ -839,11 +806,6 @@ private fun DrawScope.drawSunsetCoralScene(path: Path, isThumbnail: Boolean) {
   val w = size.width
   val h = size.height
   val scale = if (isThumbnail) 0.48f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
-  drawRect(
-    brush = Brush.verticalGradient(
-      colors = listOf(Color(0xFF1A0F24), Color(0xFF3E1834), Color(0xFF812844), Color(0xFFD96459), Color(0xFF281223))
-    )
-  )
   val sunCenter = Offset(w * 0.5f, h * 0.52f)
   val sunR = (if (isThumbnail) 18f else 36f) * scale
   drawCircle(
@@ -958,63 +920,65 @@ fun Modifier.decorativeBubbleCornerAccent(
 ): Modifier {
   if (isDeleted) return this
   return when (style) {
-    ChatBubbleStyle.RIBBON_TAG -> this.drawWithContent {
-      drawContent()
-      // Soft stitched dashed inner border
+    ChatBubbleStyle.RIBBON_TAG -> this.drawWithCache {
       val inset = 4.dp.toPx()
-      uiAccentPath.reset()
-      uiAccentPath.addRoundRect(
-        RoundRect(
-          rect = Rect(inset, inset, size.width - inset, size.height - inset),
-          cornerRadius = CornerRadius(11.dp.toPx(), 11.dp.toPx())
+      val stitchPath = Path().apply {
+        addRoundRect(
+          RoundRect(
+            rect = Rect(inset, inset, size.width - inset, size.height - inset),
+            cornerRadius = CornerRadius(11.dp.toPx(), 11.dp.toPx())
+          )
         )
-      )
-      drawPath(
-        path = uiAccentPath,
-        color = if (isOutgoing) Color.White.copy(alpha = 0.36f) else accentColor.copy(alpha = 0.40f),
-        style = Stroke(
-          width = 1.dp.toPx(),
-          pathEffect = uiStitchDashEffect
-        )
-      )
-      // Tiny heart mark on top outer corner
+      }
+      val stitchStroke = Stroke(width = 1.dp.toPx(), pathEffect = uiStitchDashEffect)
       val hx = if (isOutgoing) size.width - 7.dp.toPx() else 7.dp.toPx()
       val hy = 0.5.dp.toPx()
       val hs = 4.8.dp.toPx()
-      uiAccentPath.reset()
-      uiAccentPath.moveTo(hx, hy + hs * 0.72f)
-      uiAccentPath.cubicTo(hx - hs * 1.15f, hy + hs * 0.05f, hx - hs * 0.95f, hy - hs * 0.8f, hx, hy - hs * 0.22f)
-      uiAccentPath.cubicTo(hx + hs * 0.95f, hy - hs * 0.8f, hx + hs * 1.15f, hy + hs * 0.05f, hx, hy + hs * 0.72f)
-      uiAccentPath.close()
-      drawPath(uiAccentPath, color = if (isOutgoing) Color(0xFFFDA4AF) else accentColor)
+      val heartPath = Path().apply {
+        moveTo(hx, hy + hs * 0.72f)
+        cubicTo(hx - hs * 1.15f, hy + hs * 0.05f, hx - hs * 0.95f, hy - hs * 0.8f, hx, hy - hs * 0.22f)
+        cubicTo(hx + hs * 0.95f, hy - hs * 0.8f, hx + hs * 1.15f, hy + hs * 0.05f, hx, hy + hs * 0.72f)
+        close()
+      }
+      val stitchColor = if (isOutgoing) Color.White.copy(alpha = 0.36f) else accentColor.copy(alpha = 0.40f)
+      val heartColor = if (isOutgoing) Color(0xFFFDA4AF) else accentColor
+      onDrawWithContent {
+        drawContent()
+        drawPath(path = stitchPath, color = stitchColor, style = stitchStroke)
+        drawPath(path = heartPath, color = heartColor)
+      }
     }
-    ChatBubbleStyle.FLORAL_ACCENT -> this.drawWithContent {
-      drawContent()
-      // Tiny leaf pair + delicate blossom perched crisply over top outer corner
+    ChatBubbleStyle.FLORAL_ACCENT -> this.drawWithCache {
+      val localPath = Path()
       val cx = if (isOutgoing) size.width - 6.dp.toPx() else 6.dp.toPx()
       val cy = 1.dp.toPx()
       val petalR = 3.9.dp.toPx()
-      drawBotanicalLeaf(
-        path = uiAccentPath,
-        origin = Offset(cx, cy + 2.dp.toPx()),
-        len = 10.dp.toPx(),
-        angleDeg = if (isOutgoing) 156f else 24f,
-        fill = Color(0xFF4ADE80).copy(alpha = 0.82f),
-        edge = Color(0xFFBBF7D0).copy(alpha = 0.9f)
-      )
-      drawBotanicalLeaf(
-        path = uiAccentPath,
-        origin = Offset(cx, cy + 2.dp.toPx()),
-        len = 8.5.dp.toPx(),
-        angleDeg = if (isOutgoing) -140f else -40f,
-        fill = Color(0xFF34D399).copy(alpha = 0.74f),
-        edge = Color(0xFFA7F3D0).copy(alpha = 0.86f)
-      )
-      drawPastelBlossom(
-        center = Offset(cx, cy),
-        petalR = petalR,
-        color = if (isOutgoing) Color(0xFFF9A8D4) else accentColor.copy(alpha = 0.95f)
-      )
+      val leafOrigin = Offset(cx, cy + 2.dp.toPx())
+      val lenA = 10.dp.toPx()
+      val lenB = 8.5.dp.toPx()
+      val angA = if (isOutgoing) 156f else 24f
+      val angB = if (isOutgoing) -140f else -40f
+      val blossomColor = if (isOutgoing) Color(0xFFF9A8D4) else accentColor.copy(alpha = 0.95f)
+      onDrawWithContent {
+        drawContent()
+        drawBotanicalLeaf(
+          path = localPath,
+          origin = leafOrigin,
+          len = lenA,
+          angleDeg = angA,
+          fill = Color(0xFF4ADE80).copy(alpha = 0.82f),
+          edge = Color(0xFFBBF7D0).copy(alpha = 0.9f)
+        )
+        drawBotanicalLeaf(
+          path = localPath,
+          origin = leafOrigin,
+          len = lenB,
+          angleDeg = angB,
+          fill = Color(0xFF34D399).copy(alpha = 0.74f),
+          edge = Color(0xFFA7F3D0).copy(alpha = 0.86f)
+        )
+        drawPastelBlossom(center = Offset(cx, cy), petalR = petalR, color = blossomColor)
+      }
     }
     else -> this
   }

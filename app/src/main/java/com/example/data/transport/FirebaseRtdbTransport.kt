@@ -657,12 +657,17 @@ class FirebaseRtdbTransport(
     const val MAX_PUBLIC_KEY_CHARS = 1024
     const val MAX_INBOX_PAYLOAD_CHARS = 160_000
     const val MAX_SIGNAL_PAYLOAD_CHARS = 30_000
+    // Max raw media bytes that safely fit inside MAX_INBOX_PAYLOAD_CHARS after Base64 + JSON + sealing
+    const val MAX_INLINE_MEDIA_BYTES = 105_000
 
     const val TYPE_TEXT = "text"
+    const val TYPE_MESSAGE = "message"
     const val TYPE_DELETE_FOR_EVERYONE = "delete_for_everyone"
     const val TYPE_TIMER_UPDATE = "timer_update"
     const val TYPE_REACTION = "reaction"
     const val TYPE_BUCKET_UPDATE = "bucket_update"
+    const val TYPE_POLL_VOTE = "poll_vote"
+    const val TYPE_SECRET_REVEAL = "secret_reveal"
 
     private const val PATH_USERS = "users"
     private const val PATH_INBOXES = "inboxes"

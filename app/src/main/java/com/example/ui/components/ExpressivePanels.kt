@@ -84,6 +84,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.example.R
 import com.example.core.media.StickerProcessor
 import com.example.domain.model.BuiltInSticker
@@ -574,9 +577,11 @@ fun BuiltInStickerArt(
   }
 
   val perf = com.example.core.perf.LocalDevicePerf.current
+  val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+  val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
   val pulse: Float
   val spin: Float
-  if (perf.isLowRamDevice) {
+  if (perf.isLowRamDevice || !isResumed) {
     pulse = 1f
     spin = 0f
   } else {
@@ -847,8 +852,21 @@ fun StickerCreatorDialog(
   val previewBitmap by produceState<Bitmap?>(initialValue = null, sourceUri, selectedBorder) {
     value = withContext(Dispatchers.IO) {
       runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(sourceUri)?.use { input ->
-          val raw = BitmapFactory.decodeStream(input) ?: return@use null
+          BitmapFactory.decodeStream(input, null, boundsOpts)
+        }
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxDim / sample > 768) {
+          sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+          inSampleSize = sample
+          inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        context.contentResolver.openInputStream(sourceUri)?.use { input ->
+          val raw = BitmapFactory.decodeStream(input, null, decodeOpts) ?: return@use null
           val rendered = StickerProcessor.renderRoundedSticker(raw, selectedBorder)
           raw.recycle()
           rendered

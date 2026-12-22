@@ -100,10 +100,11 @@ import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultSlateBlue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.example.core.util.TimeFormatCache
 import com.example.ui.theme.VaultTheme
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -196,9 +197,10 @@ fun InboxScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
-            // Honest backend badge; skip continuous infinite pulse on low-RAM devices
+            // Honest backend badge; skip continuous infinite pulse on low-RAM devices or backgrounded screens
             val perf = com.example.core.perf.LocalDevicePerf.current
-            val dotAlpha = if (connectionState.isLive && !perf.isLowRamDevice) {
+            val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+            val dotAlpha = if (connectionState.isLive && !perf.isLowRamDevice && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
               val pulse = rememberInfiniteTransition(label = "live_dot")
               pulse.animateFloat(
                 initialValue = 0.35f,
@@ -813,7 +815,5 @@ private fun EmptyInboxView(
   }
 }
 
-private fun formatShortLocalTime(timestampMs: Long): String {
-  val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-  return fmt.format(Date(timestampMs))
-}
+private fun formatShortLocalTime(timestampMs: Long): String =
+  TimeFormatCache.formatShortTime(timestampMs)

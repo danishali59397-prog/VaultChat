@@ -12,10 +12,39 @@
 #   public *;
 #}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep stack trace line numbers readable while obfuscating
+-keepattributes SourceFile,LineNumberTable
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
+-renamesourcefileattribute SourceFile
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# VaultChat domain models & Room entities
+-keep class com.example.domain.model.** { *; }
+-keep class com.example.data.local.*Entity { *; }
+-keep class com.example.data.local.VaultDatabase { *; }
+-keep class com.example.data.local.VaultDatabase_Impl { *; }
+
+# Transport & RTDB DTOs
+-keep class com.example.data.transport.PeerDirectoryEntry { *; }
+-keep class com.example.data.transport.IncomingRtdbEnvelope { *; }
+-keep class com.example.data.transport.IncomingRtdbSignal { *; }
+-keep class com.example.data.transport.P2pIncomingFileMeta { *; }
+-keep class com.example.data.transport.TurnServerConfig { *; }
+
+# Firebase Auth & Realtime Database reflection
+-keepclassmembers class com.google.firebase.database.** { *; }
+-keepclassmembers class com.google.firebase.auth.** { *; }
+-dontwarn com.google.firebase.database.**
+-dontwarn com.google.firebase.auth.**
+
+# WebRTC native JNI bindings
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-dontwarn org.chromium.**
+
+# Android Keystore / crypto providers
+-keepclassmembers class javax.crypto.** { *; }
+-keepclassmembers class java.security.** { *; }
+
+# Silence harmless optional coroutine / bytecode warnings
+-dontwarn kotlinx.coroutines.debug.**
+-dontwarn java.lang.instrument.**

@@ -242,7 +242,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
+import com.example.core.util.TimeFormatCache
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -2857,7 +2857,7 @@ private fun MessageBubble(
 
   val alignment = if (message.isOutgoing) Alignment.CenterEnd else Alignment.CenterStart
   val formattedTime = remember(message.createdAt) {
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt))
+    TimeFormatCache.formatShortTime(message.createdAt)
   }
   val remainingBurnText = message.expiresAt?.let { expiry ->
     val diffSec = ((expiry - nowMs) / 1000L).coerceAtLeast(0L)

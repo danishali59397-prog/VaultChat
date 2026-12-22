@@ -280,6 +280,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val cachedMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
   private val cachedChatThemes = java.util.concurrent.ConcurrentHashMap<String, ChatThemeConfig>()
   private var prewarmJob: Job? = null
+  private var maintenanceJob: Job? = null
 
   private val _pendingMediaUploads = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
@@ -443,7 +444,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   private fun startBackgroundMaintenanceLoop() {
-    viewModelScope.launch {
+    if (maintenanceJob?.isActive == true) return
+    maintenanceJob = viewModelScope.launch {
       while (isActive) {
         delay(5_000L)
         repository.purgeExpiredMessages()
@@ -459,6 +461,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
     }
+  }
+
+  private fun stopBackgroundMaintenanceLoop() {
+    maintenanceJob?.cancel()
+    maintenanceJob = null
   }
 
   @Volatile
@@ -518,6 +525,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         backgroundedAtMs = now
       }
     }
+    stopBackgroundMaintenanceLoop()
     viewModelScope.launch(Dispatchers.IO) {
       repository.onAppBackgrounded()
     }
@@ -525,6 +533,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppResumed() {
     suppressAutoLockUntilMs = 0L
+    startBackgroundMaintenanceLoop()
     if (identityReady) {
       viewModelScope.launch(Dispatchers.IO) {
         repository.onAppForegrounded()
@@ -2231,6 +2240,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   override fun onCleared() {
     super.onCleared()
+    stopBackgroundMaintenanceLoop()
     stopAmplitudePolling()
     stopPlaybackProgressPolling()
     discardVoicePreview()
