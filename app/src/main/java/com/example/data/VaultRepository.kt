@@ -182,10 +182,10 @@ class VaultRepository(
   ): List<ConversationSummary> {
     val messagesByContact = messageEntities
       .filter { !it.isScheduledPending }
-      .groupBy { it.contactId }
+      .groupBy { it.contactId.uppercase() }
     return contactEntities.map { contactEntity ->
       val contact = decryptContact(contactEntity)
-      val thread = messagesByContact[contact.vaultId].orEmpty()
+      val thread = messagesByContact[contact.vaultId.uppercase()].orEmpty()
       val last = thread.firstOrNull()
       val unread = thread.count { !it.isOutgoing && it.isUnreadLocal }
       val preview = when {
@@ -256,6 +256,21 @@ class VaultRepository(
     vaultDao.observeRecentMessages(contactId, limit)
       .map { list -> list.asReversed().map(::decryptMessage) }
       .flowOn(Dispatchers.IO)
+
+  suspend fun getRecentMessagesSnapshot(contactId: String, limit: Int): List<ChatMessage> =
+    withContext(Dispatchers.IO) {
+      vaultDao.getRecentMessagesSnapshot(contactId, limit).asReversed().map(::decryptMessage)
+    }
+
+  suspend fun getChatThemeSnapshot(contactId: String): ChatThemeConfig =
+    withContext(Dispatchers.IO) {
+      preferences.observeChatTheme(contactId).first()
+    }
+
+  suspend fun getAllContactsDecrypted(): List<VaultContact> =
+    withContext(Dispatchers.IO) {
+      vaultDao.getAllContactsSnapshot().map(::decryptContact)
+    }
 
   fun observeMessageCount(contactId: String): Flow<Int> =
     vaultDao.observeMessageCount(contactId)
@@ -2185,7 +2200,19 @@ class VaultRepository(
   suspend fun clearDuressPin() = preferences.clearDuressPin()
   suspend fun setChatVaultPin(pin: String): Boolean = preferences.setChatVaultPin(pin)
   suspend fun verifyChatVaultPin(pin: String): Boolean = preferences.verifyChatVaultPin(pin)
-  suspend fun setDefaultTimer(timer: AutoDestructTimer) = preferences.setDefaultTimer(timer)
+  suspend fun setDefaultTimer(
+    timer: AutoDestructTimer,
+    resetExistingChats: Boolean = false
+  ): Int = withContext(Dispatchers.IO) {
+    preferences.setDefaultTimer(timer)
+    if (timer == AutoDestructTimer.OFF && resetExistingChats) {
+      val updatedContacts = vaultDao.resetAllContactTimersToOff()
+      vaultDao.clearAllMessageExpiries()
+      updatedContacts
+    } else {
+      0
+    }
+  }
   suspend fun setTransportMode(mode: TransportMode) = preferences.setTransportMode(mode)
   suspend fun setAutoLockOnBackground(enabled: Boolean) = preferences.setAutoLockOnBackground(enabled)
   suspend fun setAutoLockTimeout(timeout: AutoLockTimeout) = preferences.setAutoLockTimeout(timeout)

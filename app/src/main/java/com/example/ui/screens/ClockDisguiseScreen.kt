@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +151,8 @@ fun ClockDisguiseScreen(
   modifier: Modifier = Modifier
 ) {
   val view = LocalView.current
+  val keyboardController = LocalSoftwareKeyboardController.current
+  val focusManager = LocalFocusManager.current
   var activeTab by remember { mutableStateOf(ClockTab.CLOCK) }
   var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -317,6 +321,8 @@ fun ClockDisguiseScreen(
                 onSubmitSecretCode(
                   trimmed,
                   {
+                    keyboardController?.hide()
+                    focusManager.clearFocus(force = true)
                     cityQuery = ""
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                   },

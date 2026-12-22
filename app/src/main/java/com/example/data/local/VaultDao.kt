@@ -72,6 +72,9 @@ interface VaultDao {
   @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC LIMIT :limit")
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<MessageEntity>>
 
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC LIMIT :limit")
+  suspend fun getRecentMessagesSnapshot(contactId: String, limit: Int): List<MessageEntity>
+
   @Query("SELECT COUNT(*) FROM messages WHERE contactId = :contactId")
   fun observeMessageCount(contactId: String): Flow<Int>
 
@@ -158,6 +161,12 @@ interface VaultDao {
 
   @Query("UPDATE messages SET expiresAt = NULL WHERE contactId = :contactId AND expiresAt IS NOT NULL")
   suspend fun clearMessageExpiryForContact(contactId: String): Int
+
+  @Query("UPDATE contacts SET autoDestructSeconds = 0 WHERE autoDestructSeconds != 0")
+  suspend fun resetAllContactTimersToOff(): Int
+
+  @Query("UPDATE messages SET expiresAt = NULL WHERE expiresAt IS NOT NULL")
+  suspend fun clearAllMessageExpiries(): Int
 
   // 24-Hour Encrypted Status Updates (filtered live against current time & mutual contact rules)
   @Query("SELECT * FROM status_updates ORDER BY createdAt DESC")

@@ -159,8 +159,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val voiceNoteManager = VoiceNoteManager(application)
   private val soundEmojiEngine = SoundEmojiEngine(application)
 
+  private val initialGate: LockGateSnapshot = LockGatePrefs.read(application)
+  private val initialDisguiseMode: AppDisguiseMode = AppDisguiseMode.fromId(initialGate.selectedDisguiseModeId)
+  private val initialSettings = VaultSecuritySettings(
+    hasVaultPin = initialGate.hasVaultPin,
+    autoLockOnBackground = initialGate.lockOnBackground,
+    biometricEnabled = initialGate.biometricEnabled,
+    themePreset = VaultThemePreset.fromId(initialGate.themePresetId),
+    bubbleAccent = BubbleAccentPreset.fromId(initialGate.bubbleAccentId),
+    disguiseMode = initialDisguiseMode,
+    calculatorLockEnabled = initialGate.calculatorDisguiseEnabled || initialDisguiseMode == AppDisguiseMode.CALCULATOR,
+    panicWipeEnabled = initialGate.panicWipeEnabled,
+    appLockEnabled = initialGate.appLockEnabled,
+    shakeToPanicEnabled = initialGate.shakeLockEnabled,
+    shakeSensitivity = initialGate.shakeSensitivity
+  )
+
   val settings: StateFlow<VaultSecuritySettings> = repository.settings
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecuritySettings())
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), initialSettings)
 
   val connectionState: StateFlow<TransportConnectionState> = repository.connectionState
   val peerP2pStates: StateFlow<Map<String, PeerP2pState>> = repository.peerP2pStates
@@ -199,7 +215,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _isDecoySession = MutableStateFlow(false)
   val isDecoySession: StateFlow<Boolean> = _isDecoySession.asStateFlow()
 
-  private val _lockGate = MutableStateFlow(LockGatePrefs.read(application))
+  private val _lockGate = MutableStateFlow(initialGate)
   val lockGate: StateFlow<LockGateSnapshot> = _lockGate.asStateFlow()
 
   private val _isLocked = MutableStateFlow(_lockGate.value.mustStartLocked)
@@ -208,6 +224,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _lockState = MutableStateFlow<LockUiState>(
     when {
       !_lockGate.value.mustStartLocked -> LockUiState.Unlocked
+      _lockGate.value.selectedDisguiseModeId != AppDisguiseMode.VAULTCHAT.id -> LockUiState.Locked()
       _lockGate.value.calculatorDisguiseEnabled -> LockUiState.Locked()
       _lockGate.value.hasVaultPin -> LockUiState.Locked()
       else -> LockUiState.Initializing
@@ -258,9 +275,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   @Volatile
   private var identityReady: Boolean = false
 
-  // Persistent in-memory caches so active chat header & messages never flash blank during navigation or media picker return
+  // Persistent in-memory caches so active chat header, messages & wallpaper render on Frame 1 with zero flicker
   private val cachedContacts = java.util.concurrent.ConcurrentHashMap<String, VaultContact>()
   private val cachedMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+  private val cachedChatThemes = java.util.concurrent.ConcurrentHashMap<String, ChatThemeConfig>()
+  private var prewarmJob: Job? = null
 
   private val _pendingMediaUploads = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
@@ -284,27 +303,39 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       repository.purgeExpiredMessages()
       repository.dispatchDueScheduledMessages()
       val current = repository.settings.first()
+      val resolvedModeId = when {
+        current.disguiseMode != AppDisguiseMode.VAULTCHAT -> current.disguiseMode.id
+        current.calculatorLockEnabled -> AppDisguiseMode.CALCULATOR.id
+        else -> AppDisguiseMode.VAULTCHAT.id
+      }
       val updatedGate = LockGateSnapshot(
         appLockEnabled = current.appLockEnabled,
         calculatorDisguiseEnabled = current.calculatorLockEnabled || current.disguiseMode == AppDisguiseMode.CALCULATOR,
+        selectedDisguiseModeId = resolvedModeId,
         lockOnBackground = current.autoLockOnBackground,
         shakeLockEnabled = current.shakeToPanicEnabled,
         shakeSensitivity = current.shakeSensitivity,
         hasVaultPin = current.hasVaultPin,
-        panicWipeEnabled = current.panicWipeEnabled
+        panicWipeEnabled = current.panicWipeEnabled,
+        biometricEnabled = current.biometricEnabled,
+        themePresetId = current.themePreset.id,
+        bubbleAccentId = current.bubbleAccent.id
       )
       _lockGate.value = updatedGate
       if (_lockState.value is LockUiState.Initializing) {
-        if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled) {
+        if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled && resolvedModeId == AppDisguiseMode.VAULTCHAT.id) {
           _isLocked.value = false
           _lockState.value = LockUiState.Unlocked
-        } else if (current.hasVaultPin || updatedGate.calculatorDisguiseEnabled) {
+          prewarmActiveChats()
+        } else if (current.hasVaultPin || updatedGate.calculatorDisguiseEnabled || resolvedModeId != AppDisguiseMode.VAULTCHAT.id) {
           _isLocked.value = true
           _lockState.value = LockUiState.Locked()
         } else {
           _isLocked.value = true
           _lockState.value = LockUiState.SetupPin()
         }
+      } else if (!_isLocked.value && _lockState.value is LockUiState.Unlocked) {
+        prewarmActiveChats()
       }
       if (networkMonitor.isCurrentlyOnline()) {
         val connected = repository.connectRtdbAndRegister()
@@ -441,7 +472,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     _lockGate.value = snapshot
     if (snapshot.mustStartLocked && _lockState.value is LockUiState.Initializing) {
       _isLocked.value = true
-      _lockState.value = if (snapshot.hasVaultPin || snapshot.calculatorDisguiseEnabled) {
+      _lockState.value = if (
+        snapshot.hasVaultPin ||
+        snapshot.calculatorDisguiseEnabled ||
+        snapshot.selectedDisguiseModeId != AppDisguiseMode.VAULTCHAT.id
+      ) {
         LockUiState.Locked()
       } else {
         LockUiState.Initializing
@@ -515,6 +550,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       _isDecoySession.value = false
       _lockState.value = LockUiState.Unlocked
       _isLocked.value = false
+      prewarmActiveChats()
     }
   }
 
@@ -535,6 +571,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     _isRecordingPaused.value = false
     _playingMessageId.value = null
     _playbackProgress.value = 0f
+    // Clear decrypted in-memory caches immediately on lock so plaintext never lingers in RAM
+    prewarmJob?.cancel()
+    prewarmJob = null
+    cachedContacts.clear()
+    cachedMessages.clear()
+    cachedChatThemes.clear()
 
     // 2. Async non-blocking teardown behind the already-visible Calculator / Lock screen
     viewModelScope.launch(Dispatchers.IO) {
@@ -588,6 +630,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 _isDecoySession.value = false
                 _lockState.value = LockUiState.Unlocked
                 _isLocked.value = false
+                prewarmActiveChats()
               }
               PinCheckResult.DECOY_UNLOCK -> {
                 _isDecoySession.value = true
@@ -629,6 +672,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           _isDecoySession.value = false
           _lockState.value = LockUiState.Unlocked
           _isLocked.value = false
+          prewarmActiveChats()
         }
         PinCheckResult.DECOY_UNLOCK -> {
           onMatched()
@@ -659,8 +703,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     discardVoicePreview()
     voiceNoteManager.release()
     decryptedBitmapCache.evictAll()
+    prewarmJob?.cancel()
+    prewarmJob = null
     cachedContacts.clear()
     cachedMessages.clear()
+    cachedChatThemes.clear()
     _pendingMediaUploads.value = emptyMap()
     _optimisticTextMessages.value = emptyMap()
     repository.clearEphemeralMediaCaches()
@@ -702,6 +749,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun getCachedMessages(contactId: String): List<ChatMessage> =
     cachedMessages[contactId.uppercase()].orEmpty()
 
+  fun getCachedChatTheme(contactId: String): ChatThemeConfig =
+    cachedChatThemes[contactId.uppercase()] ?: globalChatTheme.value
+
+  fun prewarmActiveChats() {
+    if (_isLocked.value || _isDecoySession.value) return
+    prewarmJob?.cancel()
+    prewarmJob = viewModelScope.launch(Dispatchers.IO) {
+      val allContacts = runCatching { repository.getAllContactsDecrypted() }.getOrNull().orEmpty()
+      allContacts.forEach { contact ->
+        if (!isActive || _isLocked.value || _isDecoySession.value) return@launch
+        val key = contact.vaultId.uppercase()
+        cachedContacts[key] = contact
+        runCatching {
+          val theme = repository.getChatThemeSnapshot(contact.vaultId)
+          if (!_isLocked.value && !_isDecoySession.value) cachedChatThemes[key] = theme
+        }
+        runCatching {
+          val recent = repository.getRecentMessagesSnapshot(contact.vaultId, 40)
+          if (!_isLocked.value && !_isDecoySession.value) cachedMessages[key] = recent
+        }
+      }
+    }
+  }
+
   fun observeContact(vaultId: String): Flow<VaultContact?> =
     repository.observeContact(vaultId).onEach { found ->
       if (found != null) cachedContacts[vaultId.uppercase()] = found
@@ -741,7 +812,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
-  fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> = repository.observeChatTheme(contactId)
+
+  fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> {
+    val key = contactId.uppercase()
+    return repository.observeChatTheme(contactId).onEach { cfg ->
+      cachedChatThemes[key] = cfg
+    }
+  }
 
   fun markThreadReadLocally(contactId: String) {
     viewModelScope.launch { repository.markThreadReadLocally(contactId) }
@@ -1089,10 +1166,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setThemePreset(preset: VaultThemePreset) {
+    _lockGate.value = _lockGate.value.copy(themePresetId = preset.id)
+    LockGatePrefs.setThemePresetId(getApplication(), preset.id)
     viewModelScope.launch { repository.setThemePreset(preset) }
   }
 
   fun setBubbleAccent(accent: BubbleAccentPreset) {
+    _lockGate.value = _lockGate.value.copy(bubbleAccentId = accent.id)
+    LockGatePrefs.setBubbleAccentId(getApplication(), accent.id)
     viewModelScope.launch { repository.setBubbleAccent(accent) }
   }
 
@@ -1130,6 +1211,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     shareForBoth: Boolean,
     galleryPhotoUri: Uri? = null
   ) {
+    cachedChatThemes[contactId.uppercase()] = config
     viewModelScope.launch {
       val res = repository.saveChatTheme(contactId, config, shareForBoth, galleryPhotoUri)
       if (res.isSuccess) {
@@ -1752,8 +1834,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun setDefaultTimer(timer: AutoDestructTimer) {
-    viewModelScope.launch { repository.setDefaultTimer(timer) }
+  fun setDefaultTimer(timer: AutoDestructTimer, resetExistingChats: Boolean = false) {
+    viewModelScope.launch {
+      val resetCount = repository.setDefaultTimer(timer, resetExistingChats)
+      if (timer == AutoDestructTimer.OFF && resetExistingChats) {
+        _toastEvents.tryEmit(
+          if (resetCount > 0) "Auto-destruct turned Off for $resetCount existing chat(s)"
+          else "Default set to Off · all chats keep messages forever"
+        )
+      }
+    }
   }
 
   fun setTransportMode(mode: TransportMode) {
@@ -1910,6 +2000,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setPanicWipeEnabled(enabled: Boolean) {
+    _lockGate.value = _lockGate.value.copy(panicWipeEnabled = enabled)
+    LockGatePrefs.setPanicWipeEnabled(getApplication(), enabled)
     viewModelScope.launch {
       repository.setPanicWipeEnabled(enabled)
       _toastEvents.tryEmit(
@@ -2115,8 +2207,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       discardVoicePreview()
       voiceNoteManager.release()
       decryptedBitmapCache.evictAll()
+      prewarmJob?.cancel()
+      prewarmJob = null
       cachedContacts.clear()
       cachedMessages.clear()
+      cachedChatThemes.clear()
       _pendingMediaUploads.value = emptyMap()
       repository.clearEphemeralMediaCaches()
       _isDecoySession.value = false

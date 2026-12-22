@@ -55,6 +55,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -163,6 +165,8 @@ fun NotepadDisguiseScreen(
 ) {
   val context = LocalContext.current
   val view = LocalView.current
+  val keyboardController = LocalSoftwareKeyboardController.current
+  val focusManager = LocalFocusManager.current
 
   var notes by remember { mutableStateOf(loadDisguiseNotes(context)) }
   var searchQuery by remember { mutableStateOf("") }
@@ -224,6 +228,8 @@ fun NotepadDisguiseScreen(
       onSubmitSecretCode(
         candidate,
         {
+          keyboardController?.hide()
+          focusManager.clearFocus(force = true)
           draftTitle = ""
           draftBody = ""
           view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -296,6 +302,8 @@ fun NotepadDisguiseScreen(
                   onSubmitSecretCode(
                     trimmed,
                     {
+                      keyboardController?.hide()
+                      focusManager.clearFocus(force = true)
                       draftTitle = ""
                       draftBody = ""
                       view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -335,6 +343,8 @@ fun NotepadDisguiseScreen(
                   onSubmitSecretCode(
                     trimmed,
                     {
+                      keyboardController?.hide()
+                      focusManager.clearFocus(force = true)
                       draftTitle = ""
                       draftBody = ""
                       view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -414,6 +424,8 @@ fun NotepadDisguiseScreen(
                     onSubmitSecretCode(
                       trimmed,
                       {
+                        keyboardController?.hide()
+                        focusManager.clearFocus(force = true)
                         searchQuery = ""
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                       },

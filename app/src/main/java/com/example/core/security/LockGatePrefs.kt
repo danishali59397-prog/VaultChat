@@ -27,16 +27,18 @@ data class LockGateSnapshot(
   val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
   val hasVaultPin: Boolean = false,
   val panicWipeEnabled: Boolean = false,
-  val biometricEnabled: Boolean = false
+  val biometricEnabled: Boolean = false,
+  val themePresetId: String = "obsidian_glass",
+  val bubbleAccentId: String = "cyan"
 ) {
   val mustStartLocked: Boolean
     get() = appLockEnabled || calculatorDisguiseEnabled || selectedDisguiseModeId != "vaultchat"
 }
 
 /**
- * Synchronous SharedPreferences mirror of lightweight lock & stealth flags.
+ * Synchronous SharedPreferences mirror of lightweight lock, stealth, and theme flags.
  * Pre-read on the main thread before Compose setContent{} so VaultChat always fails closed
- * on cold launch and background resume with the exact matching disguise screen and zero flashing.
+ * on cold launch and background resume with the exact matching disguise screen and theme.
  */
 object LockGatePrefs {
   private const val PREFS_NAME = "vaultchat_lock_gate"
@@ -49,6 +51,8 @@ object LockGatePrefs {
   private const val KEY_HAS_VAULT_PIN = "has_vault_pin"
   private const val KEY_PANIC_WIPE_ENABLED = "panic_wipe_enabled"
   private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
+  private const val KEY_THEME_PRESET_ID = "theme_preset_id"
+  private const val KEY_BUBBLE_ACCENT_ID = "bubble_accent_id"
 
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -71,7 +75,9 @@ object LockGatePrefs {
       shakeSensitivity = ShakeSensitivity.fromId(p.getString(KEY_SHAKE_SENSITIVITY, null)),
       hasVaultPin = p.getBoolean(KEY_HAS_VAULT_PIN, false),
       panicWipeEnabled = p.getBoolean(KEY_PANIC_WIPE_ENABLED, false),
-      biometricEnabled = p.getBoolean(KEY_BIOMETRIC_ENABLED, false)
+      biometricEnabled = p.getBoolean(KEY_BIOMETRIC_ENABLED, false),
+      themePresetId = p.getString(KEY_THEME_PRESET_ID, null).takeUnless { it.isNullOrBlank() } ?: "obsidian_glass",
+      bubbleAccentId = p.getString(KEY_BUBBLE_ACCENT_ID, null).takeUnless { it.isNullOrBlank() } ?: "cyan"
     )
   }
 
@@ -111,6 +117,14 @@ object LockGatePrefs {
     prefs(context).edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).apply()
   }
 
+  fun setThemePresetId(context: Context, presetId: String) {
+    prefs(context).edit().putString(KEY_THEME_PRESET_ID, presetId).apply()
+  }
+
+  fun setBubbleAccentId(context: Context, accentId: String) {
+    prefs(context).edit().putString(KEY_BUBBLE_ACCENT_ID, accentId).apply()
+  }
+
   fun syncAll(
     context: Context,
     appLockEnabled: Boolean,
@@ -121,7 +135,9 @@ object LockGatePrefs {
     shakeSensitivity: ShakeSensitivity,
     hasVaultPin: Boolean,
     panicWipeEnabled: Boolean,
-    biometricEnabled: Boolean
+    biometricEnabled: Boolean,
+    themePresetId: String,
+    bubbleAccentId: String
   ) {
     prefs(context).edit()
       .putBoolean(KEY_APP_LOCK_ENABLED, appLockEnabled)
@@ -133,6 +149,8 @@ object LockGatePrefs {
       .putBoolean(KEY_HAS_VAULT_PIN, hasVaultPin)
       .putBoolean(KEY_PANIC_WIPE_ENABLED, panicWipeEnabled)
       .putBoolean(KEY_BIOMETRIC_ENABLED, biometricEnabled)
+      .putString(KEY_THEME_PRESET_ID, themePresetId)
+      .putString(KEY_BUBBLE_ACCENT_ID, bubbleAccentId)
       .apply()
   }
 }

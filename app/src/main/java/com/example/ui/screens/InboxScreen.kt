@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -54,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,14 +138,30 @@ fun InboxScreen(
   var activeStatus by remember { mutableStateOf<VaultStatusUpdate?>(null) }
   var longPressedChat by remember { mutableStateOf<ConversationSummary?>(null) }
 
+  val listState = rememberLazyListState()
+  val conversationComparator = remember {
+    compareByDescending<ConversationSummary> { it.contact.isPinned }
+      .thenByDescending { it.lastMessageTimestamp ?: it.contact.addedAt }
+  }
+
   val filteredConversations by remember(conversations, searchQuery) {
     derivedStateOf {
       val q = searchQuery.trim().lowercase()
-      if (q.isEmpty()) conversations
+      val base = if (q.isEmpty()) conversations
       else conversations.filter {
         it.contact.alias.lowercase().contains(q) ||
           it.contact.vaultId.lowercase().contains(q)
       }
+      base.sortedWith(conversationComparator)
+    }
+  }
+
+  // Keep pinned chats rigidly anchored at the top when an unpinned chat receives a newer message
+  val topChatId = filteredConversations.firstOrNull()?.contact?.vaultId
+  val topChatTimestamp = filteredConversations.firstOrNull()?.lastMessageTimestamp
+  LaunchedEffect(topChatId, topChatTimestamp) {
+    if (topChatId != null && listState.firstVisibleItemIndex <= 1) {
+      listState.scrollToItem(0)
     }
   }
 
@@ -363,6 +381,7 @@ fun InboxScreen(
         )
       } else {
         LazyColumn(
+          state = listState,
           modifier = Modifier
             .fillMaxSize()
             .testTag("inbox_list"),

@@ -197,7 +197,9 @@ class VaultPreferences(
         shakeSensitivity = snapshot.shakeSensitivity,
         hasVaultPin = snapshot.hasVaultPin,
         panicWipeEnabled = snapshot.panicWipeEnabled,
-        biometricEnabled = snapshot.biometricEnabled
+        biometricEnabled = snapshot.biometricEnabled,
+        themePresetId = snapshot.themePreset.id,
+        bubbleAccentId = snapshot.bubbleAccent.id
       )
     }
   }
@@ -308,6 +310,7 @@ class VaultPreferences(
   }
 
   suspend fun setPanicWipeEnabled(enabled: Boolean) {
+    LockGatePrefs.setPanicWipeEnabled(context, enabled)
     context.vaultDataStore.edit { it[Keys.PANIC_WIPE_ENABLED] = enabled }
   }
 
@@ -462,10 +465,12 @@ class VaultPreferences(
   }
 
   suspend fun setThemePreset(preset: VaultThemePreset) {
+    LockGatePrefs.setThemePresetId(context, preset.id)
     context.vaultDataStore.edit { it[Keys.THEME_PRESET] = preset.id }
   }
 
   suspend fun setBubbleAccent(accent: BubbleAccentPreset) {
+    LockGatePrefs.setBubbleAccentId(context, accent.id)
     context.vaultDataStore.edit { it[Keys.BUBBLE_ACCENT] = accent.id }
   }
 

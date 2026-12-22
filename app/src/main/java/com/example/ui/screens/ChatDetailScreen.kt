@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -348,7 +349,10 @@ fun ChatDetailScreen(
   val context = LocalContext.current
   val micDeniedMessage = stringResource(R.string.chat_mic_denied)
   val scope = rememberCoroutineScope()
-  val listState = rememberLazyListState()
+  val chatKey = remember(contact?.vaultId, fallbackPeerId) {
+    (contact?.vaultId ?: fallbackPeerId).uppercase()
+  }
+  val listState = remember(chatKey) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = 0) }
 
   var draftField by remember(contact?.vaultId) { mutableStateOf(TextFieldValue("")) }
   var draftRestored by remember(contact?.vaultId) { mutableStateOf(false) }
@@ -516,9 +520,35 @@ fun ChatDetailScreen(
       listState.firstVisibleItemIndex <= 1
     }
   }
-  var lastSeenMessageCount by remember { mutableIntStateOf(messages.size) }
-  var lastSeenNewestId by remember { mutableStateOf(messages.lastOrNull()?.id) }
-  var showNewMessagePill by remember { mutableStateOf(false) }
+  var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(messages.size) }
+  var lastSeenNewestId by remember(chatKey) { mutableStateOf(messages.lastOrNull()?.id) }
+  var showNewMessagePill by remember(chatKey) { mutableStateOf(false) }
+  val imeBottomPx = WindowInsets.ime.getBottom(density)
+  var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
+
+  // Always land rigidly on the newest message (index 0) when opening a chat
+  LaunchedEffect(chatKey) {
+    showNewMessagePill = false
+    listState.scrollToItem(0)
+  }
+
+  // Keep index 0 anchored above the composer/reply strip when Reply opens or closes
+  LaunchedEffect(replyTarget?.id) {
+    if (isNearBottom) {
+      listState.scrollToItem(0)
+      showNewMessagePill = false
+    }
+  }
+
+  // Keep newest sent/received message anchored cleanly during keyboard open/close transitions
+  LaunchedEffect(imeBottomPx > 0) {
+    val imeOpen = imeBottomPx > 0
+    if (wasImeOpen != imeOpen && isNearBottom) {
+      listState.scrollToItem(0)
+      showNewMessagePill = false
+    }
+    wasImeOpen = imeOpen
+  }
 
   LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
     val newest = messages.lastOrNull()
@@ -526,7 +556,7 @@ fun ChatDetailScreen(
       (newest != null && newest.id != lastSeenNewestId && lastSeenNewestId != null)
     if (hasNew) {
       if (isNearBottom || newest?.isOutgoing == true) {
-        listState.animateScrollToItem(0)
+        listState.scrollToItem(0)
         showNewMessagePill = false
       } else {
         showNewMessagePill = true
@@ -538,7 +568,7 @@ fun ChatDetailScreen(
 
   LaunchedEffect(pendingUploads.size) {
     if (pendingUploads.isNotEmpty()) {
-      listState.animateScrollToItem(0)
+      listState.scrollToItem(0)
       showNewMessagePill = false
     }
   }
@@ -837,64 +867,119 @@ fun ChatDetailScreen(
             )
           }
 
-          Box {
-            IconButton(onClick = { showTimerMenu = true }, modifier = Modifier.testTag("chat_timer_button")) {
-              Icon(
-                Icons.Rounded.Timer,
-                contentDescription = stringResource(R.string.chat_timer_label),
-                tint = if (contact?.autoDestruct != AutoDestructTimer.OFF) VaultAmber else TextSecondary,
-                modifier = Modifier.size(21.dp)
-              )
-            }
-            var pendingChatTimer by remember { mutableStateOf<AutoDestructTimer?>(null) }
-            DropdownMenu(
-              expanded = showTimerMenu,
+          IconButton(onClick = { showTimerMenu = true }, modifier = Modifier.testTag("chat_timer_button")) {
+            Icon(
+              Icons.Rounded.Timer,
+              contentDescription = stringResource(R.string.chat_timer_label),
+              tint = if (contact != null && contact.autoDestruct != AutoDestructTimer.OFF) VaultAmber else TextSecondary,
+              modifier = Modifier.size(21.dp)
+            )
+          }
+          if (showTimerMenu) {
+            val timerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
               onDismissRequest = { showTimerMenu = false },
-              containerColor = palette.surfaceElevated
+              sheetState = timerSheetState,
+              containerColor = palette.surfaceElevated,
+              dragHandle = null
             ) {
-              AutoDestructTimer.quickChoices.forEach { timer ->
-                val selected = contact?.autoDestruct == timer
-                DropdownMenuItem(
-                  text = {
+              Column(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 20.dp, vertical = 18.dp)
+                  .navigationBarsPadding()
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier.fillMaxWidth()
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Timer,
+                    contentDescription = null,
+                    tint = if (contact != null && contact.autoDestruct != AutoDestructTimer.OFF) VaultAmber else VaultEmerald,
+                    modifier = Modifier.size(22.dp)
+                  )
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
                     Text(
-                      text = if (timer == AutoDestructTimer.OFF) timer.label else "Burn: ${timer.label}",
-                      color = if (selected) palette.accent else TextPrimary,
-                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                      text = "Disappearing Messages",
+                      style = MaterialTheme.typography.titleMedium,
+                      color = TextPrimary
                     )
-                  },
-                  onClick = {
-                    showTimerMenu = false
-                    if (timer == AutoDestructTimer.OFF || contact?.autoDestruct == timer) {
+                    Text(
+                      text = "Applies only to this chat with ${contact?.alias ?: fallbackPeerId}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = TextTertiary
+                    )
+                  }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                AutoDestructTimer.quickChoices.forEach { timer ->
+                  val selected = (contact?.autoDestruct ?: AutoDestructTimer.OFF) == timer
+                  val optionDesc = when (timer) {
+                    AutoDestructTimer.OFF -> "Keep all messages forever and clear active countdowns"
+                    AutoDestructTimer.THIRTY_SEC -> "Auto-delete new messages 30 seconds after sending"
+                    AutoDestructTimer.ONE_HOUR -> "Auto-delete new messages 1 hour after sending"
+                    AutoDestructTimer.TWENTY_FOUR_HOURS -> "Auto-delete new messages 24 hours after sending"
+                    else -> "Auto-delete new messages after ${timer.label}"
+                  }
+                  Surface(
+                    onClick = {
+                      showTimerMenu = false
                       onUpdateTimer(timer)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                      (if (timer == AutoDestructTimer.OFF) VaultEmerald else VaultAmber).copy(alpha = 0.14f)
                     } else {
-                      pendingChatTimer = timer
+                      palette.voidBg.copy(alpha = 0.5f)
+                    },
+                    border = BorderStroke(
+                      width = 1.dp,
+                      color = if (selected) {
+                        if (timer == AutoDestructTimer.OFF) VaultEmerald else VaultAmber
+                      } else {
+                        palette.glassBorder
+                      }
+                    ),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 4.dp)
+                      .testTag("chat_timer_option_${timer.name.lowercase()}")
+                  ) {
+                    Row(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                      verticalAlignment = Alignment.CenterVertically
+                    ) {
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = if (timer == AutoDestructTimer.OFF) "Off (Keep Forever)" else timer.label,
+                          style = MaterialTheme.typography.titleSmall,
+                          color = if (selected) {
+                            if (timer == AutoDestructTimer.OFF) VaultEmerald else VaultAmber
+                          } else TextPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                          text = optionDesc,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = TextTertiary
+                        )
+                      }
+                      if (selected) {
+                        Icon(
+                          imageVector = Icons.Rounded.CheckCircle,
+                          contentDescription = "Selected",
+                          tint = if (timer == AutoDestructTimer.OFF) VaultEmerald else VaultAmber,
+                          modifier = Modifier.size(20.dp)
+                        )
+                      }
                     }
                   }
-                )
-              }
-            }
-            pendingChatTimer?.let { chosen ->
-              AlertDialog(
-                onDismissRequest = { pendingChatTimer = null },
-                containerColor = palette.surfaceElevated,
-                title = { Text("Enable ${chosen.label} timer?", color = TextPrimary) },
-                text = {
-                  Text(
-                    "New messages in this chat will auto-delete after ${chosen.label}. Switch to Off · Keep Forever anytime to preserve history.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
-                  )
-                },
-                confirmButton = {
-                  TextButton(onClick = {
-                    pendingChatTimer = null
-                    onUpdateTimer(chosen)
-                  }) { Text("Enable", color = VaultAmber) }
-                },
-                dismissButton = {
-                  TextButton(onClick = { pendingChatTimer = null }) { Text("Keep Off", color = TextSecondary) }
                 }
-              )
+              }
             }
           }
 
@@ -1224,13 +1309,9 @@ fun ChatDetailScreen(
           ) { message ->
             Box(
               modifier = Modifier.animateItem(
-                fadeInSpec = tween(durationMillis = 160),
-                placementSpec = if (perf.isLowRamDevice) {
-                  tween(durationMillis = 160)
-                } else {
-                  spring(dampingRatio = 0.85f, stiffness = 480f)
-                },
-                fadeOutSpec = tween(durationMillis = 140)
+                fadeInSpec = tween(durationMillis = 120),
+                placementSpec = null,
+                fadeOutSpec = tween(durationMillis = 120)
               )
             ) {
               MessageBubble(

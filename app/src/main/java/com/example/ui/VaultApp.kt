@@ -29,6 +29,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -149,6 +151,16 @@ fun VaultApp(
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
     val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    var wasLocked by remember { mutableStateOf(effectiveLocked) }
+    LaunchedEffect(effectiveLocked) {
+      if (wasLocked && !effectiveLocked) {
+        keyboardController?.hide()
+        focusManager.clearFocus(force = true)
+      }
+      wasLocked = effectiveLocked
+    }
     val activeDisguiseMode = when {
       lockGate.selectedDisguiseModeId != AppDisguiseMode.VAULTCHAT.id ->
         AppDisguiseMode.fromId(lockGate.selectedDisguiseModeId)
@@ -342,7 +354,9 @@ fun VaultApp(
                         globalChatTheme = globalChatTheme,
                         onSaveGlobalChatTheme = viewModel::saveGlobalChatTheme,
                         onSuppressAutoLock = viewModel::suppressAutoLockForSystemPicker,
-                        onSelectDefaultTimer = viewModel::setDefaultTimer,
+                        onSelectDefaultTimer = { timer, resetExisting ->
+                          viewModel.setDefaultTimer(timer, resetExisting)
+                        },
                         onSelectTransportMode = viewModel::setTransportMode,
                         onUpdateStatusPrivacy = viewModel::setStatusPrivacyConfig,
                         onToggleAppLock = viewModel::setAppLockEnabled,
@@ -358,8 +372,6 @@ fun VaultApp(
                         onUpdateChatVaultPin = viewModel::setChatVaultPin,
                         onClearDuressPin = viewModel::clearDuressPin,
                         onSelectDisguiseMode = viewModel::applyDisguiseMode,
-                        onToggleCalculatorAppHide = viewModel::setCalculatorAppHideEnabled,
-                        onToggleCalculatorLock = viewModel::setCalculatorLockEnabled,
                         onUpdateDecoyPin = viewModel::updateDecoyPin,
                         onClearDecoyPin = viewModel::clearDecoyPin,
                         onTogglePanicWipeEnabled = viewModel::setPanicWipeEnabled,
@@ -504,8 +516,9 @@ fun VaultApp(
                   val pendingUploads = pendingUploadsMap[contactId.uppercase()].orEmpty()
                   val totalCountFlow = remember(contactId) { viewModel.observeMessageCount(contactId) }
                   val totalCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+                  val initialChatTheme = remember(contactId) { viewModel.getCachedChatTheme(contactId) }
                   val chatThemeFlow = remember(contactId) { viewModel.observeChatTheme(contactId) }
-                  val chatTheme by chatThemeFlow.collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
+                  val chatTheme by chatThemeFlow.collectAsStateWithLifecycle(initialValue = initialChatTheme)
 
                   val shownChatContact = if (isDecoySession) null else contact
                   val shownChatMessages = if (isDecoySession) emptyList() else messages
@@ -656,8 +669,9 @@ fun VaultApp(
                     .collectAsStateWithLifecycle(initialValue = null)
                   val allMessages by viewModel.observeMessages(contactId)
                     .collectAsStateWithLifecycle(initialValue = emptyList())
+                  val initialProfileTheme = remember(contactId) { viewModel.getCachedChatTheme(contactId) }
                   val chatTheme by viewModel.observeChatTheme(contactId)
-                    .collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
+                    .collectAsStateWithLifecycle(initialValue = initialProfileTheme)
 
                   val shownProfileContact = if (isDecoySession) null else contact
                   val shownProfileMessages = if (isDecoySession) emptyList() else allMessages

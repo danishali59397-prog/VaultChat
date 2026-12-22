@@ -118,7 +118,7 @@ fun PrivacySettingsScreen(
   globalChatTheme: ChatThemeConfig,
   onSaveGlobalChatTheme: (ChatThemeConfig, Uri?) -> Unit,
   onSuppressAutoLock: () -> Unit,
-  onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
+  onSelectDefaultTimer: (AutoDestructTimer, Boolean) -> Unit,
   onSelectTransportMode: (TransportMode) -> Unit,
   onUpdateStatusPrivacy: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit,
   onToggleAppLock: (Boolean) -> Unit = {},
@@ -134,8 +134,6 @@ fun PrivacySettingsScreen(
   onUpdateChatVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onClearDuressPin: () -> Unit,
   onSelectDisguiseMode: (AppDisguiseMode) -> Unit = {},
-  onToggleCalculatorAppHide: (Boolean) -> Unit = {},
-  onToggleCalculatorLock: (Boolean) -> Unit = {},
   onUpdateDecoyPin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
   onClearDecoyPin: () -> Unit = {},
   onTogglePanicWipeEnabled: (Boolean) -> Unit = {},
@@ -367,46 +365,68 @@ fun PrivacySettingsScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = if (settings.disguiseMode != AppDisguiseMode.VAULTCHAT) {
+                VaultEmerald.copy(alpha = 0.12f)
+              } else {
+                palette.voidBg.copy(alpha = 0.45f)
+              },
+              border = BorderStroke(
+                width = 1.dp,
+                color = if (settings.disguiseMode != AppDisguiseMode.VAULTCHAT) {
+                  VaultEmerald.copy(alpha = 0.6f)
+                } else {
+                  palette.glassBorder
+                }
+              ),
               modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(
-                  if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald.copy(alpha = 0.12f)
-                  else palette.voidBg.copy(alpha = 0.45f)
-                )
-                .border(
-                  width = 1.dp,
-                  color = if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald.copy(alpha = 0.6f)
-                  else palette.glassBorder,
-                  shape = RoundedCornerShape(12.dp)
-                )
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween
+                .testTag("disguise_active_status_card")
             ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text(
-                  "Hide VaultChat Icon (Calculator Disguise)",
-                  style = MaterialTheme.typography.titleSmall,
-                  color = TextPrimary
-                )
-                Text(
-                  if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) {
-                    "Active · Appears as Calculator; enter PIN + '=' to open"
-                  } else {
-                    "Switch launcher icon to Calculator and lock behind PIN"
-                  },
-                  style = MaterialTheme.typography.bodySmall,
-                  color = if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald else TextTertiary
-                )
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                  Text(
+                    text = if (settings.disguiseMode == AppDisguiseMode.VAULTCHAT) {
+                      "Disguise Off · Showing VaultChat"
+                    } else {
+                      "Active Disguise: ${settings.disguiseMode.launcherLabel}"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (settings.disguiseMode != AppDisguiseMode.VAULTCHAT) VaultEmerald else TextPrimary
+                  )
+                  Text(
+                    text = if (settings.disguiseMode == AppDisguiseMode.VAULTCHAT) {
+                      "Select Calculator, Notes, or Clock below to hide the app icon and lock screen."
+                    } else {
+                      "Launcher icon and lock screen are synced to ${settings.disguiseMode.launcherLabel}."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextTertiary
+                  )
+                }
+                if (settings.disguiseMode != AppDisguiseMode.VAULTCHAT) {
+                  Surface(
+                    shape = CircleShape,
+                    color = VaultEmerald.copy(alpha = 0.2f),
+                    border = BorderStroke(0.75.dp, VaultEmerald.copy(alpha = 0.65f))
+                  ) {
+                    Text(
+                      text = "ON",
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold
+                      ),
+                      color = VaultEmerald,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                  }
+                }
               }
-              Switch(
-                checked = settings.disguiseMode == AppDisguiseMode.CALCULATOR,
-                onCheckedChange = onToggleCalculatorAppHide,
-                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultEmerald),
-                modifier = Modifier.testTag("calculator_app_hide_switch")
-              )
             }
             Spacer(modifier = Modifier.height(10.dp))
 
@@ -461,24 +481,6 @@ fun PrivacySettingsScreen(
                   color = TextSecondary
                 )
               }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                Text("Calculator Lock Screen", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                Text("Show working calculator; type PIN + '=' to unlock", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
-              }
-              Switch(
-                checked = settings.calculatorLockEnabled,
-                onCheckedChange = onToggleCalculatorLock,
-                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultEmerald),
-                modifier = Modifier.testTag("calculator_lock_switch")
-              )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -690,13 +692,16 @@ fun PrivacySettingsScreen(
           Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
           Spacer(modifier = Modifier.height(12.dp))
           var pendingConfirmTimer by remember { mutableStateOf<AutoDestructTimer?>(null) }
+          var showResetExistingOffDialog by remember { mutableStateOf(false) }
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AutoDestructTimer.quickChoices.forEach { timer ->
               val selected = settings.defaultTimer == timer
               Surface(
                 onClick = {
-                  if (timer == AutoDestructTimer.OFF || settings.defaultTimer == timer) {
-                    onSelectDefaultTimer(timer)
+                  if (timer == AutoDestructTimer.OFF) {
+                    showResetExistingOffDialog = true
+                  } else if (settings.defaultTimer == timer) {
+                    onSelectDefaultTimer(timer, false)
                   } else {
                     pendingConfirmTimer = timer
                   }
@@ -720,6 +725,38 @@ fun PrivacySettingsScreen(
               }
             }
           }
+          if (showResetExistingOffDialog) {
+            AlertDialog(
+              onDismissRequest = { showResetExistingOffDialog = false },
+              containerColor = palette.surfaceElevated,
+              title = { Text("Keep messages forever?", color = TextPrimary) },
+              text = {
+                Text(
+                  "Default auto-destruct is Off for new chats. Would you also like to turn Off disappearing timers for all existing chats and clear active countdowns?",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary
+                )
+              },
+              confirmButton = {
+                TextButton(
+                  onClick = {
+                    showResetExistingOffDialog = false
+                    onSelectDefaultTimer(AutoDestructTimer.OFF, true)
+                  },
+                  modifier = Modifier.testTag("timer_off_all_chats_confirm")
+                ) { Text("Turn Off for All Chats", color = VaultEmerald) }
+              },
+              dismissButton = {
+                TextButton(
+                  onClick = {
+                    showResetExistingOffDialog = false
+                    onSelectDefaultTimer(AutoDestructTimer.OFF, false)
+                  },
+                  modifier = Modifier.testTag("timer_off_new_only_button")
+                ) { Text("New Chats Only", color = TextSecondary) }
+              }
+            )
+          }
           pendingConfirmTimer?.let { chosen ->
             AlertDialog(
               onDismissRequest = { pendingConfirmTimer = null },
@@ -735,7 +772,7 @@ fun PrivacySettingsScreen(
               confirmButton = {
                 TextButton(onClick = {
                   pendingConfirmTimer = null
-                  onSelectDefaultTimer(chosen)
+                  onSelectDefaultTimer(chosen, false)
                 }) { Text("Enable", color = VaultAmber) }
               },
               dismissButton = {
