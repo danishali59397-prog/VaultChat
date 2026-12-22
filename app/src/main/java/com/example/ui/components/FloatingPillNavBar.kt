@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -42,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -109,7 +111,7 @@ fun FloatingPillNavBar(
         val tabWidth = maxWidth / items.size
         val indicatorOffset by animateDpAsState(
           targetValue = tabWidth * selectedIndex,
-          animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+          animationSpec = spring(dampingRatio = 0.82f, stiffness = 540f),
           label = "pill_indicator_offset"
         )
 
@@ -139,6 +141,11 @@ fun FloatingPillNavBar(
               animationSpec = tween(durationMillis = 160),
               label = "pill_item_tint"
             )
+            val iconScale by animateFloatAsState(
+              targetValue = if (selected) 1.08f else 1f,
+              animationSpec = spring(dampingRatio = 0.75f, stiffness = 520f),
+              label = "pill_icon_scale"
+            )
             val interactionSource = remember { MutableInteractionSource() }
 
             Column(
@@ -164,7 +171,9 @@ fun FloatingPillNavBar(
                 imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                 contentDescription = item.label,
                 tint = tint,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier
+                  .size(21.dp)
+                  .scale(iconScale)
               )
               Text(
                 text = item.label,

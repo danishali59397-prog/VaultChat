@@ -120,6 +120,8 @@ fun PrivacySettingsScreen(
   onSelectDefaultTimer: (AutoDestructTimer) -> Unit,
   onSelectTransportMode: (TransportMode) -> Unit,
   onUpdateStatusPrivacy: (StatusPrivacyMode, Set<String>, Set<String>) -> Unit,
+  onToggleAppLock: (Boolean) -> Unit = {},
+  onSaveTurnConfig: (String, String, String) -> Unit = { _, _, _ -> },
   onToggleAutoLock: (Boolean) -> Unit,
   onSelectAutoLockTimeout: (AutoLockTimeout) -> Unit,
   onToggleBiometric: (Boolean) -> Unit,
@@ -158,6 +160,9 @@ fun PrivacySettingsScreen(
   var showWipeConfirmDialog by remember { mutableStateOf(false) }
   var showChatCustomizationDialog by remember { mutableStateOf(false) }
   var pendingGlobalWallpaperUri by remember { mutableStateOf<Uri?>(null) }
+  var turnUrlDraft by remember(settings.turnUrl) { mutableStateOf(settings.turnUrl) }
+  var turnUserDraft by remember(settings.turnUsername) { mutableStateOf(settings.turnUsername) }
+  var turnCredDraft by remember(settings.turnCredential) { mutableStateOf(settings.turnCredential) }
   var pendingStealthPreviewConfig by remember { mutableStateOf<StealthNotificationConfig?>(null) }
   var stealthCustomDraft by remember(settings.stealthNotification.customText) {
     mutableStateOf(settings.stealthNotification.customText)
@@ -341,11 +346,11 @@ fun PrivacySettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.Calculate, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(20.dp))
               Spacer(modifier = Modifier.width(8.dp))
-              Text("App Disguise & Stealth", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text("App Hide & Calculator Disguise", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              "Switching icon & name refreshes your home launcher (may briefly close the app for ~1 second).",
+              "Hide the real VaultChat icon & name behind a working Calculator (type PIN + '=' to open). Launcher refresh may take ~1s.",
               style = MaterialTheme.typography.bodySmall,
               color = TextTertiary
             )
@@ -678,6 +683,106 @@ fun PrivacySettingsScreen(
               Text(stringResource(R.string.settings_flush_relay), color = palette.accent, style = MaterialTheme.typography.labelLarge)
             }
           }
+
+          Spacer(modifier = Modifier.height(10.dp))
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.voidBg.copy(alpha = 0.55f),
+            border = BorderStroke(0.75.dp, palette.glassBorder),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+              ) {
+                Text(
+                  "TURN Relay Fallback (Cross-Carrier)",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = TextPrimary
+                )
+                VaultBadge(
+                  label = if (settings.turnUrl.isNotBlank()) "TURN ON" else "STUN ONLY",
+                  tint = if (settings.turnUrl.isNotBlank()) VaultEmerald else TextTertiary
+                )
+              }
+              Text(
+                "Optional relay for Jazz/Zong or separate Wi-Fi NATs. All packets stay ECDH + AES-256-GCM encrypted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextTertiary
+              )
+              val turnFieldColors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accent,
+                unfocusedBorderColor = palette.glassBorder,
+                focusedLabelColor = palette.accent,
+                unfocusedLabelColor = TextTertiary,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+                cursorColor = palette.accent
+              )
+              OutlinedTextField(
+                value = turnUrlDraft,
+                onValueChange = { turnUrlDraft = it },
+                label = { Text("TURN URL (turn:host:3478)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                colors = turnFieldColors,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("turn_url_input")
+              )
+              OutlinedTextField(
+                value = turnUserDraft,
+                onValueChange = { turnUserDraft = it },
+                label = { Text("TURN Username") },
+                singleLine = true,
+                colors = turnFieldColors,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("turn_username_input")
+              )
+              OutlinedTextField(
+                value = turnCredDraft,
+                onValueChange = { turnCredDraft = it },
+                label = { Text("TURN Credential") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                colors = turnFieldColors,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().testTag("turn_credential_input")
+              )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                Button(
+                  onClick = { onSaveTurnConfig(turnUrlDraft, turnUserDraft, turnCredDraft) },
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent.copy(alpha = 0.16f),
+                    contentColor = palette.accent
+                  ),
+                  border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier.weight(1f).height(48.dp).testTag("turn_save_button")
+                ) {
+                  Text("Save TURN", style = MaterialTheme.typography.labelLarge)
+                }
+                if (turnUrlDraft.isNotBlank() || settings.turnUrl.isNotBlank()) {
+                  TextButton(
+                    onClick = {
+                      turnUrlDraft = ""
+                      turnUserDraft = ""
+                      turnCredDraft = ""
+                      onSaveTurnConfig("", "", "")
+                    },
+                    modifier = Modifier.height(48.dp).testTag("turn_clear_button")
+                  ) {
+                    Text("Clear", color = TextSecondary)
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -695,18 +800,38 @@ fun PrivacySettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-              Text(stringResource(R.string.settings_auto_lock_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-              Text(stringResource(R.string.settings_auto_lock_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+              Text("App Lock (PIN / Biometric)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              Text("Lock VaultChat on launch & when returning from background", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
             }
             Switch(
-              checked = settings.autoLockOnBackground,
-              onCheckedChange = onToggleAutoLock,
+              checked = settings.appLockEnabled,
+              onCheckedChange = onToggleAppLock,
               colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
-              modifier = Modifier.testTag("auto_lock_switch")
+              modifier = Modifier.testTag("app_lock_enabled_switch")
             )
           }
 
-          if (settings.autoLockOnBackground) {
+          if (settings.appLockEnabled) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(stringResource(R.string.settings_auto_lock_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Text(stringResource(R.string.settings_auto_lock_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+              }
+              Switch(
+                checked = settings.autoLockOnBackground,
+                onCheckedChange = onToggleAutoLock,
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
+                modifier = Modifier.testTag("auto_lock_switch")
+              )
+            }
+          }
+
+          if (settings.appLockEnabled && settings.autoLockOnBackground) {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
               text = "Auto-Lock Timeout",

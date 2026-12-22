@@ -1,6 +1,7 @@
 package com.example.data.transport
 
 import android.content.Context
+import android.util.Log
 import com.example.core.crypto.EcdhKeyManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -100,8 +101,17 @@ data class P2pIncomingFileComplete(
   val tempFile: File
 )
 
+data class TurnServerConfig(
+  val url: String = "",
+  val username: String = "",
+  val credential: String = ""
+) {
+  val isConfigured: Boolean get() = url.isNotBlank()
+}
+
 /**
- * Lightweight, true phone-to-phone WebRTC DataChannel manager using Google STUN servers.
+ * Lightweight, true phone-to-phone WebRTC DataChannel manager using Google STUN servers
+ * plus optional user-configured TURN relay fallback for cross-carrier NAT traversal (e.g. Jazz/Zong).
  *
  * Security & Low-RAM Design:
  * - All text, control, and file frames are encrypted with the per-peer ECDH P-256 + HKDF-SHA256
@@ -137,9 +147,14 @@ class WebRtcP2pManager(
   private val sessions = ConcurrentHashMap<String, PeerSession>()
   private val pendingRemoteCandidates = ConcurrentHashMap<String, MutableList<IceCandidate>>()
   private val connectTimeoutJobs = ConcurrentHashMap<String, Job>()
+  private val iceRestartJobs = ConcurrentHashMap<String, Job>()
+  private val iceRestartAttempts = ConcurrentHashMap<String, Int>()
   private val incomingTransfers = ConcurrentHashMap<String, IncomingTransferState>()
   private val cancelledMessageIds = ConcurrentHashMap.newKeySet<String>()
   private val activeSendJobs = ConcurrentHashMap<String, Job>()
+
+  @Volatile
+  private var turnConfig: TurnServerConfig = TurnServerConfig()
 
   private val _peerStates = MutableStateFlow<Map<String, PeerP2pState>>(emptyMap())
   val peerStates: StateFlow<Map<String, PeerP2pState>> = _peerStates.asStateFlow()
@@ -190,6 +205,41 @@ class WebRtcP2pManager(
     myVaultIdProvider = myVaultId
     peerPubKeyProvider = peerPublicKeyLookup
     outgoingSignalSender = onOutgoingSignal
+  }
+
+  /**
+   * Updates optional TURN relay configuration (supports single or comma-separated turn:/turns: URLs).
+   * Credentials are never logged; all DataChannel traffic remains ECDH + AES-256-GCM encrypted.
+   */
+  fun updateTurnConfig(config: TurnServerConfig) {
+    turnConfig = TurnServerConfig(
+      url = config.url.trim(),
+      username = config.username.trim(),
+      credential = config.credential.trim()
+    )
+    Log.d(TAG, "TURN config updated (configured=${turnConfig.isConfigured})")
+  }
+
+  private fun buildIceServers(): List<PeerConnection.IceServer> {
+    val servers = ArrayList<PeerConnection.IceServer>(STUN_SERVERS.size + 2)
+    servers.addAll(STUN_SERVERS)
+    val cfg = turnConfig
+    if (cfg.url.isNotBlank()) {
+      cfg.url.split(',', ';', '\n')
+        .map { it.trim() }
+        .filter { it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true) }
+        .forEach { uri ->
+          runCatching {
+            val builder = PeerConnection.IceServer.builder(uri)
+            if (cfg.username.isNotBlank()) builder.setUsername(cfg.username)
+            if (cfg.credential.isNotBlank()) builder.setPassword(cfg.credential)
+            servers.add(builder.createIceServer())
+          }.onFailure {
+            Log.w(TAG, "Ignored invalid TURN server URI format")
+          }
+        }
+    }
+    return servers
   }
 
   private fun ensureFactory(): PeerConnectionFactory? {
@@ -372,8 +422,9 @@ class WebRtcP2pManager(
     webrtcFactory: PeerConnectionFactory
   ): PeerSession? {
     closeSession(peerVaultId, keepPendingIce = true)
-    val rtcConfig = PeerConnection.RTCConfiguration(STUN_SERVERS).apply {
+    val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers()).apply {
       sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+      iceTransportsType = PeerConnection.IceTransportsType.ALL
       continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
     }
     val session = PeerSession(peerVaultId)
@@ -381,16 +432,37 @@ class WebRtcP2pManager(
       override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
       override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+        Log.d(TAG, "ICE state [$peerVaultId] -> $newState")
         when (newState) {
+          PeerConnection.IceConnectionState.CONNECTED,
+          PeerConnection.IceConnectionState.COMPLETED -> {
+            iceRestartAttempts.remove(peerVaultId)
+            iceRestartJobs.remove(peerVaultId)?.cancel()
+          }
           PeerConnection.IceConnectionState.FAILED -> {
-            cancelConnectTimeout(peerVaultId)
             session.isChannelOpen = false
             updateGlobalChannelFlag()
-            setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
-            _natEvents.tryEmit("Strict mobile NAT blocked direct P2P · using encrypted offline relay for text")
+            if (!scheduleIceRestart(peerVaultId, session)) {
+              cancelConnectTimeout(peerVaultId)
+              setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
+              _natEvents.tryEmit(
+                if (turnConfig.isConfigured) {
+                  "Direct P2P & TURN relay could not connect · text uses offline relay"
+                } else {
+                  "Strict mobile NAT blocked direct P2P · add TURN in Privacy or use offline relay"
+                }
+              )
+            }
           }
-          PeerConnection.IceConnectionState.DISCONNECTED,
+          PeerConnection.IceConnectionState.DISCONNECTED -> {
+            session.isChannelOpen = false
+            updateGlobalChannelFlag()
+            if (!scheduleIceRestart(peerVaultId, session)) {
+              setPeerState(peerVaultId, PeerP2pState.OFFLINE_STANDBY)
+            }
+          }
           PeerConnection.IceConnectionState.CLOSED -> {
+            iceRestartJobs.remove(peerVaultId)?.cancel()
             session.isChannelOpen = false
             updateGlobalChannelFlag()
             setPeerState(peerVaultId, PeerP2pState.OFFLINE_STANDBY)
@@ -440,27 +512,6 @@ class WebRtcP2pManager(
     return session
   }
 
-  private fun createAndSendOffer(peerVaultId: String, session: PeerSession, myId: String) {
-    session.peerConnection?.createOffer(object : SimpleSdpObserver() {
-      override fun onCreateSuccess(offerDesc: SessionDescription?) {
-        if (offerDesc == null) return
-        session.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
-          override fun onSetSuccess() {
-            scope.launch {
-              val payload = JSONObject()
-                .put("kind", SIGNAL_OFFER)
-                .put("from", myId)
-                .put("sdp", offerDesc.description)
-                .put("ts", System.currentTimeMillis())
-                .toString()
-              runCatching { outgoingSignalSender(peerVaultId, payload) }
-            }
-          }
-        }, offerDesc)
-      }
-    }, MediaConstraints())
-  }
-
   private fun attachDataChannel(peerVaultId: String, session: PeerSession, dc: DataChannel) {
     session.dataChannel = dc
     dc.registerObserver(object : DataChannel.Observer {
@@ -470,6 +521,8 @@ class WebRtcP2pManager(
         when (dc.state()) {
           DataChannel.State.OPEN -> {
             cancelConnectTimeout(peerVaultId)
+            iceRestartAttempts.remove(peerVaultId)
+            iceRestartJobs.remove(peerVaultId)?.cancel()
             session.isChannelOpen = true
             updateGlobalChannelFlag()
             setPeerState(peerVaultId, PeerP2pState.P2P_DIRECT)
@@ -509,13 +562,80 @@ class WebRtcP2pManager(
     }
   }
 
+  private fun scheduleIceRestart(peerVaultId: String, session: PeerSession): Boolean {
+    val attempt = (iceRestartAttempts[peerVaultId] ?: 0) + 1
+    if (attempt > MAX_ICE_RESTARTS) return false
+    iceRestartAttempts[peerVaultId] = attempt
+    iceRestartJobs.remove(peerVaultId)?.cancel()
+    setPeerState(peerVaultId, PeerP2pState.CONNECTING)
+    val backoffMs = if (attempt == 1) 800L else 1_800L
+    Log.d(TAG, "Scheduling ICE restart #$attempt for $peerVaultId in ${backoffMs}ms")
+    iceRestartJobs[peerVaultId] = scope.launch {
+      delay(backoffMs)
+      if (sessions[peerVaultId] !== session || isDirectOpen(peerVaultId)) return@launch
+      val myId = myVaultIdProvider().trim().uppercase()
+      if (myId.isBlank()) return@launch
+      runCatching {
+        session.peerConnection?.restartIce()
+      }
+      if (myId < peerVaultId) {
+        createAndSendOffer(peerVaultId, session, myId, iceRestart = true)
+      } else {
+        val ping = JSONObject()
+          .put("kind", SIGNAL_PING)
+          .put("from", myId)
+          .put("ts", System.currentTimeMillis())
+          .toString()
+        runCatching { outgoingSignalSender(peerVaultId, ping) }
+      }
+    }
+    return true
+  }
+
+  private fun createAndSendOffer(
+    peerVaultId: String,
+    session: PeerSession,
+    myId: String,
+    iceRestart: Boolean = false
+  ) {
+    val constraints = MediaConstraints().apply {
+      if (iceRestart) {
+        mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+      }
+    }
+    session.peerConnection?.createOffer(object : SimpleSdpObserver() {
+      override fun onCreateSuccess(offerDesc: SessionDescription?) {
+        if (offerDesc == null) return
+        session.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
+          override fun onSetSuccess() {
+            scope.launch {
+              val payload = JSONObject()
+                .put("kind", SIGNAL_OFFER)
+                .put("from", myId)
+                .put("sdp", offerDesc.description)
+                .put("ts", System.currentTimeMillis())
+                .toString()
+              runCatching { outgoingSignalSender(peerVaultId, payload) }
+            }
+          }
+        }, offerDesc)
+      }
+    }, constraints)
+  }
+
   private fun scheduleConnectTimeout(peerVaultId: String) {
     cancelConnectTimeout(peerVaultId)
     connectTimeoutJobs[peerVaultId] = scope.launch {
       delay(CONNECT_TIMEOUT_MS)
       if (!isDirectOpen(peerVaultId) && _peerStates.value[peerVaultId] == PeerP2pState.CONNECTING) {
         setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
-        _natEvents.tryEmit("Could not open direct P2P (strict NAT or peer offline) · text uses offline relay")
+        _natEvents.tryEmit(
+          if (turnConfig.isConfigured) {
+            "Could not open P2P/TURN link (peer offline or firewall) · text uses offline relay"
+          } else {
+            "Could not open direct P2P (strict NAT or peer offline) · text uses offline relay"
+          }
+        )
       }
     }
   }
@@ -873,7 +993,11 @@ class WebRtcP2pManager(
   fun closeSession(peerVaultId: String, keepPendingIce: Boolean = false) {
     val cleanPeer = peerVaultId.trim().uppercase()
     cancelConnectTimeout(cleanPeer)
-    if (!keepPendingIce) pendingRemoteCandidates.remove(cleanPeer)
+    iceRestartJobs.remove(cleanPeer)?.cancel()
+    if (!keepPendingIce) {
+      iceRestartAttempts.remove(cleanPeer)
+      pendingRemoteCandidates.remove(cleanPeer)
+    }
     sessions.remove(cleanPeer)?.let { session ->
       session.isChannelOpen = false
       runCatching { session.dataChannel?.close() }
@@ -939,9 +1063,11 @@ class WebRtcP2pManager(
   }
 
   companion object {
+    private const val TAG = "VaultP2P"
     const val CHUNK_BYTES = 32 * 1024 // 32 KB DataChannel frames
     private const val MAX_BUFFERED_BYTES = 1024L * 1024L // 1 MB backpressure cap
-    private const val CONNECT_TIMEOUT_MS = 15_000L
+    private const val CONNECT_TIMEOUT_MS = 18_000L
+    private const val MAX_ICE_RESTARTS = 2
     private const val DATA_CHANNEL_LABEL = "vc_e2ee_v2"
     private const val BINARY_FRAME_MAGIC: Byte = 0x56
     private const val MSG_ID_FIELD_BYTES = 36

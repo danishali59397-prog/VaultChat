@@ -87,6 +87,7 @@ fun ContactsScreen(
   onOpenChat: (String) -> Unit,
   onShowToast: (String) -> Unit,
   isValidVaultId: (String) -> Boolean,
+  normalizeVaultId: (String) -> String = { it.trim().uppercase() },
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -97,6 +98,7 @@ fun ContactsScreen(
   var inputAlias by remember { mutableStateOf("") }
   var markMutualAccepted by remember { mutableStateOf(false) }
   var formError by remember { mutableStateOf<String?>(null) }
+  var isAdding by remember { mutableStateOf(false) }
   var showQrModal by remember { mutableStateOf(false) }
 
   LazyColumn(
@@ -365,13 +367,18 @@ fun ContactsScreen(
           Spacer(modifier = Modifier.height(10.dp))
 
           Button(
+            enabled = !isAdding,
             onClick = {
-              val cleanId = inputVaultId.trim().uppercase()
+              val cleanId = normalizeVaultId(inputVaultId)
               if (!isValidVaultId(cleanId)) {
                 formError = idErrorText
                 return@Button
               }
+              inputVaultId = cleanId
+              formError = null
+              isAdding = true
               onAddContact(cleanId, inputAlias, markMutualAccepted) { result ->
+                isAdding = false
                 if (result.isSuccess) {
                   val created = result.getOrThrow()
                   inputVaultId = ""
@@ -402,7 +409,7 @@ fun ContactsScreen(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              stringResource(R.string.contacts_add_button),
+              if (isAdding) "Looking up Vault ID…" else stringResource(R.string.contacts_add_button),
               style = MaterialTheme.typography.labelLarge
             )
           }

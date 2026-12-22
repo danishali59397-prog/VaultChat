@@ -1,6 +1,7 @@
 package com.example.ui
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -151,7 +152,7 @@ fun VaultApp(
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
       Crossfade(
         targetState = isLocked,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
         label = "vault_lock_crossfade"
       ) { lockedNow ->
         if (lockedNow) {
@@ -200,7 +201,10 @@ fun VaultApp(
               if (currentRoute != VaultRoutes.HOME) {
                 navController.popBackStack(VaultRoutes.HOME, inclusive = false)
               }
-              homePagerState.animateScrollToPage(targetPage)
+              homePagerState.animateScrollToPage(
+                page = targetPage,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+              )
             }
           }
 
@@ -237,10 +241,10 @@ fun VaultApp(
               NavHost(
                 navController = navController,
                 startDestination = VaultRoutes.HOME,
-                enterTransition = { fadeIn(tween(170)) },
-                exitTransition = { fadeOut(tween(150)) },
-                popEnterTransition = { fadeIn(tween(170)) },
-                popExitTransition = { fadeOut(tween(150)) },
+                enterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
+                exitTransition = { fadeOut(tween(160, easing = FastOutSlowInEasing)) },
+                popEnterTransition = { fadeIn(tween(180, easing = FastOutSlowInEasing)) },
+                popExitTransition = { fadeOut(tween(160, easing = FastOutSlowInEasing)) },
                 modifier = Modifier.fillMaxSize()
               ) {
                 composable(VaultRoutes.HOME) {
@@ -292,6 +296,7 @@ fun VaultApp(
                           onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
                           onShowToast = showToast,
                           isValidVaultId = viewModel::isValidVaultId,
+                          normalizeVaultId = viewModel::normalizeVaultId,
                           modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
                         )
                       }
@@ -310,6 +315,8 @@ fun VaultApp(
                         onSelectDefaultTimer = viewModel::setDefaultTimer,
                         onSelectTransportMode = viewModel::setTransportMode,
                         onUpdateStatusPrivacy = viewModel::setStatusPrivacyConfig,
+                        onToggleAppLock = viewModel::setAppLockEnabled,
+                        onSaveTurnConfig = viewModel::saveTurnConfig,
                         onToggleAutoLock = viewModel::setAutoLockOnBackground,
                         onSelectAutoLockTimeout = viewModel::setAutoLockTimeout,
                         onToggleBiometric = viewModel::setBiometricEnabled,
@@ -342,8 +349,14 @@ fun VaultApp(
 
                 composable(
                   route = VaultRoutes.CHAT_VAULT,
-                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
-                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                  enterTransition = {
+                    slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeIn(tween(180))
+                  },
+                  popExitTransition = {
+                    slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeOut(tween(160))
+                  }
                 ) {
                   ChatVaultScreen(
                     hiddenConversations = shownHiddenConversations,
@@ -355,8 +368,14 @@ fun VaultApp(
 
                 composable(
                   route = VaultRoutes.PERSONAL_VAULT,
-                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
-                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                  enterTransition = {
+                    slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeIn(tween(180))
+                  },
+                  popExitTransition = {
+                    slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeOut(tween(160))
+                  }
                 ) {
                   PersonalVaultScreen(
                     state = shownPersonalVault,
@@ -375,8 +394,14 @@ fun VaultApp(
 
                 composable(
                   route = VaultRoutes.STORAGE_DATA,
-                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(200)) },
-                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                  enterTransition = {
+                    slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeIn(tween(180))
+                  },
+                  popExitTransition = {
+                    slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeOut(tween(160))
+                  }
                 ) {
                   StorageDataScreen(
                     summaries = if (isDecoySession) emptyList() else storageSummaries,
@@ -400,10 +425,16 @@ fun VaultApp(
                 composable(
                   route = VaultRoutes.CHAT_DETAIL,
                   arguments = listOf(navArgument("contactId") { type = NavType.StringType }),
-                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
+                  enterTransition = {
+                    slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeIn(tween(190))
+                  },
                   exitTransition = { fadeOut(tween(140)) },
-                  popEnterTransition = { fadeIn(tween(180)) },
-                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                  popEnterTransition = { fadeIn(tween(170)) },
+                  popExitTransition = {
+                    slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeOut(tween(160))
+                  }
                 ) { entry ->
                   val contactId = entry.arguments?.getString("contactId").orEmpty()
                   val contact by viewModel.observeContact(contactId)
@@ -540,8 +571,14 @@ fun VaultApp(
                 composable(
                   route = VaultRoutes.CONTACT_PROFILE,
                   arguments = listOf(navArgument("contactId") { type = NavType.StringType }),
-                  enterTransition = { slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220)) },
-                  popExitTransition = { slideOutHorizontally(tween(220)) { it / 3 } + fadeOut(tween(180)) }
+                  enterTransition = {
+                    slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeIn(tween(190))
+                  },
+                  popExitTransition = {
+                    slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } +
+                      fadeOut(tween(160))
+                  }
                 ) { entry ->
                   val contactId = entry.arguments?.getString("contactId").orEmpty()
                   val contact by viewModel.observeContact(contactId)

@@ -22,6 +22,8 @@ import com.example.ui.theme.VaultThemePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 private val Context.vaultDataStore by preferencesDataStore(name = "vaultchat_prefs")
 
@@ -62,7 +64,11 @@ data class VaultSecuritySettings(
   val stealthNotification: StealthNotificationConfig = StealthNotificationConfig(),
   val dataSaverEnabled: Boolean = false,
   val sendOriginalImages: Boolean = false,
-  val maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB
+  val maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB,
+  val appLockEnabled: Boolean = true,
+  val turnUrl: String = "",
+  val turnUsername: String = "",
+  val turnCredential: String = ""
 )
 
 enum class PinCheckResult {
@@ -77,6 +83,11 @@ class VaultPreferences(
   private val context: Context,
   private val cryptoEngine: CryptoEngine
 ) {
+
+  private val identityMutex = Mutex()
+
+  @Volatile
+  private var cachedVaultId: String? = null
 
   private object Keys {
     val VAULT_ID = stringPreferencesKey("vault_id")
@@ -113,6 +124,10 @@ class VaultPreferences(
     val MAX_MEDIA_LIMIT_MB = intPreferencesKey("max_media_limit_mb")
     val MY_ECDH_PRIV_ENC = stringPreferencesKey("my_ecdh_priv_enc")
     val MY_ECDH_PUB_B64 = stringPreferencesKey("my_ecdh_pub_b64")
+    val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+    val TURN_URL = stringPreferencesKey("turn_url")
+    val TURN_USERNAME = stringPreferencesKey("turn_username")
+    val TURN_CREDENTIAL_ENC = stringPreferencesKey("turn_credential_enc")
     fun peerPublicKeyKey(vaultId: String) = stringPreferencesKey("peer_pubkey_enc_${vaultId.trim().uppercase()}")
     fun chatThemeKey(vaultId: String) = stringPreferencesKey("chat_theme_enc_$vaultId")
   }
@@ -152,16 +167,30 @@ class VaultPreferences(
       } ?: StealthNotificationConfig(),
       dataSaverEnabled = prefs[Keys.DATA_SAVER_ENABLED] ?: false,
       sendOriginalImages = prefs[Keys.SEND_ORIGINAL_IMAGES] ?: false,
-      maxMediaLimit = MediaSizeLimit.fromMb(prefs[Keys.MAX_MEDIA_LIMIT_MB])
+      maxMediaLimit = MediaSizeLimit.fromMb(prefs[Keys.MAX_MEDIA_LIMIT_MB]),
+      appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: true,
+      turnUrl = prefs[Keys.TURN_URL].orEmpty(),
+      turnUsername = prefs[Keys.TURN_USERNAME].orEmpty(),
+      turnCredential = prefs[Keys.TURN_CREDENTIAL_ENC]?.let { enc ->
+        cryptoEngine.decryptText(enc, "turn_cred_v1").getOrNull()
+      }.orEmpty()
     )
   }
 
   suspend fun ensureVaultIdentity(): String {
-    val existing = context.vaultDataStore.data.first()[Keys.VAULT_ID]
-    if (!existing.isNullOrBlank()) return existing
-    val fresh = cryptoEngine.generateVaultId()
-    context.vaultDataStore.edit { it[Keys.VAULT_ID] = fresh }
-    return fresh
+    cachedVaultId?.takeIf { it.isNotBlank() }?.let { return it }
+    return identityMutex.withLock {
+      cachedVaultId?.takeIf { it.isNotBlank() }?.let { return@withLock it }
+      val existing = context.vaultDataStore.data.first()[Keys.VAULT_ID]
+      if (!existing.isNullOrBlank()) {
+        cachedVaultId = existing
+        return@withLock existing
+      }
+      val fresh = cryptoEngine.generateVaultId()
+      context.vaultDataStore.edit { it[Keys.VAULT_ID] = fresh }
+      cachedVaultId = fresh
+      fresh
+    }
   }
 
   suspend fun setVaultPin(pin: String): Boolean {
@@ -365,6 +394,25 @@ class VaultPreferences(
     context.vaultDataStore.edit { it[Keys.MAX_MEDIA_LIMIT_MB] = limit.mb }
   }
 
+  suspend fun setAppLockEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+  }
+
+  suspend fun setTurnConfig(url: String, username: String, credential: String) {
+    val cleanUrl = url.trim()
+    val cleanUser = username.trim()
+    val cleanCred = credential.trim()
+    context.vaultDataStore.edit {
+      it[Keys.TURN_URL] = cleanUrl
+      it[Keys.TURN_USERNAME] = cleanUser
+      if (cleanCred.isBlank()) {
+        it.remove(Keys.TURN_CREDENTIAL_ENC)
+      } else {
+        it[Keys.TURN_CREDENTIAL_ENC] = cryptoEngine.encryptText(cleanCred, "turn_cred_v1")
+      }
+    }
+  }
+
   suspend fun setThemePreset(preset: VaultThemePreset) {
     context.vaultDataStore.edit { it[Keys.THEME_PRESET] = preset.id }
   }
@@ -454,56 +502,62 @@ class VaultPreferences(
   }
 
   suspend fun enterDuressDummyMode() {
-    val newId = cryptoEngine.generateVaultId()
-    context.vaultDataStore.edit {
-      it[Keys.VAULT_ID] = newId
-      it[Keys.DURESS_DUMMY_MODE] = true
-      it.remove(Keys.CHAT_VAULT_SALT)
-      it.remove(Keys.CHAT_VAULT_HASH)
-      it.remove(Keys.DECOY_SALT)
-      it.remove(Keys.DECOY_HASH)
-      it.remove(Keys.PANIC_SALT)
-      it.remove(Keys.PANIC_HASH)
-      it.remove(Keys.PANIC_WIPE_ENABLED)
-      it.remove(Keys.STEALTH_NOTIF_ENC)
-      it.remove(Keys.STATUS_PRIVACY_MODE)
-      it.remove(Keys.STATUS_EXCLUDED_IDS)
-      it.remove(Keys.STATUS_INCLUDED_IDS)
-      it.remove(Keys.VOLUNTARY_MOOD_ENC)
-      it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
-      it.remove(Keys.MY_ECDH_PRIV_ENC)
-      it.remove(Keys.MY_ECDH_PUB_B64)
-      val themeKeys = it.asMap().keys.filter { k ->
-        k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+    identityMutex.withLock {
+      val newId = cryptoEngine.generateVaultId()
+      context.vaultDataStore.edit {
+        it[Keys.VAULT_ID] = newId
+        it[Keys.DURESS_DUMMY_MODE] = true
+        it.remove(Keys.CHAT_VAULT_SALT)
+        it.remove(Keys.CHAT_VAULT_HASH)
+        it.remove(Keys.DECOY_SALT)
+        it.remove(Keys.DECOY_HASH)
+        it.remove(Keys.PANIC_SALT)
+        it.remove(Keys.PANIC_HASH)
+        it.remove(Keys.PANIC_WIPE_ENABLED)
+        it.remove(Keys.STEALTH_NOTIF_ENC)
+        it.remove(Keys.STATUS_PRIVACY_MODE)
+        it.remove(Keys.STATUS_EXCLUDED_IDS)
+        it.remove(Keys.STATUS_INCLUDED_IDS)
+        it.remove(Keys.VOLUNTARY_MOOD_ENC)
+        it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
+        it.remove(Keys.MY_ECDH_PRIV_ENC)
+        it.remove(Keys.MY_ECDH_PUB_B64)
+        val themeKeys = it.asMap().keys.filter { k ->
+          k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+        }
+        themeKeys.forEach { key -> it.remove(key) }
       }
-      themeKeys.forEach { key -> it.remove(key) }
+      cachedVaultId = newId
     }
   }
 
   suspend fun resetAfterManualWipe() {
-    val newId = cryptoEngine.generateVaultId()
-    context.vaultDataStore.edit {
-      it[Keys.VAULT_ID] = newId
-      it[Keys.DURESS_DUMMY_MODE] = false
-      it.remove(Keys.CHAT_VAULT_SALT)
-      it.remove(Keys.CHAT_VAULT_HASH)
-      it.remove(Keys.DECOY_SALT)
-      it.remove(Keys.DECOY_HASH)
-      it.remove(Keys.PANIC_SALT)
-      it.remove(Keys.PANIC_HASH)
-      it.remove(Keys.PANIC_WIPE_ENABLED)
-      it.remove(Keys.STEALTH_NOTIF_ENC)
-      it.remove(Keys.STATUS_PRIVACY_MODE)
-      it.remove(Keys.STATUS_EXCLUDED_IDS)
-      it.remove(Keys.STATUS_INCLUDED_IDS)
-      it.remove(Keys.VOLUNTARY_MOOD_ENC)
-      it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
-      it.remove(Keys.MY_ECDH_PRIV_ENC)
-      it.remove(Keys.MY_ECDH_PUB_B64)
-      val themeKeys = it.asMap().keys.filter { k ->
-        k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+    identityMutex.withLock {
+      val newId = cryptoEngine.generateVaultId()
+      context.vaultDataStore.edit {
+        it[Keys.VAULT_ID] = newId
+        it[Keys.DURESS_DUMMY_MODE] = false
+        it.remove(Keys.CHAT_VAULT_SALT)
+        it.remove(Keys.CHAT_VAULT_HASH)
+        it.remove(Keys.DECOY_SALT)
+        it.remove(Keys.DECOY_HASH)
+        it.remove(Keys.PANIC_SALT)
+        it.remove(Keys.PANIC_HASH)
+        it.remove(Keys.PANIC_WIPE_ENABLED)
+        it.remove(Keys.STEALTH_NOTIF_ENC)
+        it.remove(Keys.STATUS_PRIVACY_MODE)
+        it.remove(Keys.STATUS_EXCLUDED_IDS)
+        it.remove(Keys.STATUS_INCLUDED_IDS)
+        it.remove(Keys.VOLUNTARY_MOOD_ENC)
+        it.remove(Keys.GLOBAL_CHAT_THEME_ENC)
+        it.remove(Keys.MY_ECDH_PRIV_ENC)
+        it.remove(Keys.MY_ECDH_PUB_B64)
+        val themeKeys = it.asMap().keys.filter { k ->
+          k.name.startsWith("chat_theme_enc_") || k.name.startsWith("peer_pubkey_enc_")
+        }
+        themeKeys.forEach { key -> it.remove(key) }
       }
-      themeKeys.forEach { key -> it.remove(key) }
+      cachedVaultId = newId
     }
   }
 }

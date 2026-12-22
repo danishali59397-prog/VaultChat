@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.net.Uri
+import android.util.Log
 import com.example.core.backup.VaultBackupManager
 import com.example.core.crypto.CryptoEngine
 import com.example.core.crypto.EcdhKeyManager
@@ -28,6 +29,7 @@ import com.example.data.transport.P2pTransferProgress
 import com.example.data.transport.PeerP2pState
 import com.example.data.transport.RealTimeTransport
 import com.example.data.transport.TransportConnectionState
+import com.example.data.transport.TurnServerConfig
 import com.example.data.transport.WebRtcP2pManager
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -268,6 +270,14 @@ class VaultRepository(
 
   suspend fun initializeIdentity() = withContext(Dispatchers.IO) {
     cachedMyVaultId = preferences.ensureVaultIdentity()
+    val prefs = preferences.settingsFlow.first()
+    webRtcP2pManager.updateTurnConfig(
+      TurnServerConfig(
+        url = prefs.turnUrl,
+        username = prefs.turnUsername,
+        credential = prefs.turnCredential
+      )
+    )
     runCatching { ecdhKeyManager.ensureKeyPair() }
     webRtcP2pManager.configureCallbacks(
       myVaultId = { cachedMyVaultId },
@@ -277,7 +287,7 @@ class VaultRepository(
     personalVaultStore.load()
   }
 
-  suspend fun connectRtdbAndRegister(): Boolean = withContext(Dispatchers.IO) {
+  suspend fun connectRtdbAndRegister(force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
     if (!networkMonitor.isCurrentlyOnline()) return@withContext false
     val myId = preferences.ensureVaultIdentity()
     cachedMyVaultId = myId
@@ -287,7 +297,7 @@ class VaultRepository(
       peerPublicKeyLookup = { peerId -> resolvePeerPublicKey(peerId) },
       onOutgoingSignal = { peerVcId, signalJson -> pushSealedSignal(peerVcId, signalJson) }
     )
-    val ok = rtdbTransport.connectAndRegister(myId, pubKey)
+    val ok = rtdbTransport.connectAndRegister(myId, pubKey, force = force)
     rtdbTransport.setAnyDirectP2pOpen(webRtcP2pManager.hasAnyOpenChannel.value)
     ok
   }
@@ -356,11 +366,20 @@ class VaultRepository(
     // Always delete temporary signal immediately after reading so RTDB stays clean
     val unsealed = ecdhKeyManager.unsealEnvelope(myId, sig.payload).getOrNull()
     rtdbTransport.removeSignal(myId, sig.signalId)
-    if (unsealed.isNullOrBlank()) return@withContext
-    val json = runCatching { JSONObject(unsealed) }.getOrNull() ?: return@withContext
+    if (unsealed.isNullOrBlank()) {
+      Log.w("VaultRepo", "Could not unseal incoming signal ${sig.signalId} for $myId")
+      return@withContext
+    }
+    val json = runCatching { JSONObject(unsealed) }.getOrNull() ?: run {
+      Log.w("VaultRepo", "Invalid JSON inside signal ${sig.signalId}")
+      return@withContext
+    }
     val senderId = json.optString("from", "").trim().uppercase()
     if (senderId.isBlank() || senderId == myId) return@withContext
-    if (!verifySenderOwnerUid(senderId, sig.fromUid)) return@withContext
+    if (!verifySenderOwnerUid(senderId, sig.fromUid)) {
+      Log.w("VaultRepo", "Rejected signal ${sig.signalId}: ownerUid mismatch for $senderId")
+      return@withContext
+    }
     webRtcP2pManager.handleIncomingSignal(senderId, json)
   }
 
@@ -372,22 +391,38 @@ class VaultRepository(
     isMutual: Boolean = false
   ): Result<VaultContact> = withContext(Dispatchers.IO) {
     runCatching {
-      val normalizedId = rawVaultId.trim().uppercase()
+      var normalizedId = cryptoEngine.normalizeVaultId(rawVaultId)
       require(cryptoEngine.isValidVaultId(normalizedId)) { "Invalid Vault ID format" }
+      val compactRaw = rawVaultId.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
       val existing = vaultDao.getContactById(normalizedId)
       require(existing == null) { "Vault ID already exists" }
 
-      // When live online, look up peer's ECDH public key & ownerUid in users/{peerVcId}
-      if (isRtdbConnected() && networkMonitor.isCurrentlyOnline()) {
-        val myId = preferences.ensureVaultIdentity()
-        require(normalizedId != myId) { "Cannot add your own Vault ID" }
-        val lookup = rtdbTransport.fetchPeerDirectory(normalizedId)
-        val peer = lookup.getOrElse { ex ->
-          throw IllegalStateException(ex.message ?: "Vault ID not found in directory", ex)
+      // When live online, ensure RTDB auth & look up peer's ECDH public key in users/{peerVcId}
+      if (networkMonitor.isCurrentlyOnline()) {
+        if (!isRtdbConnected()) {
+          connectRtdbAndRegister(force = true)
         }
-        ecdhKeyManager.savePeerPublicKey(normalizedId, peer.publicKeyB64)
-        if (peer.ownerUid.isNotBlank()) {
-          peerOwnerUids[normalizedId] = peer.ownerUid
+        val myId = preferences.ensureVaultIdentity()
+        require(normalizedId != myId && compactRaw != myId) { "Cannot add your own Vault ID" }
+        if (rtdbTransport.isSignedIn) {
+          var lookup = rtdbTransport.fetchPeerDirectory(normalizedId)
+          if (lookup.isFailure && compactRaw.isNotBlank() && compactRaw != normalizedId) {
+            val altLookup = rtdbTransport.fetchPeerDirectory(compactRaw)
+            if (altLookup.isSuccess) {
+              lookup = altLookup
+              normalizedId = compactRaw
+            }
+          }
+          val peer = lookup.getOrElse { ex ->
+            throw IllegalStateException(ex.message ?: "Vault ID not found in directory", ex)
+          }
+          if (vaultDao.getContactById(normalizedId) != null) {
+            throw IllegalStateException("Vault ID already exists")
+          }
+          ecdhKeyManager.savePeerPublicKey(normalizedId, peer.publicKeyB64)
+          if (peer.ownerUid.isNotBlank()) {
+            peerOwnerUids[normalizedId] = peer.ownerUid
+          }
         }
       }
 
@@ -1702,12 +1737,21 @@ class VaultRepository(
     val unsealedStr = ecdhKeyManager.unsealEnvelope(myId, env.payload).getOrNull()
     // Immediately remove envelope from RTDB inbox so the cloud database stays empty
     rtdbTransport.removeEnvelope(myId, env.msgId)
-    if (unsealedStr.isNullOrBlank()) return@withContext null
+    if (unsealedStr.isNullOrBlank()) {
+      Log.w("VaultRepo", "Could not unseal incoming inbox envelope ${env.msgId} for $myId")
+      return@withContext null
+    }
 
-    val outer = runCatching { JSONObject(unsealedStr) }.getOrNull() ?: return@withContext null
+    val outer = runCatching { JSONObject(unsealedStr) }.getOrNull() ?: run {
+      Log.w("VaultRepo", "Invalid outer JSON in inbox envelope ${env.msgId}")
+      return@withContext null
+    }
     val senderId = outer.optString("from", "").trim().uppercase()
     if (senderId.isBlank() || senderId == myId) return@withContext null
-    if (!verifySenderOwnerUid(senderId, env.fromUid)) return@withContext null
+    if (!verifySenderOwnerUid(senderId, env.fromUid)) {
+      Log.w("VaultRepo", "Rejected inbox envelope ${env.msgId}: ownerUid mismatch for $senderId")
+      return@withContext null
+    }
 
     val msgId = outer.optString("msgId", env.msgId).ifBlank { env.msgId }
     val type = outer.optString("type", "")
@@ -1715,7 +1759,10 @@ class VaultRepository(
     val ttlSec = outer.optLong("ttlSec", 0L).coerceAtLeast(0L)
     val silent = outer.optBoolean("silent", false)
     val bodyStr = outer.optString("body", "{}")
-    val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return@withContext null
+    val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull() ?: run {
+      Log.w("VaultRepo", "Invalid body JSON in inbox envelope ${env.msgId}")
+      return@withContext null
+    }
 
     applyIncomingInnerPacket(
       senderId = senderId,
@@ -2124,6 +2171,11 @@ class VaultRepository(
   suspend fun setDataSaverEnabled(enabled: Boolean) = preferences.setDataSaverEnabled(enabled)
   suspend fun setSendOriginalImages(enabled: Boolean) = preferences.setSendOriginalImages(enabled)
   suspend fun setMaxMediaLimit(limit: MediaSizeLimit) = preferences.setMaxMediaLimit(limit)
+  suspend fun setAppLockEnabled(enabled: Boolean) = preferences.setAppLockEnabled(enabled)
+  suspend fun saveTurnConfig(url: String, username: String, credential: String) {
+    preferences.setTurnConfig(url, username, credential)
+    webRtcP2pManager.updateTurnConfig(TurnServerConfig(url, username, credential))
+  }
   fun availableFreeStorageBytes(): Long = mediaStore.availableStorageBytes()
   suspend fun setThemePreset(preset: VaultThemePreset) = preferences.setThemePreset(preset)
   suspend fun setBubbleAccent(accent: BubbleAccentPreset) = preferences.setBubbleAccent(accent)
@@ -2234,6 +2286,7 @@ class VaultRepository(
     cryptoEngine.computeSafetyNumber(localVaultId, remoteVaultId)
   fun isKeystoreActive(): Boolean = cryptoEngine.isKeyActive()
   fun isValidVaultId(id: String): Boolean = cryptoEngine.isValidVaultId(id)
+  fun normalizeVaultId(id: String): String = cryptoEngine.normalizeVaultId(id)
 
   private fun decryptContact(entity: ContactEntity): VaultContact {
     val alias = cryptoEngine.decryptText(entity.encryptedAlias, aadForContact(entity.vaultId))

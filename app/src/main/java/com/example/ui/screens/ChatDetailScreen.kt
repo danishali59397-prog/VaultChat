@@ -162,6 +162,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.core.media.rememberSafeMediaPicker
+import com.example.core.perf.LocalDevicePerf
 import com.example.data.transport.P2pTransferProgress
 import com.example.data.transport.PeerP2pState
 import com.example.ui.VoicePreviewState
@@ -316,6 +317,7 @@ fun ChatDetailScreen(
   modifier: Modifier = Modifier
 ) {
   val palette = VaultTheme.palette
+  val perf = LocalDevicePerf.current
   val context = LocalContext.current
   val micDeniedMessage = stringResource(R.string.chat_mic_denied)
   val scope = rememberCoroutineScope()
@@ -1161,61 +1163,73 @@ fun ChatDetailScreen(
             key = { it.id },
             contentType = { it.type.name }
           ) { message ->
-            MessageBubble(
-              message = message,
-              chatTheme = chatTheme,
-              isHighlighted = highlightedMessageId == message.id || activeSearchMessageId == message.id,
-              isSelected = message.id in selectedMessageIds,
-              isMultiSelectActive = selectedMessageIds.isNotEmpty(),
-              searchQuery = if (showSearchBar) searchQuery.trim() else "",
-              showCiphertext = inspectCiphertext,
-              isPlayingVoice = playingMessageId == message.id,
-              playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
-              voiceSpeed = voiceSpeed,
-              nowMs = nowTick,
-              loadDecryptedBitmap = loadDecryptedBitmap,
-              onToggleSelect = {
-                selectedMessageIds = if (message.id in selectedMessageIds) {
-                  selectedMessageIds - message.id
+            Box(
+              modifier = Modifier.animateItem(
+                fadeInSpec = tween(durationMillis = 180),
+                placementSpec = if (perf.isLowRamDevice) {
+                  tween(durationMillis = 180)
                 } else {
-                  selectedMessageIds + message.id
-                }
-              },
-              onSwipeReply = { replyTarget = message },
-              onDoubleTapHeart = {
-                onToggleReaction(message.id, "❤️")
-                triggerBurst(ParticleBurstStyle.HEARTS)
-              },
-              onQuoteTap = { targetId ->
-                val idx = messages.indexOfFirst { it.id == targetId }
-                if (idx >= 0) {
-                  val headerOffset = if (hasOlderMessages) 2 else 1
-                  highlightedMessageId = targetId
-                  scope.launch { listState.animateScrollToItem(idx + headerOffset) }
-                }
-              },
-              onShuffleMastiNext = { cat ->
-                onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
-              },
-              onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
-              onRevealSecret = {
-                onRevealSecretNote(message.id)
-                triggerBurst(ParticleBurstStyle.SPARKLES)
-              },
-              onLongPress = {
-                if (selectedMessageIds.isNotEmpty()) {
-                  selectedMessageIds = selectedMessageIds + message.id
-                } else if (!message.isDeleted) {
-                  actionTarget = message
-                }
-              },
-              onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
-              onReplaySoundEmoji = onReplaySoundEmoji,
-              onOpenViewOnce = { activeViewOnceMessage = message },
-              onToggleVoicePlay = { onToggleVoicePlay(message) },
-              onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
-              onCycleVoiceSpeed = onCycleVoiceSpeed
-            )
+                  spring(dampingRatio = 0.85f, stiffness = 480f)
+                },
+                fadeOutSpec = tween(durationMillis = 150)
+              )
+            ) {
+              MessageBubble(
+                message = message,
+                chatTheme = chatTheme,
+                isHighlighted = highlightedMessageId == message.id || activeSearchMessageId == message.id,
+                isSelected = message.id in selectedMessageIds,
+                isMultiSelectActive = selectedMessageIds.isNotEmpty(),
+                searchQuery = if (showSearchBar) searchQuery.trim() else "",
+                showCiphertext = inspectCiphertext,
+                isPlayingVoice = playingMessageId == message.id,
+                playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
+                voiceSpeed = voiceSpeed,
+                nowMs = nowTick,
+                loadDecryptedBitmap = loadDecryptedBitmap,
+                onToggleSelect = {
+                  selectedMessageIds = if (message.id in selectedMessageIds) {
+                    selectedMessageIds - message.id
+                  } else {
+                    selectedMessageIds + message.id
+                  }
+                },
+                onSwipeReply = { replyTarget = message },
+                onDoubleTapHeart = {
+                  onToggleReaction(message.id, "❤️")
+                  triggerBurst(ParticleBurstStyle.HEARTS)
+                },
+                onQuoteTap = { targetId ->
+                  val idx = messages.indexOfFirst { it.id == targetId }
+                  if (idx >= 0) {
+                    val headerOffset = if (hasOlderMessages) 2 else 1
+                    highlightedMessageId = targetId
+                    scope.launch { listState.animateScrollToItem(idx + headerOffset) }
+                  }
+                },
+                onShuffleMastiNext = { cat ->
+                  onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
+                },
+                onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
+                onRevealSecret = {
+                  onRevealSecretNote(message.id)
+                  triggerBurst(ParticleBurstStyle.SPARKLES)
+                },
+                onLongPress = {
+                  if (selectedMessageIds.isNotEmpty()) {
+                    selectedMessageIds = selectedMessageIds + message.id
+                  } else if (!message.isDeleted) {
+                    actionTarget = message
+                  }
+                },
+                onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
+                onReplaySoundEmoji = onReplaySoundEmoji,
+                onOpenViewOnce = { activeViewOnceMessage = message },
+                onToggleVoicePlay = { onToggleVoicePlay(message) },
+                onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
+                onCycleVoiceSpeed = onCycleVoiceSpeed
+              )
+            }
           }
         }
 

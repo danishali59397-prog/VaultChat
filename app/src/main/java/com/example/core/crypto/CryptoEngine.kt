@@ -462,8 +462,24 @@ class CryptoEngine(
     return digits.chunked(5).joinToString(" ")
   }
 
+  fun normalizeVaultId(input: String): String {
+    val trimmed = input.trim().uppercase()
+    if (trimmed.isEmpty()) return ""
+    val compact = trimmed.replace(Regex("[\\s_-]+"), "")
+    return when {
+      VAULT_ID_REGEX.matches(trimmed) -> trimmed
+      compact.length == 10 && compact.startsWith("VC") && compact.all(Char::isLetterOrDigit) ->
+        "VC-${compact.substring(2, 6)}-${compact.substring(6, 10)}"
+      compact.length == 8 && compact.all(Char::isLetterOrDigit) ->
+        "VC-${compact.substring(0, 4)}-${compact.substring(4, 8)}"
+      else -> compact
+    }
+  }
+
   fun isValidVaultId(input: String): Boolean {
-    return VAULT_ID_REGEX.matches(input.trim().uppercase())
+    val normalized = normalizeVaultId(input)
+    if (normalized.isBlank()) return false
+    return VAULT_ID_REGEX.matches(normalized) || RAW_VAULT_ID_REGEX.matches(normalized)
   }
 
   data class EncryptedBlob(
@@ -496,6 +512,7 @@ class CryptoEngine(
     private const val PBKDF2_KEY_BITS = 256
     private const val VAULT_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     private val VAULT_ID_REGEX = Regex("^VC-[A-Z0-9]{4}-[A-Z0-9]{4}$")
+    private val RAW_VAULT_ID_REGEX = Regex("^[A-Z0-9][A-Z0-9-]{2,22}[A-Z0-9]$")
     const val CHUNKED_STREAM_MAGIC = 0x56434348 // "VCCH"
     const val CHUNKED_STREAM_VERSION = 1
     const val STREAM_CHUNK_SIZE = 512 * 1024 // 512 KB chunk buffer

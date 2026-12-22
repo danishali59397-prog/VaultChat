@@ -229,35 +229,33 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   @Volatile
   private var backgroundedAtMs: Long = 0L
 
+  @Volatile
+  private var identityReady: Boolean = false
+
   // Byte-sized LRU cache scaled to device RAM (3 MB on <4GB phones, 8 MB otherwise)
   private val decryptedBitmapCache = object : LruCache<String, Bitmap>(devicePerf.bitmapCacheMaxBytes) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
   }
 
   init {
-    viewModelScope.launch {
-      repository.initializeIdentity()
-      repository.purgeExpiredMessages()
-      repository.dispatchDueScheduledMessages()
-      if (networkMonitor.isCurrentlyOnline()) {
-        val flushed = repository.flushOfflineOutbox()
-        if (flushed > 0) _toastEvents.tryEmit("$flushed queued message(s) sent")
-      }
-      val current = repository.settings.first()
-      if (_lockState.value is LockUiState.Initializing) {
-        _lockState.value = if (current.hasVaultPin) {
-          LockUiState.Locked()
-        } else {
-          LockUiState.SetupPin()
-        }
-      }
-    }
     observeIncomingRtdbEnvelopes()
     observeIncomingRtdbSignals()
     observeWebRtcP2pEvents()
     observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
     viewModelScope.launch {
+      repository.initializeIdentity()
+      identityReady = true
+      repository.purgeExpiredMessages()
+      repository.dispatchDueScheduledMessages()
+      val current = repository.settings.first()
+      if (_lockState.value is LockUiState.Initializing) {
+        _lockState.value = when {
+          !current.appLockEnabled -> LockUiState.Unlocked
+          current.hasVaultPin -> LockUiState.Locked()
+          else -> LockUiState.SetupPin()
+        }
+      }
       if (networkMonitor.isCurrentlyOnline()) {
         val connected = repository.connectRtdbAndRegister()
         if (connected) {
@@ -396,7 +394,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     repository.onAppBackgrounded()
-    if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
+    if (!settings.value.appLockEnabled || !settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
       return
     }
     if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
@@ -408,11 +406,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppResumed() {
     suppressAutoLockUntilMs = 0L
-    repository.onAppForegrounded()
+    if (identityReady) {
+      repository.onAppForegrounded()
+      if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
+        viewModelScope.launch {
+          repository.connectRtdbAndRegister()
+        }
+      }
+    }
     val bgAt = backgroundedAtMs
     if (bgAt == 0L) return
     backgroundedAtMs = 0L
-    if (!settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) return
+    if (!settings.value.appLockEnabled || !settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) return
     val elapsed = System.currentTimeMillis() - bgAt
     if (elapsed >= settings.value.autoLockTimeout.millis) {
       lockVaultNow()
@@ -1400,6 +1405,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { repository.setTransportMode(mode) }
   }
 
+  fun setAppLockEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      repository.setAppLockEnabled(enabled)
+      if (!enabled) {
+        backgroundedAtMs = 0L
+        _lockState.value = LockUiState.Unlocked
+        _toastEvents.tryEmit("App Lock disabled")
+      } else if (!settings.value.hasVaultPin) {
+        _lockState.value = LockUiState.SetupPin()
+        _toastEvents.tryEmit("Set a 4-digit PIN to enable App Lock")
+      } else {
+        _toastEvents.tryEmit("App Lock armed (PIN / Biometric)")
+      }
+    }
+  }
+
+  fun saveTurnConfig(url: String, username: String, credential: String) {
+    viewModelScope.launch {
+      repository.saveTurnConfig(url, username, credential)
+      _toastEvents.tryEmit(
+        if (url.isBlank()) "TURN relay cleared (STUN only)" else "TURN relay saved · packets stay E2EE"
+      )
+    }
+  }
+
   fun setAutoLockOnBackground(enabled: Boolean) {
     viewModelScope.launch { repository.setAutoLockOnBackground(enabled) }
   }
@@ -1600,6 +1630,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     repository.computeSafetyNumber(localVaultId, remoteVaultId)
   fun isKeystoreActive(): Boolean = repository.isKeystoreActive()
   fun isValidVaultId(id: String): Boolean = repository.isValidVaultId(id)
+  fun normalizeVaultId(id: String): String = repository.normalizeVaultId(id)
 
   override fun onCleared() {
     super.onCleared()

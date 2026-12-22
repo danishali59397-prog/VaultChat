@@ -71,7 +71,7 @@
     <string name="contacts_id_hint">VC-XXXX-XXXX</string>
     <string name="contacts_alias_hint">Local alias (never shared)</string>
     <string name="contacts_add_button">Add Encrypted Peer</string>
-    <string name="contacts_id_error">Enter a valid Vault ID (format VC-XXXX-XXXX)</string>
+    <string name="contacts_id_error">Enter a valid Vault ID (VC-XXXX-XXXX or alphanumeric)</string>
     <string name="contacts_id_exists">This Vault ID is already in your vault</string>
     <string name="contacts_directory">Trusted Peers</string>
     <string name="contacts_verify_fingerprint">Key Fingerprint</string>

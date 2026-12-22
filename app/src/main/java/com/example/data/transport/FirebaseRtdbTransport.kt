@@ -1,6 +1,7 @@
 package com.example.data.transport
 
 import android.content.Context
+import android.util.Log
 import com.example.core.firebase.FirebaseConfig
 import com.example.core.firebase.awaitTask
 import com.example.domain.model.DeliveryState
@@ -9,10 +10,12 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
+import com.google.firebase.database.DatabaseException
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -90,6 +95,8 @@ class FirebaseRtdbTransport(
   private val _incomingSignals = MutableSharedFlow<IncomingRtdbSignal>(extraBufferCapacity = 128)
   val incomingSignals: SharedFlow<IncomingRtdbSignal> = _incomingSignals.asSharedFlow()
 
+  private val registerMutex = Mutex()
+
   @Volatile
   private var activeUid: String? = null
 
@@ -97,7 +104,16 @@ class FirebaseRtdbTransport(
   private var activeVaultId: String? = null
 
   @Volatile
+  private var registeredVaultId: String? = null
+
+  @Volatile
   private var activePublicKeyB64: String? = null
+
+  @Volatile
+  private var lastPermissionDeniedAtMs: Long = 0L
+
+  @Volatile
+  private var lastPermissionDeniedVaultId: String? = null
 
   private var connectedListenerRef: DatabaseReference? = null
   private var connectedListener: ValueEventListener? = null
@@ -128,102 +144,181 @@ class FirebaseRtdbTransport(
   private fun refreshConnectionState() {
     _connectionState.value = when {
       _hasAnyDirectP2p.value -> TransportConnectionState.CONNECTED_E2EE
-      _isRelayReady.value -> TransportConnectionState.RELAY_STANDBY
+      _isRelayReady.value && registeredVaultId != null -> TransportConnectionState.RELAY_STANDBY
+      isSignedIn && registeredVaultId == null && lastPermissionDeniedAtMs > 0L -> TransportConnectionState.LOCAL_ONLY
       isSignedIn -> TransportConnectionState.CONNECTING
       else -> TransportConnectionState.LOCAL_ONLY
     }
   }
 
   /**
-   * Signs in silently via Firebase Anonymous Auth and uploads ONLY `{ ownerUid, publicKey }`
-   * to `users/{myVcId}`. Never writes `online`, `lastSeen`, or `onDisconnect()`.
+   * Signs in silently via Firebase Anonymous Auth, ensures the ID token is minted,
+   * uploads ONLY `{ ownerUid, publicKey }` to `users/{myVcId}`, and ONLY AFTER that
+   * write succeeds attaches the `inboxes/{myVcId}/messages` and `signals/{myVcId}` listeners.
+   * Serialized with [registerMutex] so concurrent startup/resume calls never race.
+   * Never writes `online`, `lastSeen`, or `onDisconnect()`.
    */
   suspend fun connectAndRegister(
     myVcId: String,
-    myPublicKeyB64: String
+    myPublicKeyB64: String,
+    force: Boolean = false
   ): Boolean = withContext(Dispatchers.IO) {
-    val cleanId = myVcId.trim().uppercase()
-    if (cleanId.isBlank() || myPublicKeyB64.isBlank()) {
-      _isRelayReady.value = false
-      refreshConnectionState()
-      return@withContext false
-    }
-    if (myPublicKeyB64.length > MAX_PUBLIC_KEY_CHARS) {
-      _isRelayReady.value = false
-      refreshConnectionState()
-      return@withContext false
-    }
-
-    activeVaultId = cleanId
-    activePublicKeyB64 = myPublicKeyB64
-    _connectionState.value = if (_hasAnyDirectP2p.value) {
-      TransportConnectionState.CONNECTED_E2EE
-    } else {
-      TransportConnectionState.CONNECTING
-    }
-
-    val firebaseAuth = auth
-    val db = database
-    if (firebaseAuth == null || db == null) {
-      _isRelayReady.value = false
-      refreshConnectionState()
-      return@withContext false
-    }
-
-    val uid = runCatching {
-      val current = firebaseAuth.currentUser
-      if (current != null && current.uid.isNotBlank()) {
-        current.uid
-      } else {
-        val result = withTimeoutOrNull(AUTH_TIMEOUT_MS) {
-          firebaseAuth.signInAnonymously().awaitTask()
-        } ?: return@runCatching null
-        result.user?.uid
+    registerMutex.withLock {
+      val cleanId = myVcId.trim().uppercase()
+      if (cleanId.isBlank() || myPublicKeyB64.isBlank()) {
+        _isRelayReady.value = false
+        refreshConnectionState()
+        return@withLock false
       }
-    }.getOrNull()
+      if (myPublicKeyB64.length > MAX_PUBLIC_KEY_CHARS) {
+        _isRelayReady.value = false
+        refreshConnectionState()
+        return@withLock false
+      }
 
-    if (uid.isNullOrBlank()) {
-      _isRelayReady.value = false
+      // Already registered with this exact ID & key and listeners attached
+      if (!force &&
+        isSignedIn &&
+        registeredVaultId == cleanId &&
+        activePublicKeyB64 == myPublicKeyB64 &&
+        _isRelayReady.value
+      ) {
+        startInboxListener(cleanId)
+        startSignalsListener(cleanId)
+        return@withLock true
+      }
+
+      // Avoid hammering RTDB after explicit Permission Denied unless user forces retry
+      val now = System.currentTimeMillis()
+      if (!force &&
+        lastPermissionDeniedVaultId == cleanId &&
+        (now - lastPermissionDeniedAtMs) < PERMISSION_DENIED_COOLDOWN_MS
+      ) {
+        refreshConnectionState()
+        return@withLock false
+      }
+
+      val firebaseAuth = auth
+      val db = database
+      if (firebaseAuth == null || db == null) {
+        Log.e(TAG, "FirebaseAuth or FirebaseDatabase instance is null; check FirebaseConfig")
+        _isRelayReady.value = false
+        refreshConnectionState()
+        return@withLock false
+      }
+
+      _connectionState.value = if (_hasAnyDirectP2p.value) {
+        TransportConnectionState.CONNECTED_E2EE
+      } else {
+        TransportConnectionState.CONNECTING
+      }
+
+      val uid = try {
+        val current = firebaseAuth.currentUser
+        val user = if (current != null && current.uid.isNotBlank()) {
+          current
+        } else {
+          val result = withTimeoutOrNull(AUTH_TIMEOUT_MS) {
+            firebaseAuth.signInAnonymously().awaitTask()
+          }
+          if (result == null) {
+            Log.e(TAG, "Anonymous auth timed out after ${AUTH_TIMEOUT_MS}ms")
+            null
+          } else {
+            result.user
+          }
+        }
+        // Guarantee the Auth ID token is ready before RTDB evaluates security rules
+        if (user != null) {
+          withTimeoutOrNull(AUTH_TIMEOUT_MS) {
+            user.getIdToken(false).awaitTask()
+          }
+        }
+        user?.uid
+      } catch (e: Exception) {
+        Log.e(TAG, "Anonymous auth failed: ${e.javaClass.simpleName}: ${e.message}", e)
+        null
+      }
+
+      if (uid.isNullOrBlank()) {
+        _isRelayReady.value = false
+        refreshConnectionState()
+        return@withLock false
+      }
+
+      activeUid = uid
+      activeVaultId = cleanId
+      activePublicKeyB64 = myPublicKeyB64
+      attachConnectedMonitor(db)
+
+      // Strictly write ONLY { ownerUid, publicKey } BEFORE attaching inbox/signals listeners
+      // so RTDB rules checking root.child('users/' + $vcId + '/ownerUid').val() === auth.uid pass.
+      val uploaded = try {
+        val userRef = db.getReference(PATH_USERS).child(cleanId)
+        val payload = mapOf(
+          FIELD_OWNER_UID to uid,
+          FIELD_PUBLIC_KEY to myPublicKeyB64
+        )
+        val ok = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
+          userRef.setValue(payload).awaitTask()
+          true
+        }
+        if (ok != true) {
+          Log.e(TAG, "Timed out publishing users/$cleanId public key")
+          false
+        } else {
+          Log.d(TAG, "Published directory record for users/$cleanId (uid=${uid.take(8)}…)")
+          true
+        }
+      } catch (e: Exception) {
+        val isPermDenied = e is DatabaseException &&
+          e.message?.contains("Permission denied", ignoreCase = true) == true
+        if (isPermDenied) {
+          lastPermissionDeniedAtMs = System.currentTimeMillis()
+          lastPermissionDeniedVaultId = cleanId
+          Log.e(
+            TAG,
+            "Permission denied publishing users/$cleanId (uid=${uid.take(8)}…, pubKeyLen=${myPublicKeyB64.length}). " +
+              "Ensure RTDB rules allow auth!=null write to users/\$vcId ({ownerUid, publicKey}) and " +
+              "anonymous sign-in is enabled in Firebase Console."
+          )
+        } else {
+          Log.e(TAG, "Rule/write error publishing users/$cleanId: ${e.javaClass.simpleName}: ${e.message}", e)
+        }
+        false
+      }
+
+      if (uploaded) {
+        lastPermissionDeniedAtMs = 0L
+        lastPermissionDeniedVaultId = null
+        registeredVaultId = cleanId
+        _isRelayReady.value = true
+        // Only attach listeners AFTER users/{cleanId} is confirmed written
+        startInboxListener(cleanId)
+        startSignalsListener(cleanId)
+      } else {
+        registeredVaultId = null
+        _isRelayReady.value = false
+        stopInboxListener()
+        stopSignalsListener()
+      }
       refreshConnectionState()
-      return@withContext false
+      uploaded
     }
-
-    activeUid = uid
-    attachConnectedMonitor(db)
-
-    // Strictly write ONLY { ownerUid, publicKey } matching RTDB rules
-    val uploaded = runCatching {
-      val userRef = db.getReference(PATH_USERS).child(cleanId)
-      val payload = mapOf(
-        FIELD_OWNER_UID to uid,
-        FIELD_PUBLIC_KEY to myPublicKeyB64
-      )
-      withTimeoutOrNull(RTDB_TIMEOUT_MS) {
-        userRef.setValue(payload).awaitTask()
-        true
-      } ?: false
-    }.getOrDefault(false)
-
-    if (uploaded) {
-      _isRelayReady.value = true
-      startInboxListener(cleanId)
-      startSignalsListener(cleanId)
-    }
-    refreshConnectionState()
-    uploaded
   }
 
   private fun attachConnectedMonitor(db: FirebaseDatabase) {
-    detachConnectedListener()
+    if (connectedListener != null) return
     val infoRef = db.getReference(".info/connected")
     val listener = object : ValueEventListener {
       override fun onDataChange(snapshot: DataSnapshot) {
         val connected = snapshot.getValue(Boolean::class.java) == true
-        _isRelayReady.value = connected && isSignedIn
+        _isRelayReady.value = connected && isSignedIn && registeredVaultId != null
         refreshConnectionState()
       }
 
       override fun onCancelled(error: DatabaseError) {
+        Log.w(TAG, ".info/connected cancelled: code=${error.code} msg=${error.message}")
         _isRelayReady.value = false
         refreshConnectionState()
       }
@@ -248,7 +343,7 @@ class FirebaseRtdbTransport(
    */
   fun startInboxListener(myVcId: String) {
     val cleanId = myVcId.trim().uppercase()
-    if (cleanId.isBlank() || !isSignedIn) return
+    if (cleanId.isBlank() || !isSignedIn || registeredVaultId != cleanId) return
     val db = database ?: return
     val targetRef = db.getReference(PATH_INBOXES).child(cleanId).child(PATH_MESSAGES)
     if (inboxChildListener != null && inboxVaultId == cleanId) return
@@ -270,7 +365,16 @@ class FirebaseRtdbTransport(
       override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit
       override fun onChildRemoved(snapshot: DataSnapshot) = Unit
       override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) = Unit
-      override fun onCancelled(error: DatabaseError) = Unit
+      override fun onCancelled(error: DatabaseError) {
+        Log.e(TAG, "Inbox listener cancelled for inboxes/$cleanId/messages: code=${error.code} msg=${error.message}")
+        stopInboxListener()
+        if (error.code == DatabaseError.PERMISSION_DENIED) {
+          lastPermissionDeniedAtMs = System.currentTimeMillis()
+          lastPermissionDeniedVaultId = cleanId
+          _isRelayReady.value = false
+          refreshConnectionState()
+        }
+      }
     }
     inboxRef = targetRef
     inboxVaultId = cleanId
@@ -294,7 +398,7 @@ class FirebaseRtdbTransport(
    */
   fun startSignalsListener(myVcId: String) {
     val cleanId = myVcId.trim().uppercase()
-    if (cleanId.isBlank() || !isSignedIn) return
+    if (cleanId.isBlank() || !isSignedIn || registeredVaultId != cleanId) return
     val db = database ?: return
     val targetRef = db.getReference(PATH_SIGNALS).child(cleanId)
     if (signalsChildListener != null && signalsVaultId == cleanId) return
@@ -315,7 +419,16 @@ class FirebaseRtdbTransport(
       override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit
       override fun onChildRemoved(snapshot: DataSnapshot) = Unit
       override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) = Unit
-      override fun onCancelled(error: DatabaseError) = Unit
+      override fun onCancelled(error: DatabaseError) {
+        Log.e(TAG, "Signals listener cancelled for signals/$cleanId: code=${error.code} msg=${error.message}")
+        stopSignalsListener()
+        if (error.code == DatabaseError.PERMISSION_DENIED) {
+          lastPermissionDeniedAtMs = System.currentTimeMillis()
+          lastPermissionDeniedVaultId = cleanId
+          _isRelayReady.value = false
+          refreshConnectionState()
+        }
+      }
     }
     signalsRef = targetRef
     signalsVaultId = cleanId
@@ -371,25 +484,45 @@ class FirebaseRtdbTransport(
    */
   suspend fun fetchPeerDirectory(peerVcId: String): Result<PeerDirectoryEntry> =
     withContext(Dispatchers.IO) {
-      runCatching {
-        val cleanId = peerVcId.trim().uppercase()
-        val db = database ?: error("Firebase unavailable")
-        if (!isSignedIn) error("Not connected to directory")
-        val snap = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
-          db.getReference(PATH_USERS).child(cleanId).get().awaitTask()
-        } ?: error("Directory lookup timed out")
-        if (!snap.exists()) error("Vault ID not found in directory")
-        val pubKey = snap.child(FIELD_PUBLIC_KEY).getValue(String::class.java)?.trim().orEmpty()
-        if (pubKey.isBlank() || pubKey.length > MAX_PUBLIC_KEY_CHARS) {
-          error("Peer public key unavailable")
-        }
-        val ownerUid = snap.child(FIELD_OWNER_UID).getValue(String::class.java).orEmpty()
-        PeerDirectoryEntry(
-          vaultId = cleanId,
-          publicKeyB64 = pubKey,
-          ownerUid = ownerUid
-        )
+      val cleanId = peerVcId.trim().uppercase()
+      val db = database ?: return@withContext Result.failure(IllegalStateException("Firebase unavailable"))
+      if (!isSignedIn) {
+        return@withContext Result.failure(IllegalStateException("Not connected to directory"))
       }
+
+      var lastError: Throwable? = null
+      for (attempt in 1..2) {
+        try {
+          val snap = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
+            db.getReference(PATH_USERS).child(cleanId).get().awaitTask()
+          }
+          if (snap == null) {
+            lastError = IllegalStateException("Directory lookup timed out")
+            Log.w(TAG, "fetchPeerDirectory($cleanId) attempt $attempt timed out")
+          } else if (!snap.exists()) {
+            lastError = IllegalStateException("Vault ID not found in directory")
+            Log.w(TAG, "fetchPeerDirectory($cleanId) attempt $attempt returned missing node")
+          } else {
+            val pubKey = snap.child(FIELD_PUBLIC_KEY).getValue(String::class.java)?.trim().orEmpty()
+            if (pubKey.isBlank() || pubKey.length > MAX_PUBLIC_KEY_CHARS) {
+              return@withContext Result.failure(IllegalStateException("Peer public key unavailable"))
+            }
+            val ownerUid = snap.child(FIELD_OWNER_UID).getValue(String::class.java).orEmpty()
+            return@withContext Result.success(
+              PeerDirectoryEntry(
+                vaultId = cleanId,
+                publicKeyB64 = pubKey,
+                ownerUid = ownerUid
+              )
+            )
+          }
+        } catch (e: Exception) {
+          lastError = e
+          Log.e(TAG, "fetchPeerDirectory($cleanId) attempt $attempt error: ${e.javaClass.simpleName}: ${e.message}")
+        }
+        if (attempt < 2) delay(350L)
+      }
+      Result.failure(lastError ?: IllegalStateException("Vault ID not found in directory"))
     }
 
   /**
@@ -422,6 +555,8 @@ class FirebaseRtdbTransport(
         true
       } ?: error("Relay push timed out")
       check(done) { "Relay push failed" }
+    }.onFailure { e ->
+      Log.e(TAG, "pushSealedInboxEnvelope($toVcId/$msgId) failed: ${e.javaClass.simpleName}: ${e.message}")
     }
   }
 
@@ -456,6 +591,8 @@ class FirebaseRtdbTransport(
         true
       } ?: error("Signal push timed out")
       check(done) { "Signal push failed" }
+    }.onFailure { e ->
+      Log.e(TAG, "pushEncryptedSignal($toVcId/$signalId) failed: ${e.javaClass.simpleName}: ${e.message}")
     }
   }
 
@@ -465,7 +602,7 @@ class FirebaseRtdbTransport(
   }
 
   fun onAppForegrounded() {
-    val myId = activeVaultId ?: return
+    val myId = registeredVaultId ?: return
     if (!isSignedIn) return
     startInboxListener(myId)
     startSignalsListener(myId)
@@ -481,7 +618,10 @@ class FirebaseRtdbTransport(
     detachAll()
     activeUid = null
     activeVaultId = null
+    registeredVaultId = null
     activePublicKeyB64 = null
+    lastPermissionDeniedAtMs = 0L
+    lastPermissionDeniedVaultId = null
     _isRelayReady.value = false
     _hasAnyDirectP2p.value = false
     _connectionState.value = TransportConnectionState.LOCAL_ONLY
@@ -513,6 +653,7 @@ class FirebaseRtdbTransport(
   override suspend fun publishEncryptedStatus(envelope: EncryptedStatusEnvelope) = Unit
 
   companion object {
+    private const val TAG = "VaultRTDB"
     // Strictly below RTDB rule ceilings: publicKey <= 1024, inbox payload <= 180000, signal payload <= 32000
     const val MAX_PUBLIC_KEY_CHARS = 1024
     const val MAX_INBOX_PAYLOAD_CHARS = 160_000
@@ -536,5 +677,6 @@ class FirebaseRtdbTransport(
 
     private const val AUTH_TIMEOUT_MS = 10_000L
     private const val RTDB_TIMEOUT_MS = 8_000L
+    private const val PERMISSION_DENIED_COOLDOWN_MS = 60_000L
   }
 }
