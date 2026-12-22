@@ -528,6 +528,12 @@ fun VaultApp(
                   LaunchedEffect(contactId, shownChatMessages.size, isDecoySession) {
                     if (!isDecoySession) viewModel.markThreadReadLocally(contactId)
                   }
+                  androidx.compose.runtime.DisposableEffect(contactId, isDecoySession) {
+                    viewModel.setActiveChatPeer(if (isDecoySession) null else contactId)
+                    onDispose {
+                      viewModel.setActiveChatPeer(null)
+                    }
+                  }
 
                   ChatDetailScreen(
                     contact = shownChatContact,

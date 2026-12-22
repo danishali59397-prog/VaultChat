@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Minimal public directory entry matching strict Firebase rules:
@@ -96,6 +97,7 @@ class FirebaseRtdbTransport(
   val incomingSignals: SharedFlow<IncomingRtdbSignal> = _incomingSignals.asSharedFlow()
 
   private val registerMutex = Mutex()
+  private val isPollingInbox = AtomicBoolean(false)
 
   @Volatile
   private var activeUid: String? = null
@@ -393,6 +395,40 @@ class FirebaseRtdbTransport(
   }
 
   /**
+   * Lightweight single-shot foreground inbox pull used by the active chat poller (~850ms)
+   * and immediate post-send sync so new messages arrive instantly even if a push callback lags.
+   * Guarded by [isPollingInbox] so slow connections never pile up concurrent requests.
+   */
+  suspend fun pollInboxOnce(myVcId: String): List<IncomingRtdbEnvelope> = withContext(Dispatchers.IO) {
+    val cleanId = myVcId.trim().uppercase()
+    if (cleanId.isBlank() || !isSignedIn || registeredVaultId != cleanId) return@withContext emptyList()
+    val db = database ?: return@withContext emptyList()
+    if (!isPollingInbox.compareAndSet(false, true)) return@withContext emptyList()
+    try {
+      val snap = withTimeoutOrNull(INBOX_POLL_TIMEOUT_MS) {
+        db.getReference(PATH_INBOXES).child(cleanId).child(PATH_MESSAGES).get().awaitTask()
+      } ?: return@withContext emptyList()
+      if (!snap.exists()) return@withContext emptyList()
+      buildList {
+        for (child in snap.children) {
+          val msgId = child.key?.takeIf { it.isNotBlank() } ?: continue
+          val fromUid = child.child(FIELD_FROM_UID).getValue(String::class.java).orEmpty()
+          val payload = child.child(FIELD_PAYLOAD).getValue(String::class.java).orEmpty()
+          if (fromUid.isBlank() || payload.isBlank()) {
+            runCatching { child.ref.removeValue() }
+            continue
+          }
+          add(IncomingRtdbEnvelope(msgId, fromUid, payload))
+        }
+      }
+    } catch (_: Exception) {
+      emptyList()
+    } finally {
+      isPollingInbox.set(false)
+    }
+  }
+
+  /**
    * Listens for temporary encrypted WebRTC SDP/ICE signals at `signals/{myVcId}`.
    */
   fun startSignalsListener(myVcId: String) {
@@ -681,6 +717,7 @@ class FirebaseRtdbTransport(
 
     private const val AUTH_TIMEOUT_MS = 10_000L
     private const val RTDB_TIMEOUT_MS = 8_000L
+    private const val INBOX_POLL_TIMEOUT_MS = 3_500L
     private const val PERMISSION_DENIED_COOLDOWN_MS = 60_000L
   }
 }

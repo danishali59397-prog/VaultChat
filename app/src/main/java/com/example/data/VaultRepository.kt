@@ -110,6 +110,8 @@ class VaultRepository(
   private val peerOwnerUids = ConcurrentHashMap<String, String>()
   // Bounded cache of decrypted message bodies keyed by id + ciphertext hash/length (cleared on lock/wipe)
   private val decryptedBodyCache = LruCache<String, String>(400)
+  // Bounded cache of already-processed inbox envelope IDs so listeners + foreground polls never re-decrypt
+  private val seenEnvelopeIds = LruCache<String, Boolean>(500)
 
   @Volatile
   private var cachedMyVaultId: String = ""
@@ -1591,18 +1593,10 @@ class VaultRepository(
     )
     vaultDao.insertMessage(entity)
 
-    // Media & files stream directly over P2P first; compact media (e.g. stickers, short voice/images)
-    // can ride inline inside the sealed-sender AES-256-GCM envelope. Large media stays QUEUED_OFFLINE.
+    // Encrypted Firebase RTDB relay is the PRIMARY, instant dispatch path for all messages & compact media.
+    // P2P is strictly optional/silent in the background for large media > MAX_INLINE_MEDIA_BYTES.
     if (isMedia) {
-      if (isP2pOpen) {
-        vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
-        val streamed = streamMediaMessageOverP2p(entity, startChunkIndex = 0L)
-        if (streamed.isSuccess) {
-          vaultDao.markOfflineQueuedSent(messageId, DeliveryState.P2P_DELIVERED.name)
-        } else {
-          vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
-        }
-      } else if (canTryInlineRtdb) {
+      if (canTryInlineRtdb) {
         val pushed = pushMessageEnvelope(
           entity = entity,
           plainCaption = plainCaption,
@@ -1612,13 +1606,23 @@ class VaultRepository(
         )
         if (pushed.isSuccess) {
           vaultDao.markOfflineQueuedSent(messageId, DeliveryState.RELAYED_PURGED.name)
+          return
+        }
+      }
+      if (isP2pOpen) {
+        vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
+        val streamed = streamMediaMessageOverP2p(entity, startChunkIndex = 0L)
+        if (streamed.isSuccess) {
+          vaultDao.markOfflineQueuedSent(messageId, DeliveryState.P2P_DELIVERED.name)
         } else {
           vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
+        }
+      } else {
+        vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
+        if (isOnline && rtdbTransport.isSignedIn) {
+          // Silent background attempt with exponential backoff (never blocks UI or shows error toast)
           webRtcP2pManager.connectToPeer(contactId)
         }
-      } else if (isOnline && rtdbTransport.isSignedIn) {
-        // Attempt direct P2P setup automatically so queued media starts streaming when peer answers
-        webRtcP2pManager.connectToPeer(contactId)
       }
       return
     }
@@ -1627,7 +1631,8 @@ class VaultRepository(
       return
     }
 
-    if (isP2pOpen || rtdbTransport.isSignedIn) {
+    val canRelayNow = isOnline && rtdbTransport.isSignedIn
+    if (canRelayNow || isP2pOpen) {
       vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
       val pushed = pushMessageEnvelope(
         entity = entity,
@@ -1637,7 +1642,7 @@ class VaultRepository(
         contactId = contactId
       )
       if (pushed.isSuccess) {
-        val state = if (isP2pOpen) DeliveryState.P2P_DELIVERED.name else DeliveryState.RELAYED_PURGED.name
+        val state = if (canRelayNow) DeliveryState.RELAYED_PURGED.name else DeliveryState.P2P_DELIVERED.name
         vaultDao.markOfflineQueuedSent(messageId, state)
       } else {
         vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
@@ -1876,26 +1881,51 @@ class VaultRepository(
       .put("silent", silent)
       .put("body", jsonPayload)
 
-    // 1. Prefer direct encrypted WebRTC DataChannel (zero Firebase write)
+    // 1. Primary instant dispatch via sealed-sender Firebase RTDB relay (`{ fromUid, payload }` ONLY)
+    //    Never blocks or waits on P2P/TURN handshakes.
+    val canRelayNow = rtdbTransport.isSignedIn && networkMonitor.isCurrentlyOnline()
+    if (canRelayNow) {
+      val peerPub = resolvePeerPublicKey(cleanPeer)
+      if (peerPub != null) {
+        val sealed = ecdhKeyManager.sealEnvelope(cleanPeer, peerPub, innerJson.toString()).getOrNull()
+        if (sealed != null && sealed.length <= FirebaseRtdbTransport.MAX_INBOX_PAYLOAD_CHARS) {
+          val pushed = rtdbTransport.pushSealedInboxEnvelope(
+            toVcId = cleanPeer,
+            msgId = msgId,
+            sealedPayloadB64 = sealed
+          )
+          if (pushed.isSuccess) {
+            return@runCatching
+          }
+        }
+      }
+    }
+
+    // 2. Fallback to already-open direct encrypted WebRTC DataChannel (if relay unavailable or payload oversize)
     if (webRtcP2pManager.isDirectOpen(cleanPeer)) {
       val sent = webRtcP2pManager.sendEncryptedJson(cleanPeer, innerJson)
       if (sent) return@runCatching
     }
 
-    // 2. Offline fallback via sealed-sender Firebase inbox (`{ fromUid, payload }` ONLY)
-    if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) {
-      error("Offline or not connected")
-    }
-    val peerPub = resolvePeerPublicKey(cleanPeer) ?: error("Peer public key unavailable")
-    val sealed = ecdhKeyManager.sealEnvelope(cleanPeer, peerPub, innerJson.toString()).getOrThrow()
-    rtdbTransport.pushSealedInboxEnvelope(
-      toVcId = cleanPeer,
-      msgId = msgId,
-      sealedPayloadB64 = sealed
-    ).getOrThrow()
+    error("Offline or relay unavailable")
+  }
 
-    // Try opening direct P2P opportunistically in case peer is online right now
-    webRtcP2pManager.connectToPeer(cleanPeer)
+  /**
+   * Fast foreground inbox pull invoked while a chat screen is open (~850ms) and immediately
+   * after sending a message. Reuses [processIncomingRtdbEnvelope] and [seenEnvelopeIds]
+   * so already-cached messages are never decrypted twice.
+   */
+  suspend fun pollInboxNow(): List<IncomingNotificationEvent> = withContext(Dispatchers.IO) {
+    if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) return@withContext emptyList()
+    val myId = cachedMyVaultId.ifBlank { preferences.ensureVaultIdentity() }
+    val pending = rtdbTransport.pollInboxOnce(myId)
+    if (pending.isEmpty()) return@withContext emptyList()
+    buildList {
+      pending.forEach { env ->
+        val notif = processIncomingRtdbEnvelope(env)
+        if (notif != null) add(notif)
+      }
+    }
   }
 
   /**
@@ -1906,7 +1936,13 @@ class VaultRepository(
   suspend fun processIncomingRtdbEnvelope(
     env: IncomingRtdbEnvelope
   ): IncomingNotificationEvent? = withContext(Dispatchers.IO) {
-    val myId = preferences.ensureVaultIdentity()
+    val myId = cachedMyVaultId.ifBlank { preferences.ensureVaultIdentity() }
+    // Fast-path: skip re-decrypting and re-parsing envelopes already processed/cached locally
+    if (seenEnvelopeIds.get(env.msgId) == true) {
+      rtdbTransport.removeEnvelope(myId, env.msgId)
+      return@withContext null
+    }
+    seenEnvelopeIds.put(env.msgId, true)
     val unsealedStr = ecdhKeyManager.unsealEnvelope(myId, env.payload).getOrNull()
     // Immediately remove envelope from RTDB inbox so the cloud database stays empty
     rtdbTransport.removeEnvelope(myId, env.msgId)
@@ -2661,6 +2697,7 @@ class VaultRepository(
     webRtcP2pManager.resetForWipe()
     peerOwnerUids.clear()
     decryptedBodyCache.evictAll()
+    seenEnvelopeIds.evictAll()
     rtdbTransport.resetForWipe()
     ecdhKeyManager.clearMemoryCache()
     personalVaultStore.shredAll()

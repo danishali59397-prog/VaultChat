@@ -33,7 +33,7 @@ import kotlin.random.Random
 
 private val sceneStars by lazy {
   val rng = Random(404)
-  List(64) { i ->
+  List(44) { i ->
     Triple(rng.nextFloat(), rng.nextFloat() * 0.68f, (if (i % 9 == 0) 2.2f else 0.9f + rng.nextFloat() * 1.4f)) to
       (0.32f + rng.nextFloat() * 0.62f)
   }
@@ -41,7 +41,7 @@ private val sceneStars by lazy {
 
 private val sceneRaindrops by lazy {
   val rng = Random(909)
-  List(52) {
+  List(32) {
     Triple(rng.nextFloat(), rng.nextFloat(), 0.035f + rng.nextFloat() * 0.055f) to (0.08f + rng.nextFloat() * 0.14f)
   }
 }
@@ -74,11 +74,11 @@ private val sceneSkylineFront by lazy {
 
 private val sceneDoodles by lazy {
   val rng = Random(515)
-  List(34) { idx ->
+  List(26) { idx ->
     val col = idx % 5
     val row = idx / 5
     val nx = ((col + if (row % 2 == 1) 0.54f else 0.16f) / 5f + (rng.nextFloat() - 0.5f) * 0.05f).coerceIn(0.06f, 0.94f)
-    val ny = ((row + 0.36f) / 7f + (rng.nextFloat() - 0.5f) * 0.04f).coerceIn(0.05f, 0.95f)
+    val ny = ((row + 0.36f) / 6f + (rng.nextFloat() - 0.5f) * 0.04f).coerceIn(0.05f, 0.95f)
     val rot = (rng.nextFloat() - 0.5f) * 34f
     Triple(nx, ny, 10f + rng.nextFloat() * 5.5f) to (idx % 6 to rot)
   }

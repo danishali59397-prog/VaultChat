@@ -1280,6 +1280,8 @@ fun ChatDetailScreen(
 
       // Messages Area
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        val pendingAccentColor = remember(chatTheme.bubbleAccentHex) { Color(chatTheme.bubbleAccentHex) }
+        val pendingCorner = remember(chatTheme.bubbleStyle) { chatTheme.bubbleStyle.cornerDp.dp }
         LazyColumn(
           state = listState,
           reverseLayout = true,
@@ -1297,8 +1299,8 @@ fun ChatDetailScreen(
           ) { upload ->
             PendingMediaUploadBubble(
               upload = upload,
-              accentColor = Color(chatTheme.bubbleAccentHex),
-              corner = chatTheme.bubbleStyle.cornerDp.dp
+              accentColor = pendingAccentColor,
+              corner = pendingCorner
             )
           }
 

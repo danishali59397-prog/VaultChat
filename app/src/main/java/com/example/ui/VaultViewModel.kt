@@ -281,6 +281,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val cachedChatThemes = java.util.concurrent.ConcurrentHashMap<String, ChatThemeConfig>()
   private var prewarmJob: Job? = null
   private var maintenanceJob: Job? = null
+  private var activeChatPollJob: Job? = null
+  @Volatile
+  private var activeChatPeerId: String? = null
 
   private val _pendingMediaUploads = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
@@ -411,11 +414,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         repository.handleP2pResumeRequest(peerVcId, msgId, nextChunk)
       }
     }
-    viewModelScope.launch {
-      repository.natEvents.collect { msg ->
-        _toastEvents.tryEmit(msg)
-      }
-    }
+    // P2P/TURN failures fall back silently to the encrypted Firebase RTDB relay with zero noisy toast.
   }
 
   private fun observeConnectivityForOutbox() {
@@ -466,6 +465,43 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private fun stopBackgroundMaintenanceLoop() {
     maintenanceJob?.cancel()
     maintenanceJob = null
+  }
+
+  fun setActiveChatPeer(peerId: String?) {
+    val clean = peerId?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+    activeChatPeerId = clean
+    if (clean == null) {
+      stopActiveChatPolling()
+    } else {
+      startActiveChatPolling()
+    }
+  }
+
+  private fun startActiveChatPolling() {
+    if (activeChatPollJob?.isActive == true) return
+    activeChatPollJob = viewModelScope.launch(Dispatchers.IO) {
+      while (isActive && activeChatPeerId != null) {
+        if (identityReady && !_isLocked.value && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
+          val notifs = repository.pollInboxNow()
+          notifs.forEach { showIncomingStealthNotification(it) }
+        }
+        delay(850L)
+      }
+    }
+  }
+
+  private fun stopActiveChatPolling() {
+    activeChatPollJob?.cancel()
+    activeChatPollJob = null
+  }
+
+  private fun triggerImmediateInboxPoll() {
+    viewModelScope.launch(Dispatchers.IO) {
+      if (identityReady && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
+        val notifs = repository.pollInboxNow()
+        notifs.forEach { showIncomingStealthNotification(it) }
+      }
+    }
   }
 
   @Volatile
@@ -526,6 +562,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       }
     }
     stopBackgroundMaintenanceLoop()
+    stopActiveChatPolling()
     viewModelScope.launch(Dispatchers.IO) {
       repository.onAppBackgrounded()
     }
@@ -534,11 +571,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun onAppResumed() {
     suppressAutoLockUntilMs = 0L
     startBackgroundMaintenanceLoop()
+    if (activeChatPeerId != null && !_isLocked.value) {
+      startActiveChatPolling()
+    }
     if (identityReady) {
       viewModelScope.launch(Dispatchers.IO) {
         repository.onAppForegrounded()
         if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
           repository.connectRtdbAndRegister()
+        }
+        if (activeChatPeerId != null && !_isLocked.value) {
+          val notifs = repository.pollInboxNow()
+          notifs.forEach { showIncomingStealthNotification(it) }
         }
       }
     }
@@ -896,8 +940,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       }
       if (result.isFailure) {
         _toastEvents.tryEmit("Could not send message")
-      } else if (isSilent) {
-        _toastEvents.tryEmit("Sent silently · no sound/vibration")
+      } else {
+        triggerImmediateInboxPoll()
+        if (isSilent) {
+          _toastEvents.tryEmit("Sent silently · no sound/vibration")
+        }
       }
     }
   }
@@ -1062,9 +1109,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun sendDoodleSticker(contactId: String, bytes: ByteArray) {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       val res = repository.sendCustomStickerBytes(contactId, bytes)
       if (res.isFailure) _toastEvents.tryEmit("Could not encrypt doodle sticker")
+      else triggerImmediateInboxPoll()
     }
   }
 
@@ -1187,8 +1235,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun sendSoundEmoji(contactId: String, emoji: SoundEmoji) {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       repository.sendSoundEmoji(contactId, emoji)
+      triggerImmediateInboxPoll()
       playSoundEmoji(emoji)
     }
   }
@@ -1204,13 +1253,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun sendBuiltInSticker(contactId: String, sticker: BuiltInSticker) {
-    viewModelScope.launch { repository.sendBuiltInSticker(contactId, sticker) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.sendBuiltInSticker(contactId, sticker)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun resendCustomSticker(contactId: String, source: ChatMessage) {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       val result = repository.resendCustomSticker(contactId, source)
       if (result.isFailure) _toastEvents.tryEmit("Could not resend custom sticker")
+      else triggerImmediateInboxPoll()
     }
   }
 
@@ -1275,23 +1328,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun sendMastiCard(contactId: String, card: MastiCard) {
-    viewModelScope.launch { repository.sendMastiCard(contactId, card) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.sendMastiCard(contactId, card)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun sendRapidFirePoll(contactId: String, poll: RapidFirePoll) {
-    viewModelScope.launch { repository.sendRapidFirePoll(contactId, poll) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.sendRapidFirePoll(contactId, poll)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun voteRapidFirePoll(messageId: String, optionIndex: Int) {
-    viewModelScope.launch { repository.voteRapidFirePoll(messageId, optionIndex) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.voteRapidFirePoll(messageId, optionIndex)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun sendSecretNote(contactId: String, secretText: String) {
-    viewModelScope.launch { repository.sendSecretNote(contactId, secretText) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.sendSecretNote(contactId, secretText)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun revealSecretNote(messageId: String) {
-    viewModelScope.launch { repository.revealSecretNote(messageId) }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.revealSecretNote(messageId)
+      triggerImmediateInboxPoll()
+    }
   }
 
   fun createAndSendCustomSticker(
@@ -1300,7 +1368,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     borderStyle: StickerBorderStyle,
     onComplete: (Boolean) -> Unit
   ) {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       val result = StickerProcessor.createStickerFromUri(
         context = getApplication(),
         uri = sourceUri,
@@ -1308,20 +1376,23 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       )
       if (result.isSuccess) {
         val sent = repository.sendCustomStickerBytes(contactId, result.getOrThrow())
-        onComplete(sent.isSuccess)
-        if (sent.isFailure) _toastEvents.tryEmit("Could not encrypt custom sticker")
+        if (sent.isSuccess) {
+          triggerImmediateInboxPoll()
+        } else {
+          _toastEvents.tryEmit("Could not encrypt custom sticker")
+        }
+        withContext(Dispatchers.Main) { onComplete(sent.isSuccess) }
       } else {
-        onComplete(false)
         _toastEvents.tryEmit("Could not crop selected photo")
+        withContext(Dispatchers.Main) { onComplete(false) }
       }
     }
   }
 
   private fun emitMediaQueuedOrStreamingToast(contactId: String) {
+    triggerImmediateInboxPoll()
     if (repository.isDirectP2pOpen(contactId)) {
-      _toastEvents.tryEmit("Streaming directly over P2P…")
-    } else {
-      _toastEvents.tryEmit("Queued encrypted · auto-streams when peer connects P2P")
+      _toastEvents.tryEmit("Sent encrypted media")
     }
   }
 
@@ -1608,6 +1679,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       if (result.isFailure) {
         preview.bytes.fill(0)
         _toastEvents.tryEmit("Could not encrypt voice note")
+      } else {
+        triggerImmediateInboxPoll()
       }
     }
   }
@@ -2241,6 +2314,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   override fun onCleared() {
     super.onCleared()
     stopBackgroundMaintenanceLoop()
+    stopActiveChatPolling()
     stopAmplitudePolling()
     stopPlaybackProgressPolling()
     discardVoicePreview()

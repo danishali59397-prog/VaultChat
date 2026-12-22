@@ -149,6 +149,8 @@ class WebRtcP2pManager(
   private val connectTimeoutJobs = ConcurrentHashMap<String, Job>()
   private val iceRestartJobs = ConcurrentHashMap<String, Job>()
   private val iceRestartAttempts = ConcurrentHashMap<String, Int>()
+  private val failedConnectAttempts = ConcurrentHashMap<String, Int>()
+  private val lastFailedConnectAtMs = ConcurrentHashMap<String, Long>()
   private val incomingTransfers = ConcurrentHashMap<String, IncomingTransferState>()
   private val cancelledMessageIds = ConcurrentHashMap.newKeySet<String>()
   private val activeSendJobs = ConcurrentHashMap<String, Job>()
@@ -288,18 +290,34 @@ class WebRtcP2pManager(
     if (existing != null && _peerStates.value[cleanPeer] == PeerP2pState.CONNECTING && !forceOffer) {
       return
     }
+    // Silent exponential backoff for opportunistic background retries (30s -> 60s -> 120s -> 300s)
+    if (!forceOffer) {
+      val lastFailAt = lastFailedConnectAtMs[cleanPeer] ?: 0L
+      val fails = failedConnectAttempts[cleanPeer] ?: 0
+      if (fails > 0 && lastFailAt > 0L) {
+        val cooldownMs = when (fails) {
+          1 -> 30_000L
+          2 -> 60_000L
+          3 -> 120_000L
+          else -> 300_000L
+        }
+        if (System.currentTimeMillis() - lastFailAt < cooldownMs) {
+          return
+        }
+      }
+    }
 
     val webrtcFactory = ensureFactory()
     if (webrtcFactory == null) {
+      recordSilentBackoff(cleanPeer)
       setPeerState(cleanPeer, PeerP2pState.NAT_FAILED)
-      _natEvents.tryEmit("Direct P2P unavailable on this device · using encrypted offline relay")
       return
     }
 
     val shouldOffer = forceOffer || (myId < cleanPeer)
     val session = createOrResetSession(cleanPeer, webrtcFactory) ?: run {
+      recordSilentBackoff(cleanPeer)
       setPeerState(cleanPeer, PeerP2pState.NAT_FAILED)
-      _natEvents.tryEmit("Direct P2P setup failed · using encrypted offline relay")
       return
     }
 
@@ -442,14 +460,8 @@ class WebRtcP2pManager(
             updateGlobalChannelFlag()
             if (!scheduleIceRestart(peerVaultId, session)) {
               cancelConnectTimeout(peerVaultId)
+              recordSilentBackoff(peerVaultId)
               setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
-              _natEvents.tryEmit(
-                if (turnConfig.isConfigured) {
-                  "Direct P2P & TURN relay could not connect · text uses offline relay"
-                } else {
-                  "Strict mobile NAT blocked direct P2P · add TURN in Privacy or use offline relay"
-                }
-              )
             }
           }
           PeerConnection.IceConnectionState.DISCONNECTED -> {
@@ -521,6 +533,8 @@ class WebRtcP2pManager(
             cancelConnectTimeout(peerVaultId)
             iceRestartAttempts.remove(peerVaultId)
             iceRestartJobs.remove(peerVaultId)?.cancel()
+            failedConnectAttempts.remove(peerVaultId)
+            lastFailedConnectAtMs.remove(peerVaultId)
             session.isChannelOpen = true
             updateGlobalChannelFlag()
             setPeerState(peerVaultId, PeerP2pState.P2P_DIRECT)
@@ -625,16 +639,15 @@ class WebRtcP2pManager(
     connectTimeoutJobs[peerVaultId] = scope.launch {
       delay(CONNECT_TIMEOUT_MS)
       if (!isDirectOpen(peerVaultId) && _peerStates.value[peerVaultId] == PeerP2pState.CONNECTING) {
+        recordSilentBackoff(peerVaultId)
         setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
-        _natEvents.tryEmit(
-          if (turnConfig.isConfigured) {
-            "Could not open P2P/TURN link (peer offline or firewall) · text uses offline relay"
-          } else {
-            "Could not open direct P2P (strict NAT or peer offline) · text uses offline relay"
-          }
-        )
       }
     }
+  }
+
+  private fun recordSilentBackoff(peerVaultId: String) {
+    failedConnectAttempts[peerVaultId] = (failedConnectAttempts[peerVaultId] ?: 0) + 1
+    lastFailedConnectAtMs[peerVaultId] = System.currentTimeMillis()
   }
 
   private fun cancelConnectTimeout(peerVaultId: String) {
@@ -1021,6 +1034,8 @@ class WebRtcP2pManager(
     incomingTransfers.clear()
     cancelledMessageIds.clear()
     pendingRemoteCandidates.clear()
+    failedConnectAttempts.clear()
+    lastFailedConnectAtMs.clear()
     _peerStates.value = emptyMap()
     runCatching {
       appContext.cacheDir.listFiles { _, name ->
