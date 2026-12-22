@@ -125,6 +125,7 @@ fun PrivacySettingsScreen(
   onToggleAutoLock: (Boolean) -> Unit,
   onSelectAutoLockTimeout: (AutoLockTimeout) -> Unit,
   onToggleBiometric: (Boolean) -> Unit,
+  onToggleShakeToPanic: (Boolean) -> Unit = {},
   onToggleSilentSoundEmojis: (Boolean) -> Unit,
   onUpdateVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onUpdateDuressPin: (String, (Boolean) -> Unit) -> Unit,
@@ -292,8 +293,11 @@ fun PrivacySettingsScreen(
                   }
                 }
               }
+              if (pair.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
             }
-            if (rIdx == 0) Spacer(modifier = Modifier.height(8.dp))
+            if (rIdx < rows.lastIndex) Spacer(modifier = Modifier.height(8.dp))
           }
 
           Spacer(modifier = Modifier.height(12.dp))
@@ -960,6 +964,33 @@ fun PrivacySettingsScreen(
               onCheckedChange = onToggleBiometric,
               colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = palette.accent),
               modifier = Modifier.testTag("biometric_unlock_switch")
+            )
+          }
+
+          Spacer(modifier = Modifier.height(6.dp))
+
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Text(
+                text = "Shake-to-Panic Lock",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+              )
+              Text(
+                text = "Firmly shake phone to instantly clear caches, stop audio & lock VaultChat",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextTertiary
+              )
+            }
+            Switch(
+              checked = settings.shakeToPanicEnabled,
+              onCheckedChange = onToggleShakeToPanic,
+              colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultCrimson),
+              modifier = Modifier.testTag("shake_to_panic_switch")
             )
           }
 

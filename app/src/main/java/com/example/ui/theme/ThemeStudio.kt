@@ -9,7 +9,10 @@ enum class VaultThemePreset(val id: String, val label: String, val description: 
   OBSIDIAN_GLASS("obsidian", "Obsidian Glass", "Smoked slate & luminous cyan"),
   MIDNIGHT_PURPLE("midnight", "Midnight Purple", "Deep indigo glass & soft violet"),
   NEON_CYBER("cyber", "Neon Cyber", "Carbon charcoal & electric teal"),
-  AMOLED_BLACK("amoled", "AMOLED Black", "True #000000 battery-saving void");
+  AMOLED_BLACK("amoled", "AMOLED Black", "True #000000 battery-saving void"),
+  EMERALD_MIDNIGHT("emerald_midnight", "Emerald Midnight", "Deep forest night & mint glow"),
+  ROSE_VELVET("rose_velvet", "Rose Velvet", "Warm plum silk & blush rose"),
+  CYBER_INDIGO("cyber_indigo", "Cyber Indigo", "Electric cobalt & neon slate");
 
   companion object {
     fun fromId(id: String?): VaultThemePreset =
@@ -118,6 +121,54 @@ fun resolveVaultPalette(
       bubbleOutgoingBorder = accent.copy(alpha = 0.45f),
       bubbleIncoming = Color(0xFF0D1014),
       bubbleIncomingBorder = Color(0x20FFFFFF)
+    )
+    VaultThemePreset.EMERALD_MIDNIGHT -> VaultPalette(
+      themePreset = theme,
+      accentPreset = bubbleAccent,
+      voidBg = Color(0xFF040C09),
+      baseBg = Color(0xFF071410),
+      backdropTop = Color(0xFF0D261D),
+      surface = Color(0xFF0B1E18),
+      surfaceElevated = Color(0xFF122C23),
+      glassBorder = Color(0x3334D399),
+      accent = accent,
+      accentContainer = accent.copy(alpha = 0.18f),
+      bubbleOutgoing = outBg,
+      bubbleOutgoingBorder = accent.copy(alpha = 0.48f),
+      bubbleIncoming = Color(0xFF10241D),
+      bubbleIncomingBorder = Color(0x2E6EE7B7)
+    )
+    VaultThemePreset.ROSE_VELVET -> VaultPalette(
+      themePreset = theme,
+      accentPreset = bubbleAccent,
+      voidBg = Color(0xFF12060D),
+      baseBg = Color(0xFF190A13),
+      backdropTop = Color(0xFF2B1121),
+      surface = Color(0xFF220E1A),
+      surfaceElevated = Color(0xFF2E1424),
+      glassBorder = Color(0x33FB7185),
+      accent = accent,
+      accentContainer = accent.copy(alpha = 0.19f),
+      bubbleOutgoing = outBg,
+      bubbleOutgoingBorder = accent.copy(alpha = 0.48f),
+      bubbleIncoming = Color(0xFF271320),
+      bubbleIncomingBorder = Color(0x30FDA4AF)
+    )
+    VaultThemePreset.CYBER_INDIGO -> VaultPalette(
+      themePreset = theme,
+      accentPreset = bubbleAccent,
+      voidBg = Color(0xFF050816),
+      baseBg = Color(0xFF090E24),
+      backdropTop = Color(0xFF141E48),
+      surface = Color(0xFF0E1533),
+      surfaceElevated = Color(0xFF17214C),
+      glassBorder = Color(0x38818CF8),
+      accent = accent,
+      accentContainer = accent.copy(alpha = 0.20f),
+      bubbleOutgoing = outBg,
+      bubbleOutgoingBorder = accent.copy(alpha = 0.56f),
+      bubbleIncoming = Color(0xFF141C3D),
+      bubbleIncomingBorder = Color(0x33818CF8)
     )
   }
 }

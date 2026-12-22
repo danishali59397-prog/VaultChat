@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -197,6 +198,7 @@ import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StickerBorderStyle
 import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
+import com.example.domain.model.VoiceChangerPreset
 import com.example.domain.model.VoiceSpeed
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.domain.model.detectBurstStyle
@@ -206,6 +208,7 @@ import com.example.ui.components.ChatWallpaperThemeDialog
 import com.example.ui.components.decorativeBubbleBackdrop
 import com.example.ui.components.decorativeBubbleCornerAccent
 import com.example.ui.components.decorativeBubbleShape
+import com.example.ui.components.gradientLuxeBrush
 import com.example.ui.components.MastiCardBubble
 import com.example.ui.components.MastiDeckDialog
 import com.example.ui.components.MoodVibeBar
@@ -328,6 +331,9 @@ fun ChatDetailScreen(
   onDiscardVoicePreview: () -> Unit = {},
   onCancelVoiceRecord: () -> Unit,
   onCycleVoiceSpeed: () -> Unit,
+  bubbleVoicePresetOverrides: Map<String, VoiceChangerPreset> = emptyMap(),
+  onSelectPreviewVoicePreset: (VoiceChangerPreset) -> Unit = {},
+  onCycleBubbleVoicePreset: (ChatMessage) -> Unit = {},
   onToggleVoicePlay: (ChatMessage) -> Unit,
   onSeekVoiceMessage: (String, Float) -> Unit = { _, _ -> },
   onUpdateTimer: (AutoDestructTimer) -> Unit,
@@ -1257,6 +1263,7 @@ fun ChatDetailScreen(
                 isPlayingVoice = playingMessageId == message.id,
                 playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
                 voiceSpeed = voiceSpeed,
+                voicePreset = bubbleVoicePresetOverrides[message.id] ?: message.voiceChangerPreset,
                 nowMs = nowTick,
                 loadDecryptedBitmap = loadDecryptedBitmap,
                 onToggleSelect = {
@@ -1310,7 +1317,8 @@ fun ChatDetailScreen(
                 },
                 onToggleVoicePlay = { onToggleVoicePlay(message) },
                 onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
-                onCycleVoiceSpeed = onCycleVoiceSpeed
+                onCycleVoiceSpeed = onCycleVoiceSpeed,
+                onCycleVoicePreset = { onCycleBubbleVoicePreset(message) }
               )
             }
           }
@@ -1376,7 +1384,11 @@ fun ChatDetailScreen(
       }
 
       AnimatedVisibility(visible = showSoundBar) {
-        SoundEmojiBar(silentModeEnabled = silentSoundEmojis, onSelectEmoji = onSendSoundEmoji)
+        SoundEmojiBar(
+          silentModeEnabled = silentSoundEmojis,
+          onSelectEmoji = onSendSoundEmoji,
+          onSendMastiCard = onSendMastiCard
+        )
       }
 
       AnimatedVisibility(visible = showStickerPicker) {
@@ -1468,70 +1480,110 @@ fun ChatDetailScreen(
               .fillMaxWidth()
               .testTag("voice_preview_bar")
           ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              IconButton(onClick = onDiscardVoicePreview, modifier = Modifier.testTag("voice_preview_discard")) {
-                Icon(Icons.Rounded.DeleteForever, contentDescription = "Discard voice preview", tint = VaultCrimson, modifier = Modifier.size(20.dp))
-              }
-              Surface(
-                onClick = onTogglePreviewPlay,
-                shape = CircleShape,
-                color = palette.accent.copy(alpha = 0.2f),
+            Column(modifier = Modifier.fillMaxWidth()) {
+              Row(
                 modifier = Modifier
-                  .size(42.dp)
-                  .testTag("voice_preview_play")
+                  .fillMaxWidth()
+                  .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = if (preview.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (preview.isPlaying) "Pause preview" else "Play preview",
-                    tint = palette.accent,
-                    modifier = Modifier.size(22.dp)
+                IconButton(onClick = onDiscardVoicePreview, modifier = Modifier.testTag("voice_preview_discard")) {
+                  Icon(Icons.Rounded.DeleteForever, contentDescription = "Discard voice preview", tint = VaultCrimson, modifier = Modifier.size(20.dp))
+                }
+                Surface(
+                  onClick = onTogglePreviewPlay,
+                  shape = CircleShape,
+                  color = palette.accent.copy(alpha = 0.2f),
+                  modifier = Modifier
+                    .size(42.dp)
+                    .testTag("voice_preview_play")
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = if (preview.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                      contentDescription = if (preview.isPlaying) "Pause preview" else "Play preview",
+                      tint = palette.accent,
+                      modifier = Modifier.size(22.dp)
+                    )
+                  }
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  VoiceWaveformSeekbar(
+                    samples = preview.waveform,
+                    progress = preview.progress,
+                    activeColor = if (preview.isViewOnce) VaultAmber else palette.accent,
+                    onSeekFraction = onSeekPreview
+                  )
+                  Text(
+                    text = buildString {
+                      append(if (preview.isViewOnce) "Preview · 1×" else "Preview")
+                      if (preview.voicePreset != VoiceChangerPreset.NORMAL) {
+                        append(" · ${preview.voicePreset.shortLabel}")
+                      }
+                      append(" · 0:${totalSec.toString().padStart(2, '0')}")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = if (preview.isViewOnce) VaultAmber else TextSecondary
                   )
                 }
-              }
-              Spacer(modifier = Modifier.width(6.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                VoiceWaveformSeekbar(
-                  samples = preview.waveform,
-                  progress = preview.progress,
-                  activeColor = if (preview.isViewOnce) VaultAmber else palette.accent,
-                  onSeekFraction = onSeekPreview
-                )
-                Text(
-                  text = if (preview.isViewOnce) "Preview · 1× · 0:${totalSec.toString().padStart(2, '0')}" else "Preview · 0:${totalSec.toString().padStart(2, '0')}",
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                  color = if (preview.isViewOnce) VaultAmber else TextSecondary
-                )
-              }
-              Surface(
-                onClick = onCycleVoiceSpeed,
-                shape = RoundedCornerShape(8.dp),
-                color = ObsidianVoid.copy(alpha = 0.65f),
-                border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
-                modifier = Modifier.padding(horizontal = 4.dp)
-              ) {
-                Text(
-                  text = voiceSpeed.label,
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
+                Surface(
+                  onClick = onCycleVoiceSpeed,
+                  shape = RoundedCornerShape(8.dp),
+                  color = ObsidianVoid.copy(alpha = 0.65f),
+                  border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                  modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                  Text(
+                    text = voiceSpeed.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold),
+                    color = palette.accent,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                  )
+                }
+                Surface(
+                  onClick = onSendVoicePreview,
+                  shape = CircleShape,
                   color = palette.accent,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                )
+                  modifier = Modifier
+                    .size(44.dp)
+                    .testTag("voice_preview_send")
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send encrypted voice note", tint = ObsidianVoid, modifier = Modifier.size(20.dp))
+                  }
+                }
               }
-              Surface(
-                onClick = onSendVoicePreview,
-                shape = CircleShape,
-                color = palette.accent,
+              LazyRow(
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                  .size(44.dp)
-                  .testTag("voice_preview_send")
+                  .fillMaxWidth()
+                  .padding(bottom = 4.dp)
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send encrypted voice note", tint = ObsidianVoid, modifier = Modifier.size(20.dp))
+                items(VoiceChangerPreset.entries, key = { it.id }) { preset ->
+                  val selected = preview.voicePreset == preset
+                  Surface(
+                    onClick = { onSelectPreviewVoicePreset(preset) },
+                    shape = CircleShape,
+                    color = if (selected) palette.accent.copy(alpha = 0.24f) else ObsidianVoid.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
+                    modifier = Modifier
+                      .height(34.dp)
+                      .testTag("voice_preset_preview_${preset.id}")
+                  ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                      Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          fontFamily = JetBrainsMonoFamily,
+                          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (selected) palette.accent else TextSecondary,
+                        maxLines = 1
+                      )
+                    }
+                  }
                 }
               }
             }
@@ -2664,6 +2716,7 @@ private fun MessageBubble(
   isPlayingVoice: Boolean,
   playbackProgress: Float,
   voiceSpeed: VoiceSpeed,
+  voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
   nowMs: Long,
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   onToggleSelect: () -> Unit = {},
@@ -2680,7 +2733,8 @@ private fun MessageBubble(
   onOpenMedia: () -> Unit = {},
   onToggleVoicePlay: () -> Unit,
   onSeekVoice: (Float) -> Unit,
-  onCycleVoiceSpeed: () -> Unit
+  onCycleVoiceSpeed: () -> Unit,
+  onCycleVoicePreset: () -> Unit = {}
 ) {
   val palette = VaultTheme.palette
   val view = LocalView.current
@@ -2813,6 +2867,7 @@ private fun MessageBubble(
     )
   }
 
+  val isGradientLuxeOut = !message.isDeleted && message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE
   val bg = when {
     message.isDeleted -> palette.surface.copy(alpha = 0.45f)
     !message.isOutgoing -> when (chatTheme.bubbleStyle) {
@@ -2821,12 +2876,20 @@ private fun MessageBubble(
       ChatBubbleStyle.ORGANIC_CLOUD -> Color(0xFF182236).copy(alpha = 0.93f)
       ChatBubbleStyle.RIBBON_TAG -> Color(0xFF1B192B).copy(alpha = 0.94f)
       ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF121622)
+      ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.13f)
+      ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF161E31).copy(alpha = 0.94f)
+      ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF121824).copy(alpha = 0.88f)
+      ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F1E).copy(alpha = 0.95f)
     }
     chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.34f)
     chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF211526).copy(alpha = 0.94f)
     chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.30f)
     chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.28f)
     chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF0E1420)
+    chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.22f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.Transparent
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.26f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A1020).copy(alpha = 0.96f)
     else -> accentColor.copy(alpha = 0.28f)
   }
   val border = when {
@@ -2838,19 +2901,29 @@ private fun MessageBubble(
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.56f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> Color.White.copy(alpha = 0.32f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> accentColor.copy(alpha = 0.98f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.36f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.26f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.45f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> accentColor
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> Color.White.copy(alpha = 0.28f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF86EFAC).copy(alpha = 0.45f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> Color.White.copy(alpha = 0.22f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.44f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color.White.copy(alpha = 0.85f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.30f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.18f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.White.copy(alpha = 0.16f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF38BDF8).copy(alpha = 0.72f)
     else -> Color.White.copy(alpha = 0.14f)
   }
   val borderWidth = when {
     isSelected || isHighlighted -> 2.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> 2.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> 1.5.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> 1.6.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> 1.15.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> 1.1.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.75.dp
     else -> 1.dp
   }
   val bubbleMetaColor = TextTertiary
@@ -2921,7 +2994,10 @@ private fun MessageBubble(
         modifier = Modifier
           .then(if (bubbleShadow > 0.dp) Modifier.shadow(bubbleShadow, shape) else Modifier)
           .clip(shape)
-          .background(bg)
+          .then(
+            if (isGradientLuxeOut) Modifier.background(gradientLuxeBrush(chatTheme.bubbleAccentHex))
+            else Modifier.background(bg)
+          )
           .then(borderModifier)
           .combinedClickable(
             onClick = {
@@ -3208,10 +3284,31 @@ private fun MessageBubble(
                     activeColor = if (message.isViewOnce) VaultAmber else palette.accent,
                     onSeekFraction = onSeekVoice
                   )
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
                     Text("0:${durationSec.toString().padStart(2, '0')}", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = TextSecondary)
                     if (message.isViewOnce) {
                       Text("1× LISTEN", style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily), color = VaultAmber)
+                    }
+                    Surface(
+                      onClick = onCycleVoicePreset,
+                      shape = RoundedCornerShape(6.dp),
+                      color = if (voicePreset != VoiceChangerPreset.NORMAL) palette.accent.copy(alpha = 0.2f) else ObsidianVoid.copy(alpha = 0.55f),
+                      border = BorderStroke(0.75.dp, if (voicePreset != VoiceChangerPreset.NORMAL) palette.accent else palette.glassBorder),
+                      modifier = Modifier.testTag("voice_preset_bubble_chip_${message.id}")
+                    ) {
+                      Text(
+                        text = voicePreset.shortLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          fontFamily = JetBrainsMonoFamily,
+                          fontWeight = FontWeight.Bold
+                        ),
+                        color = if (voicePreset != VoiceChangerPreset.NORMAL) palette.accent else TextSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        maxLines = 1
+                      )
                     }
                   }
                 }

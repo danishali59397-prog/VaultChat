@@ -267,7 +267,6 @@ class FirebaseRtdbTransport(
           Log.e(TAG, "Timed out publishing users/$cleanId public key")
           false
         } else {
-          Log.d(TAG, "Published directory record for users/$cleanId (uid=${uid.take(8)}…)")
           true
         }
       } catch (e: Exception) {

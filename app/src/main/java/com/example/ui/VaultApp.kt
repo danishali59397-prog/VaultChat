@@ -38,8 +38,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.compose.ui.platform.LocalContext
 import com.example.core.media.LocalSafeMediaPicker
 import com.example.core.media.rememberRootSafeMediaPickerHost
+import com.example.core.security.ShakePanicDetector
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.PersonalVaultState
@@ -119,6 +121,7 @@ fun VaultApp(
     val playingMessageId by viewModel.playingMessageId.collectAsStateWithLifecycle()
     val playbackProgress by viewModel.playbackProgress.collectAsStateWithLifecycle()
     val voiceSpeed by viewModel.voiceSpeed.collectAsStateWithLifecycle()
+    val bubbleVoicePresetOverrides by viewModel.bubbleVoicePresetOverrides.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
 
     val shownConversations = if (isDecoySession) emptyList() else conversations
@@ -146,6 +149,19 @@ fun VaultApp(
     }
 
     val isLocked = lockState !is LockUiState.Unlocked
+    val context = LocalContext.current
+    DisposableEffect(isLocked, settings.shakeToPanicEnabled) {
+      if (!isLocked && settings.shakeToPanicEnabled) {
+        val detector = ShakePanicDetector(context) {
+          viewModel.lockVaultNow()
+        }
+        detector.start()
+        onDispose { detector.stop() }
+      } else {
+        onDispose { }
+      }
+    }
+
     val useCalculatorLock = lockState is LockUiState.Locked &&
       (settings.calculatorLockEnabled || settings.disguiseMode == AppDisguiseMode.CALCULATOR)
 
@@ -320,6 +336,7 @@ fun VaultApp(
                         onToggleAutoLock = viewModel::setAutoLockOnBackground,
                         onSelectAutoLockTimeout = viewModel::setAutoLockTimeout,
                         onToggleBiometric = viewModel::setBiometricEnabled,
+                        onToggleShakeToPanic = viewModel::setShakeToPanicEnabled,
                         onToggleSilentSoundEmojis = viewModel::setSilentSoundEmojis,
                         onUpdateVaultPin = viewModel::updateVaultPin,
                         onUpdateDuressPin = viewModel::updateDuressPin,
@@ -591,6 +608,9 @@ fun VaultApp(
                     onDiscardVoicePreview = viewModel::discardVoicePreview,
                     onCancelVoiceRecord = viewModel::cancelVoiceRecording,
                     onCycleVoiceSpeed = viewModel::cycleVoiceSpeed,
+                    bubbleVoicePresetOverrides = bubbleVoicePresetOverrides,
+                    onSelectPreviewVoicePreset = viewModel::setPreviewVoicePreset,
+                    onCycleBubbleVoicePreset = viewModel::cycleBubbleVoicePreset,
                     onToggleVoicePlay = viewModel::toggleVoicePlayback,
                     onSeekVoiceMessage = viewModel::seekActiveVoicePlayback,
                     onUpdateTimer = { timer -> viewModel.updateContactTimer(contactId, timer) },

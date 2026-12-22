@@ -51,6 +51,7 @@ import com.example.domain.model.TransportMode
 import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.domain.model.VibrationPattern
+import com.example.domain.model.VoiceChangerPreset
 import com.example.domain.model.VoiceSpeed
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
@@ -82,7 +83,8 @@ data class VoicePreviewState(
   val waveform: List<Float>,
   val isViewOnce: Boolean,
   val isPlaying: Boolean = false,
-  val progress: Float = 0f
+  val progress: Float = 0f,
+  val voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL
 ) {
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
@@ -92,6 +94,7 @@ data class VoicePreviewState(
       isViewOnce == other.isViewOnce &&
       isPlaying == other.isPlaying &&
       progress == other.progress &&
+      voicePreset == other.voicePreset &&
       waveform == other.waveform &&
       bytes.contentEquals(other.bytes)
   }
@@ -102,6 +105,7 @@ data class VoicePreviewState(
     result = 31 * result + isViewOnce.hashCode()
     result = 31 * result + isPlaying.hashCode()
     result = 31 * result + progress.hashCode()
+    result = 31 * result + voicePreset.hashCode()
     result = 31 * result + waveform.hashCode()
     result = 31 * result + bytes.contentHashCode()
     return result
@@ -1249,6 +1253,31 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private val _bubbleVoicePresetOverrides = MutableStateFlow<Map<String, VoiceChangerPreset>>(emptyMap())
+  val bubbleVoicePresetOverrides: StateFlow<Map<String, VoiceChangerPreset>> =
+    _bubbleVoicePresetOverrides.asStateFlow()
+
+  fun setShakeToPanicEnabled(enabled: Boolean) {
+    viewModelScope.launch { repository.setShakeToPanicEnabled(enabled) }
+  }
+
+  fun setPreviewVoicePreset(preset: VoiceChangerPreset) {
+    val preview = _voicePreview.value ?: return
+    _voicePreview.value = preview.copy(voicePreset = preset)
+    if (preview.isPlaying) {
+      voiceNoteManager.updateVoicePreset(preset, _voiceSpeed.value.factor)
+    }
+  }
+
+  fun cycleBubbleVoicePreset(message: ChatMessage) {
+    val current = _bubbleVoicePresetOverrides.value[message.id] ?: message.voiceChangerPreset
+    val next = current.next()
+    _bubbleVoicePresetOverrides.value = _bubbleVoicePresetOverrides.value + (message.id to next)
+    if (_playingMessageId.value == message.id) {
+      voiceNoteManager.updateVoicePreset(next, _voiceSpeed.value.factor)
+    }
+  }
+
   fun togglePreviewPlayback() {
     val preview = _voicePreview.value ?: return
     if (preview.isPlaying) {
@@ -1266,7 +1295,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       val playRes = voiceNoteManager.playDecryptedAudio(
         bytes = preview.bytes,
         speed = _voiceSpeed.value.factor,
-        startFraction = startAt
+        startFraction = startAt,
+        preset = preview.voicePreset
       ) {
         stopPlaybackProgressPolling()
         _voicePreview.value = _voicePreview.value?.copy(isPlaying = false, progress = 0f)
@@ -1300,7 +1330,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         audioBytes = preview.bytes,
         durationMs = preview.durationMs,
         waveform = preview.waveform,
-        isViewOnce = preview.isViewOnce
+        isViewOnce = preview.isViewOnce,
+        voicePreset = preview.voicePreset
       )
       if (result.isFailure) {
         preview.bytes.fill(0)
@@ -1409,9 +1440,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       val decrypted = repository.decryptMediaBytes(message)
       if (decrypted.isSuccess) {
         val bytes = decrypted.getOrThrow()
+        val chosenPreset = _bubbleVoicePresetOverrides.value[message.id] ?: message.voiceChangerPreset
         _playingMessageId.value = message.id
         _playbackProgress.value = 0f
-        val playResult = voiceNoteManager.playDecryptedAudio(bytes, _voiceSpeed.value.factor) {
+        val playResult = voiceNoteManager.playDecryptedAudio(
+          bytes = bytes,
+          speed = _voiceSpeed.value.factor,
+          startFraction = 0f,
+          preset = chosenPreset
+        ) {
           stopPlaybackProgressPolling()
           _playingMessageId.value = null
           _playbackProgress.value = 0f

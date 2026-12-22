@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -87,6 +88,8 @@ import com.example.R
 import com.example.core.media.StickerProcessor
 import com.example.domain.model.BuiltInSticker
 import com.example.domain.model.ChatMessage
+import com.example.domain.model.FunGamesCatalog
+import com.example.domain.model.MastiCard
 import com.example.domain.model.MessageType
 import com.example.domain.model.SoundEmoji
 import com.example.domain.model.StickerBorderStyle
@@ -111,15 +114,18 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Expressive Sound Emoji bar docked above the chat composer.
+ * Expressive Sound Emoji & Fun & Games mini-pack drawer docked above the chat composer.
  */
 @Composable
 fun SoundEmojiBar(
   silentModeEnabled: Boolean,
   onSelectEmoji: (SoundEmoji) -> Unit,
+  onSendMastiCard: (MastiCard) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val view = LocalView.current
+  var activeTab by remember { mutableIntStateOf(0) } // 0 Sound Emojis, 1 Fun & Games
+
   Surface(
     color = ObsidianSurface.copy(alpha = 0.96f),
     border = BorderStroke(0.5.dp, ObsidianGlassBorder),
@@ -129,16 +135,42 @@ fun SoundEmojiBar(
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 14.dp),
+          .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
       ) {
-        Text(
-          text = stringResource(R.string.sound_emoji_bar_title),
-          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-          color = VaultCyan
-        )
-        if (silentModeEnabled) {
+        Row(
+          modifier = Modifier.weight(1f),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          val tabs = listOf(0 to "Sound Emojis", 1 to "Fun & Games")
+          tabs.forEach { (idx, title) ->
+            val selected = activeTab == idx
+            Surface(
+              onClick = { activeTab = idx },
+              shape = CircleShape,
+              color = if (selected) VaultCyan.copy(alpha = 0.18f) else ObsidianSurfaceElevated.copy(alpha = 0.65f),
+              border = BorderStroke(1.dp, if (selected) VaultCyan else ObsidianGlassBorder),
+              modifier = Modifier
+                .height(36.dp)
+                .testTag(if (idx == 0) "drawer_tab_sounds" else "drawer_tab_fun_games")
+            ) {
+              Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text(
+                  text = title,
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                  ),
+                  color = if (selected) VaultCyan else TextSecondary,
+                  maxLines = 1
+                )
+              }
+            }
+          }
+        }
+        if (silentModeEnabled && activeTab == 0) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
               imageVector = Icons.Rounded.Headphones,
@@ -146,9 +178,9 @@ fun SoundEmojiBar(
               tint = VaultAmber,
               modifier = Modifier.size(12.dp)
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(3.dp))
             Text(
-              text = "HEADPHONES ONLY",
+              text = "HEADPHONES",
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
               color = VaultAmber
             )
@@ -158,37 +190,150 @@ fun SoundEmojiBar(
 
       Spacer(modifier = Modifier.height(8.dp))
 
-      LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        items(SoundEmoji.entries, key = { it.id }) { emoji ->
-          Surface(
-            onClick = {
-              view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-              onSelectEmoji(emoji)
-            },
-            shape = RoundedCornerShape(14.dp),
-            color = ObsidianSurfaceElevated.copy(alpha = 0.85f),
-            border = BorderStroke(1.dp, ObsidianGlassBorder),
-            modifier = Modifier
-              .height(54.dp)
-              .testTag("sound_emoji_${emoji.id}")
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp),
-              verticalAlignment = Alignment.CenterVertically
+      if (activeTab == 0) {
+        LazyRow(
+          contentPadding = PaddingValues(horizontal = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          items(SoundEmoji.entries, key = { it.id }) { emoji ->
+            Surface(
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSelectEmoji(emoji)
+              },
+              shape = RoundedCornerShape(14.dp),
+              color = ObsidianSurfaceElevated.copy(alpha = 0.85f),
+              border = BorderStroke(1.dp, ObsidianGlassBorder),
+              modifier = Modifier
+                .height(54.dp)
+                .testTag("sound_emoji_${emoji.id}")
             ) {
-              Text(text = emoji.glyph, fontSize = 22.sp)
-              Spacer(modifier = Modifier.width(6.dp))
-              Text(
-                text = emoji.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = TextPrimary
-              )
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(text = emoji.glyph, fontSize = 22.sp)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                  text = emoji.label,
+                  style = MaterialTheme.typography.labelLarge,
+                  color = TextPrimary
+                )
+              }
             }
           }
         }
+      } else {
+        LazyRow(
+          contentPadding = PaddingValues(horizontal = 12.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          item(key = "roll_dice") {
+            FunGameChip(
+              glyph = "🎲",
+              label = "Roll Dice",
+              sub = "1–6",
+              accent = VaultCyan,
+              testTag = "fun_roll_dice",
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSendMastiCard(FunGamesCatalog.rollDice())
+              }
+            )
+          }
+          item(key = "flip_coin") {
+            FunGameChip(
+              glyph = "🪙",
+              label = "Flip Coin",
+              sub = "Heads/Tails",
+              accent = VaultAmber,
+              testTag = "fun_flip_coin",
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSendMastiCard(FunGamesCatalog.flipCoin())
+              }
+            )
+          }
+          item(key = "truth") {
+            FunGameChip(
+              glyph = "🤫",
+              label = "Truth",
+              sub = "${FunGamesCatalog.truthPrompts.size} prompts",
+              accent = VaultEmerald,
+              testTag = "fun_truth",
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSendMastiCard(FunGamesCatalog.randomTruth())
+              }
+            )
+          }
+          item(key = "dare") {
+            FunGameChip(
+              glyph = "⚡",
+              label = "Dare",
+              sub = "${FunGamesCatalog.darePrompts.size} dares",
+              accent = VaultAmber,
+              testTag = "fun_dare",
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSendMastiCard(FunGamesCatalog.randomDare())
+              }
+            )
+          }
+          item(key = "truth_or_dare") {
+            FunGameChip(
+              glyph = "🎭",
+              label = "Truth or Dare",
+              sub = "${FunGamesCatalog.truthOrDarePrompts.size} cards",
+              accent = VaultCyan,
+              testTag = "fun_random_tod",
+              onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                onSendMastiCard(FunGamesCatalog.randomTruthOrDare())
+              }
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun FunGameChip(
+  glyph: String,
+  label: String,
+  sub: String,
+  accent: Color,
+  testTag: String,
+  onClick: () -> Unit
+) {
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(14.dp),
+    color = ObsidianSurfaceElevated.copy(alpha = 0.88f),
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .height(54.dp)
+      .testTag(testTag)
+  ) {
+    Row(
+      modifier = Modifier.padding(horizontal = 12.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(text = glyph, fontSize = 22.sp)
+      Spacer(modifier = Modifier.width(8.dp))
+      Column {
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelLarge,
+          color = TextPrimary
+        )
+        Text(
+          text = sub,
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          color = accent
+        )
       }
     }
   }

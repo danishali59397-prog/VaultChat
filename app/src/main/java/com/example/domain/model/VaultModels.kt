@@ -297,6 +297,60 @@ enum class StatusPrivacyMode(
   }
 }
 
+enum class VoiceChangerPreset(
+  val id: String,
+  val label: String,
+  val shortLabel: String,
+  val pitch: Float,
+  val speed: Float,
+  val hasTremor: Boolean,
+  val eqBandsDb: IntArray
+) {
+  NORMAL("normal", "Normal", "Normal", 1.0f, 1.0f, false, intArrayOf(0, 0, 0, 0, 0)),
+  GIRL("girl", "Girl (Larki)", "Girl", 1.32f, 1.0f, false, intArrayOf(-6, -2, 2, 5, 4)),
+  WOMAN("woman", "Woman", "Woman", 1.18f, 1.0f, false, intArrayOf(-4, -1, 2, 4, 3)),
+  OLD_MAN("old_man", "Old Man", "Old Man", 0.82f, 0.94f, true, intArrayOf(4, 3, 1, -3, -5)),
+  OLD_WOMAN("old_woman", "Old Woman", "Old Woman", 1.12f, 0.94f, true, intArrayOf(-3, 4, 3, -2, -4)),
+  CHIPMUNK("chipmunk", "Funny Chipmunk", "Chipmunk", 1.6f, 1.05f, false, intArrayOf(-8, -3, 2, 6, 5)),
+  DEEP_BASS("deep_bass", "Deep Bass", "Bass", 0.7f, 0.96f, false, intArrayOf(8, 5, 0, -2, -3));
+
+  fun next(): VoiceChangerPreset {
+    val all = entries
+    return all[(ordinal + 1) % all.size]
+  }
+
+  companion object {
+    private const val PREFIX = "vp:"
+
+    fun fromId(id: String?): VoiceChangerPreset =
+      entries.firstOrNull { it.id == id } ?: NORMAL
+
+    fun packWaveform(waveform: List<Float>, preset: VoiceChangerPreset): String {
+      val floats = waveform
+        .takeLast(28)
+        .joinToString(",") { "%.2f".format(it.coerceIn(0.08f, 1.0f)) }
+      return if (preset == NORMAL) floats else "$PREFIX${preset.id}|$floats"
+    }
+
+    fun unpackPreset(raw: String?): VoiceChangerPreset {
+      if (raw.isNullOrBlank() || !raw.startsWith(PREFIX)) return NORMAL
+      val barIdx = raw.indexOf('|')
+      if (barIdx <= PREFIX.length) return NORMAL
+      return fromId(raw.substring(PREFIX.length, barIdx))
+    }
+
+    fun unpackWaveform(raw: String?): List<Float> {
+      if (raw.isNullOrBlank()) return emptyList()
+      val numericPart = if (raw.startsWith(PREFIX)) {
+        raw.substringAfter('|', missingDelimiterValue = "")
+      } else raw
+      return numericPart
+        .split(",")
+        .mapNotNull { it.trim().toFloatOrNull() }
+    }
+  }
+}
+
 @Immutable
 data class ChatMessage(
   val id: String,
@@ -317,6 +371,7 @@ data class ChatMessage(
   val soundEmojiId: String? = null,
   val stickerId: String? = null,
   val waveformSamples: List<Float> = emptyList(),
+  val voiceChangerPreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
   val replyToMessageId: String? = null,
   val replyPreviewText: String? = null,
   val reactions: List<String> = emptyList(),

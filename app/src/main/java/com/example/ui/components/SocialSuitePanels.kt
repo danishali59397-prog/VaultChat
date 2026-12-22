@@ -249,6 +249,10 @@ fun ChatWallpaperThemeDialog(
               ChatBubbleStyle.ORGANIC_CLOUD -> Color(0xFF182236).copy(alpha = 0.93f)
               ChatBubbleStyle.RIBBON_TAG -> Color(0xFF1B192B).copy(alpha = 0.94f)
               ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF121622)
+              ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.14f)
+              ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF161E31).copy(alpha = 0.94f)
+              ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF121824).copy(alpha = 0.88f)
+              ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F1E).copy(alpha = 0.95f)
             }
             val inBorder = when (bubbleStyle) {
               ChatBubbleStyle.BOLD_CARD -> BorderStroke(1.5.dp, Color.White.copy(alpha = 0.30f))
@@ -256,6 +260,10 @@ fun ChatWallpaperThemeDialog(
               ChatBubbleStyle.ORGANIC_CLOUD -> BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
               ChatBubbleStyle.RIBBON_TAG -> BorderStroke(1.dp, previewAccent.copy(alpha = 0.42f))
               ChatBubbleStyle.COMIC_SKETCH -> BorderStroke(2.dp, Color.White.copy(alpha = 0.82f))
+              ChatBubbleStyle.GLASSMORPHIC -> BorderStroke(1.dp, Color.White.copy(alpha = 0.32f))
+              ChatBubbleStyle.GRADIENT_LUXE -> BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+              ChatBubbleStyle.MINIMAL_PILL -> BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
+              ChatBubbleStyle.NEON_EDGE -> BorderStroke(1.5.dp, Color(0xFF38BDF8).copy(alpha = 0.72f))
             }
             Box(
               modifier = Modifier
@@ -277,19 +285,24 @@ fun ChatWallpaperThemeDialog(
                   fontWeight = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD || bubbleStyle == ChatBubbleStyle.COMIC_SKETCH) FontWeight.SemiBold else FontWeight.Medium,
                   color = Color(0xFFFFFFFF),
                   modifier = Modifier.padding(
-                    horizontal = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 13.dp else 11.dp,
+                    horizontal = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG || bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) 13.dp else 11.dp,
                     vertical = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 8.dp else 6.dp
                   )
                 )
               }
             }
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+              val isLuxe = bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE
               val outFill = when (bubbleStyle) {
                 ChatBubbleStyle.BOLD_CARD -> previewAccent.copy(alpha = 0.34f)
                 ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF1F1624).copy(alpha = 0.94f)
                 ChatBubbleStyle.ORGANIC_CLOUD -> previewAccent.copy(alpha = 0.30f)
                 ChatBubbleStyle.RIBBON_TAG -> previewAccent.copy(alpha = 0.28f)
                 ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF0E1420)
+                ChatBubbleStyle.GLASSMORPHIC -> previewAccent.copy(alpha = 0.22f)
+                ChatBubbleStyle.GRADIENT_LUXE -> Color.Transparent
+                ChatBubbleStyle.MINIMAL_PILL -> previewAccent.copy(alpha = 0.26f)
+                ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A1020).copy(alpha = 0.96f)
               }
               val outBorder = when (bubbleStyle) {
                 ChatBubbleStyle.BOLD_CARD -> BorderStroke(1.5.dp, previewAccent.copy(alpha = 0.9f))
@@ -297,6 +310,10 @@ fun ChatWallpaperThemeDialog(
                 ChatBubbleStyle.ORGANIC_CLOUD -> BorderStroke(1.1.dp, previewAccent.copy(alpha = 0.55f))
                 ChatBubbleStyle.RIBBON_TAG -> BorderStroke(1.dp, Color.White.copy(alpha = 0.32f))
                 ChatBubbleStyle.COMIC_SKETCH -> BorderStroke(2.dp, previewAccent)
+                ChatBubbleStyle.GLASSMORPHIC -> BorderStroke(1.dp, Color.White.copy(alpha = 0.38f))
+                ChatBubbleStyle.GRADIENT_LUXE -> BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                ChatBubbleStyle.MINIMAL_PILL -> BorderStroke(0.75.dp, previewAccent.copy(alpha = 0.45f))
+                ChatBubbleStyle.NEON_EDGE -> BorderStroke(1.6.dp, previewAccent)
               }
               Box(
                 modifier = Modifier
@@ -312,16 +329,20 @@ fun ChatWallpaperThemeDialog(
                   border = outBorder,
                   shadowElevation = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD) 3.dp else 0.dp
                 ) {
-                  Text(
-                    "${wallpaper.label} · ${bubbleStyle.label}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color(0xFFFFFFFF),
-                    fontWeight = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD || bubbleStyle == ChatBubbleStyle.COMIC_SKETCH) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(
-                      horizontal = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 13.dp else 11.dp,
-                      vertical = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 8.dp else 6.dp
+                  Box(
+                    modifier = if (isLuxe) Modifier.background(gradientLuxeBrush(accentHex)) else Modifier
+                  ) {
+                    Text(
+                      "${wallpaper.label} · ${bubbleStyle.label}",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = Color(0xFFFFFFFF),
+                      fontWeight = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD || bubbleStyle == ChatBubbleStyle.COMIC_SKETCH) FontWeight.SemiBold else FontWeight.Medium,
+                      modifier = Modifier.padding(
+                        horizontal = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG || bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) 13.dp else 11.dp,
+                        vertical = if (bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 8.dp else 6.dp
+                      )
                     )
-                  )
+                  }
                 }
               }
             }
@@ -463,6 +484,9 @@ fun ChatWallpaperThemeDialog(
                     )
                   }
                 }
+              }
+              if (rowItems.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
               }
             }
           }

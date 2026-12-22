@@ -66,6 +66,7 @@ data class VaultSecuritySettings(
   val sendOriginalImages: Boolean = false,
   val maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB,
   val appLockEnabled: Boolean = true,
+  val shakeToPanicEnabled: Boolean = false,
   val turnUrl: String = "",
   val turnUsername: String = "",
   val turnCredential: String = ""
@@ -125,6 +126,7 @@ class VaultPreferences(
     val MY_ECDH_PRIV_ENC = stringPreferencesKey("my_ecdh_priv_enc")
     val MY_ECDH_PUB_B64 = stringPreferencesKey("my_ecdh_pub_b64")
     val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+    val SHAKE_TO_PANIC = booleanPreferencesKey("shake_to_panic")
     val TURN_URL = stringPreferencesKey("turn_url")
     val TURN_USERNAME = stringPreferencesKey("turn_username")
     val TURN_CREDENTIAL_ENC = stringPreferencesKey("turn_credential_enc")
@@ -169,6 +171,7 @@ class VaultPreferences(
       sendOriginalImages = prefs[Keys.SEND_ORIGINAL_IMAGES] ?: false,
       maxMediaLimit = MediaSizeLimit.fromMb(prefs[Keys.MAX_MEDIA_LIMIT_MB]),
       appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: true,
+      shakeToPanicEnabled = prefs[Keys.SHAKE_TO_PANIC] ?: false,
       turnUrl = prefs[Keys.TURN_URL].orEmpty(),
       turnUsername = prefs[Keys.TURN_USERNAME].orEmpty(),
       turnCredential = prefs[Keys.TURN_CREDENTIAL_ENC]?.let { enc ->
@@ -396,6 +399,10 @@ class VaultPreferences(
 
   suspend fun setAppLockEnabled(enabled: Boolean) {
     context.vaultDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+  }
+
+  suspend fun setShakeToPanicEnabled(enabled: Boolean) {
+    context.vaultDataStore.edit { it[Keys.SHAKE_TO_PANIC] = enabled }
   }
 
   suspend fun setTurnConfig(url: String, username: String, credential: String) {

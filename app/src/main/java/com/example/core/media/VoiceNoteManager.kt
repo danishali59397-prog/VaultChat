@@ -4,12 +4,21 @@ import android.content.Context
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.PlaybackParams
+import android.media.audiofx.Equalizer
 import android.os.Build
+import com.example.domain.model.VoiceChangerPreset
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.SecureRandom
+import kotlin.math.sin
 
 /**
  * Handles local voice-note capture with live amplitude polling, variable playback speed (1x/1.5x/2x),
@@ -26,6 +35,10 @@ class VoiceNoteManager(private val context: Context) {
     private set
 
   private var mediaPlayer: MediaPlayer? = null
+  private var equalizer: Equalizer? = null
+  private var tremorJob: Job? = null
+  private val fxScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private var activePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL
   private var playbackTempFile: File? = null
 
   fun startRecording(): Result<Unit> = runCatching {
@@ -138,10 +151,12 @@ class VoiceNoteManager(private val context: Context) {
     bytes: ByteArray,
     speed: Float = 1.0f,
     startFraction: Float = 0f,
+    preset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
     onCompleted: () -> Unit
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       stopPlayback()
+      activePreset = preset
       val temp = File(context.cacheDir, "vc_play_${System.nanoTime()}.m4a")
       FileOutputStream(temp).use { it.write(bytes) }
       playbackTempFile = temp
@@ -163,13 +178,75 @@ class VoiceNoteManager(private val context: Context) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
           runCatching {
-            playbackParams = PlaybackParams().setSpeed(speed.coerceIn(0.5f, 2.5f))
+            val effectiveSpeed = (speed * preset.speed).coerceIn(0.5f, 2.5f)
+            val effectivePitch = preset.pitch.coerceIn(0.5f, 2.0f)
+            playbackParams = PlaybackParams()
+              .setSpeed(effectiveSpeed)
+              .setPitch(effectivePitch)
           }
         }
         start()
       }
       mediaPlayer = player
+      applyEqualizerPreset(player, preset)
+      startOrStopTremor(player, preset)
     }
+  }
+
+  private fun applyEqualizerPreset(player: MediaPlayer, preset: VoiceChangerPreset) {
+    runCatching {
+      equalizer?.release()
+      equalizer = null
+      if (preset == VoiceChangerPreset.NORMAL) return@runCatching
+      val eq = Equalizer(0, player.audioSessionId).apply {
+        val bands = numberOfBands.toInt()
+        val minLevel = bandLevelRange[0].toInt()
+        val maxLevel = bandLevelRange[1].toInt()
+        val curve = preset.eqBandsDb
+        for (i in 0 until bands) {
+          val curveIdx = if (bands <= 1) 0 else (i * (curve.size - 1)) / (bands - 1)
+          val targetMb = (curve[curveIdx] * 100).coerceIn(minLevel, maxLevel)
+          setBandLevel(i.toShort(), targetMb.toShort())
+        }
+        enabled = true
+      }
+      equalizer = eq
+    }
+  }
+
+  private fun startOrStopTremor(player: MediaPlayer, preset: VoiceChangerPreset) {
+    tremorJob?.cancel()
+    tremorJob = null
+    if (!preset.hasTremor) {
+      runCatching { player.setVolume(1.0f, 1.0f) }
+      return
+    }
+    tremorJob = fxScope.launch {
+      var phase = 0.0
+      while (isActive) {
+        val target = mediaPlayer ?: break
+        val vol = (0.91f + 0.09f * sin(phase).toFloat()).coerceIn(0.78f, 1.0f)
+        runCatching { target.setVolume(vol, vol) }.onFailure { break }
+        phase += 0.72
+        delay(28L)
+      }
+    }
+  }
+
+  fun updateVoicePreset(preset: VoiceChangerPreset, baseSpeed: Float) {
+    activePreset = preset
+    val player = mediaPlayer ?: return
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      runCatching {
+        val effectiveSpeed = (baseSpeed * preset.speed).coerceIn(0.5f, 2.5f)
+        val effectivePitch = preset.pitch.coerceIn(0.5f, 2.0f)
+        player.playbackParams = player.playbackParams
+          .setSpeed(effectiveSpeed)
+          .setPitch(effectivePitch)
+      }
+    }
+    applyEqualizerPreset(player, preset)
+    startOrStopTremor(player, preset)
   }
 
   fun getPlaybackProgress(): Float {
@@ -200,13 +277,23 @@ class VoiceNoteManager(private val context: Context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
       runCatching {
         if (player.isPlaying) {
-          player.playbackParams = player.playbackParams.setSpeed(speed.coerceIn(0.5f, 2.5f))
+          val effectiveSpeed = (speed * activePreset.speed).coerceIn(0.5f, 2.5f)
+          val effectivePitch = activePreset.pitch.coerceIn(0.5f, 2.0f)
+          player.playbackParams = player.playbackParams
+            .setSpeed(effectiveSpeed)
+            .setPitch(effectivePitch)
         }
       }
     }
   }
 
   fun stopPlayback() {
+    tremorJob?.cancel()
+    tremorJob = null
+    runCatching { equalizer?.enabled = false }
+    runCatching { equalizer?.release() }
+    equalizer = null
+    activePreset = VoiceChangerPreset.NORMAL
     runCatching { mediaPlayer?.stop() }
     runCatching { mediaPlayer?.release() }
     mediaPlayer = null

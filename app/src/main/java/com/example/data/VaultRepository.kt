@@ -61,6 +61,7 @@ import com.example.domain.model.VaultContact
 import com.example.domain.model.VaultStatusUpdate
 import com.example.domain.model.VaultStickerCatalog
 import com.example.domain.model.VibrationPattern
+import com.example.domain.model.VoiceChangerPreset
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
@@ -1422,15 +1423,14 @@ class VaultRepository(
     audioBytes: ByteArray,
     durationMs: Long,
     waveform: List<Float>,
-    isViewOnce: Boolean
+    isViewOnce: Boolean,
+    voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
       val blobName = mediaStore.saveEncryptedBytes(audioBytes, aadForMessage(messageId))
       audioBytes.fill(0)
-      val packedWaveform = waveform
-        .takeLast(28)
-        .joinToString(",") { "%.2f".format(it.coerceIn(0.08f, 1.0f)) }
+      val packedWaveform = VoiceChangerPreset.packWaveform(waveform, voicePreset)
       val caption = if (isViewOnce) "One-time voice note" else "Encrypted voice note"
       persistAndDispatch(
         contactId = contactId,
@@ -2175,6 +2175,7 @@ class VaultRepository(
   suspend fun setSendOriginalImages(enabled: Boolean) = preferences.setSendOriginalImages(enabled)
   suspend fun setMaxMediaLimit(limit: MediaSizeLimit) = preferences.setMaxMediaLimit(limit)
   suspend fun setAppLockEnabled(enabled: Boolean) = preferences.setAppLockEnabled(enabled)
+  suspend fun setShakeToPanicEnabled(enabled: Boolean) = preferences.setShakeToPanicEnabled(enabled)
   suspend fun saveTurnConfig(url: String, username: String, credential: String) {
     preferences.setTurnConfig(url, username, credential)
     webRtcP2pManager.updateTurnConfig(TurnServerConfig(url, username, credential))
@@ -2375,10 +2376,8 @@ class VaultRepository(
   }
 
   private fun decryptMessage(entity: MessageEntity): ChatMessage {
-    val waveform = entity.waveformSamples
-      ?.split(",")
-      ?.mapNotNull { it.toFloatOrNull() }
-      .orEmpty()
+    val waveform = VoiceChangerPreset.unpackWaveform(entity.waveformSamples)
+    val voicePreset = VoiceChangerPreset.unpackPreset(entity.waveformSamples)
     val replyPreview = entity.replyPreviewEncrypted?.let {
       cryptoEngine.decryptText(it, aadForReply(entity.id)).getOrNull()
     }
@@ -2405,6 +2404,7 @@ class VaultRepository(
       soundEmojiId = entity.soundEmojiId,
       stickerId = entity.stickerId,
       waveformSamples = waveform,
+      voiceChangerPreset = voicePreset,
       replyToMessageId = entity.replyToMessageId,
       replyPreviewText = replyPreview,
       reactions = reactionList,

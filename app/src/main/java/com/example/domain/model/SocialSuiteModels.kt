@@ -10,18 +10,30 @@ enum class ChatWallpaperPreset(
   val secondaryHex: Long,
   val patternType: String
 ) {
-  MOONLIT_NIGHT("moonlit_night", "Moonlit Night Sky", 0xFF060B1E, 0xFF1A2854, "moonlit_night"),
+  MOONLIT_NIGHT("moonlit_night", "Moonlit Mountain Sky", 0xFF060B1E, 0xFF1A2854, "moonlit_night"),
   FLORAL_BOTANICAL("floral_botanical", "Floral Dark Botanical", 0xFF0B1412, 0xFF131D1B, "floral_botanical"),
-  RAINY_NEON_CITY("rainy_neon_city", "Rainy Neon City", 0xFF070917, 0xFF1D1536, "rainy_neon_city"),
-  CUTE_DOODLE_ART("cute_doodle_art", "Cute Doodle Art", 0xFF141826, 0xFF1C2135, "cute_doodle_art"),
+  RAINY_NEON_CITY("rainy_neon_city", "Rainy Neon Skyline", 0xFF070917, 0xFF1D1536, "rainy_neon_city"),
+  CUTE_DOODLE_ART("cute_doodle_art", "Cute Cozy Doodles", 0xFF141826, 0xFF1C2135, "cute_doodle_art"),
+  GOLDEN_DESERT_DUSK("golden_desert_dusk", "Golden Desert Dusk", 0xFF281226, 0xFFD97706, "golden_desert_dusk"),
+  AURORA_GLASS("aurora_glass", "Aurora Glass", 0xFF05131E, 0xFF0D3B46, "aurora_glass"),
+  OBSIDIAN_SLATE("obsidian_slate", "Obsidian Slate", 0xFF0B0E14, 0xFF1A2230, "obsidian_slate"),
+  CUTE_PASTEL_HEARTS("pastel_hearts", "Pastel Hearts", 0xFF1E1020, 0xFF3A1A32, "pastel_hearts"),
+  CYBER_NEON("cyber_neon", "Cyber Neon Grid", 0xFF050A18, 0xFF16133B, "cyber_neon"),
+  SUNSET_CORAL("sunset_coral", "Sunset Coral", 0xFF1B0F1A, 0xFF5A2538, "sunset_coral"),
   GALLERY_PHOTO("gallery", "Custom Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
 
   companion object {
     fun fromId(id: String?): ChatWallpaperPreset = when (id) {
-      "moonlit_night", "aurora_glass", "aurora", "emerald", "obsidian_slate", "default", "carbon", "amoled", "cyber", "sunset_coral", "sunset" -> MOONLIT_NIGHT
-      "floral_botanical", "pastel_hearts", "rose" -> FLORAL_BOTANICAL
-      "rainy_neon_city", "cyber_neon", "cyber_teal", "teal_dots", "ocean" -> RAINY_NEON_CITY
-      "cute_doodle_art", "doodle_emoji", "starlight", "nebula_violet" -> CUTE_DOODLE_ART
+      "moonlit_night", "starlight" -> MOONLIT_NIGHT
+      "floral_botanical", "rose" -> FLORAL_BOTANICAL
+      "rainy_neon_city", "cyber_teal", "teal_dots", "ocean" -> RAINY_NEON_CITY
+      "cute_doodle_art", "doodle_emoji", "nebula_violet" -> CUTE_DOODLE_ART
+      "golden_desert_dusk", "desert" -> GOLDEN_DESERT_DUSK
+      "aurora_glass", "aurora", "emerald" -> AURORA_GLASS
+      "obsidian_slate", "default", "carbon", "amoled" -> OBSIDIAN_SLATE
+      "pastel_hearts" -> CUTE_PASTEL_HEARTS
+      "cyber_neon", "cyber" -> CYBER_NEON
+      "sunset_coral", "sunset" -> SUNSET_CORAL
       "gallery" -> GALLERY_PHOTO
       else -> MOONLIT_NIGHT
     }
@@ -30,18 +42,26 @@ enum class ChatWallpaperPreset(
 
 enum class ChatBubbleStyle(val id: String, val label: String, val cornerDp: Int) {
   BOLD_CARD("bold_card", "Bold Card", 14),
-  FLORAL_ACCENT("floral_accent", "Floral Accent", 18),
+  FLORAL_ACCENT("floral_accent", "Floral Corner", 18),
   ORGANIC_CLOUD("organic_cloud", "Organic Cloud", 22),
-  RIBBON_TAG("ribbon_tag", "Ribbon Tag", 14),
-  COMIC_SKETCH("comic_sketch", "Comic Sketch", 10);
+  RIBBON_TAG("ribbon_tag", "Stitched Ribbon", 14),
+  COMIC_SKETCH("comic_sketch", "Comic Pop", 10),
+  GLASSMORPHIC("glassmorphic", "Glassmorphic", 16),
+  GRADIENT_LUXE("gradient_luxe", "Gradient Luxe", 18),
+  MINIMAL_PILL("minimal_pill", "Minimal Pill", 24),
+  NEON_EDGE("neon_edge", "Neon Edge", 14);
 
   companion object {
     fun fromId(id: String?): ChatBubbleStyle = when (id) {
       "bold_card", "flat" -> BOLD_CARD
-      "floral_accent", "gradient_luxe", "classic", "cozy" -> FLORAL_ACCENT
-      "organic_cloud", "minimal_pill", "pill" -> ORGANIC_CLOUD
-      "ribbon_tag", "glassmorphic", "glass" -> RIBBON_TAG
-      "comic_sketch", "neon_edge", "neon" -> COMIC_SKETCH
+      "floral_accent", "classic", "cozy" -> FLORAL_ACCENT
+      "organic_cloud" -> ORGANIC_CLOUD
+      "ribbon_tag" -> RIBBON_TAG
+      "comic_sketch" -> COMIC_SKETCH
+      "glassmorphic", "glass" -> GLASSMORPHIC
+      "gradient_luxe" -> GRADIENT_LUXE
+      "minimal_pill", "pill" -> MINIMAL_PILL
+      "neon_edge", "neon" -> NEON_EDGE
       else -> BOLD_CARD
     }
   }
@@ -192,6 +212,89 @@ object MastiDeckCatalog {
     val pool = byCategory(category).filter { it.id != excludeId }.ifEmpty { byCategory(category) }
     return pool.random()
   }
+}
+
+object FunGamesCatalog {
+  private val diceFaces = listOf("⚀", "⚁", "⚂", "⚃", "⚄", "⚅")
+
+  fun rollDice(): MastiCard {
+    val value = (1..6).random()
+    val face = diceFaces[value - 1]
+    return MastiCard(
+      id = "dice_${System.nanoTime()}",
+      category = MastiCategory.TRUTH_DARE,
+      badge = "DICE ROLL",
+      text = "$face  Rolled a $value!"
+    )
+  }
+
+  fun flipCoin(): MastiCard {
+    val isHeads = kotlin.random.Random.nextBoolean()
+    val label = if (isHeads) "HEADS" else "TAILS"
+    val glyph = if (isHeads) "🪙" else "✨"
+    return MastiCard(
+      id = "coin_${System.nanoTime()}",
+      category = MastiCategory.TRUTH_DARE,
+      badge = "COIN FLIP",
+      text = "$glyph  It landed on $label!"
+    )
+  }
+
+  val truthPrompts: List<MastiCard> = listOf(
+    MastiCard("gt1", MastiCategory.TRUTH_DARE, "TRUTH", "What is the funniest dream you still remember?"),
+    MastiCard("gt2", MastiCategory.TRUTH_DARE, "TRUTH", "What song do you secretly sing out loud when nobody is around?"),
+    MastiCard("gt3", MastiCategory.TRUTH_DARE, "TRUTH", "What is the most harmless white lie you told this week?"),
+    MastiCard("gt4", MastiCategory.TRUTH_DARE, "TRUTH", "Which movie or show can you rewatch forever without getting bored?"),
+    MastiCard("gt5", MastiCategory.TRUTH_DARE, "TRUTH", "What is your weirdest comfort food combination?"),
+    MastiCard("gt6", MastiCategory.TRUTH_DARE, "TRUTH", "What is one small habit you wish you could quit instantly?"),
+    MastiCard("gt7", MastiCategory.TRUTH_DARE, "TRUTH", "What was the last thing that made you laugh until your stomach hurt?"),
+    MastiCard("gt8", MastiCategory.TRUTH_DARE, "TRUTH", "Who in our circle takes the longest to reply to messages?"),
+    MastiCard("gt9", MastiCategory.TRUTH_DARE, "TRUTH", "What is the most random fact sitting in your head right now?"),
+    MastiCard("gt10", MastiCategory.TRUTH_DARE, "TRUTH", "If you could relive one single day from last year, which would it be?"),
+    MastiCard("gt11", MastiCategory.TRUTH_DARE, "TRUTH", "What is the first app you open every morning?"),
+    MastiCard("gt12", MastiCategory.TRUTH_DARE, "TRUTH", "What was your funniest childhood misunderstanding?"),
+    MastiCard("gt13", MastiCategory.TRUTH_DARE, "TRUTH", "Do you talk to yourself when solving tricky problems?"),
+    MastiCard("gt14", MastiCategory.TRUTH_DARE, "TRUTH", "What is one talent you secretly wish you had?"),
+    MastiCard("gt15", MastiCategory.TRUTH_DARE, "TRUTH", "What is the longest you have gone without checking your phone?"),
+    MastiCard("gt16", MastiCategory.TRUTH_DARE, "TRUTH", "Which emoji do you overuse way too much?"),
+    MastiCard("gt17", MastiCategory.TRUTH_DARE, "TRUTH", "What is your most unpopular snack opinion?"),
+    MastiCard("gt18", MastiCategory.TRUTH_DARE, "TRUTH", "If you won a free weekend flight right now, where are you going?"),
+    MastiCard("gt19", MastiCategory.TRUTH_DARE, "TRUTH", "What was the last compliment that made your whole day?"),
+    MastiCard("gt20", MastiCategory.TRUTH_DARE, "TRUTH", "What is the silliest thing that ever scared you?"),
+    MastiCard("gt21", MastiCategory.TRUTH_DARE, "TRUTH", "Have you ever laughed at a joke you completely didn't understand?"),
+    MastiCard("gt22", MastiCategory.TRUTH_DARE, "TRUTH", "What is your guilty-pleasure late-night snack?")
+  )
+
+  val darePrompts: List<MastiCard> = listOf(
+    MastiCard("gd1", MastiCategory.TRUTH_DARE, "DARE", "Send a 5-second voice note using the Funny Chipmunk voice!"),
+    MastiCard("gd2", MastiCategory.TRUTH_DARE, "DARE", "Describe your current mood using ONLY 4 emojis!"),
+    MastiCard("gd3", MastiCategory.TRUTH_DARE, "DARE", "Send the funniest nickname you can invent for me right now!"),
+    MastiCard("gd4", MastiCategory.TRUTH_DARE, "DARE", "Record a dramatic movie-trailer line in Deep Bass voice!"),
+    MastiCard("gd5", MastiCategory.TRUTH_DARE, "DARE", "Type a 1-sentence poem about chai or coffee without pausing!"),
+    MastiCard("gd6", MastiCategory.TRUTH_DARE, "DARE", "Send a voice note pretending to be an excited sports commentator!"),
+    MastiCard("gd7", MastiCategory.TRUTH_DARE, "DARE", "Text your next 3 messages in all rhyming words!"),
+    MastiCard("gd8", MastiCategory.TRUTH_DARE, "DARE", "Tell me your current battery % and the last photo you saved!"),
+    MastiCard("gd9", MastiCategory.TRUTH_DARE, "DARE", "Send a voice note greeting me like a wise old storyteller!"),
+    MastiCard("gd10", MastiCategory.TRUTH_DARE, "DARE", "Send the most chaotic sticker or sound emoji you have!"),
+    MastiCard("gd11", MastiCategory.TRUTH_DARE, "DARE", "Compliment yourself in 3 completely over-the-top words!"),
+    MastiCard("gd12", MastiCategory.TRUTH_DARE, "DARE", "Write a fake breaking-news headline about your day today!"),
+    MastiCard("gd13", MastiCategory.TRUTH_DARE, "DARE", "Send a voice note humming your favorite catchy tune for 4 seconds!"),
+    MastiCard("gd14", MastiCategory.TRUTH_DARE, "DARE", "Switch your chat message style to a surprise new theme for 5 minutes!"),
+    MastiCard("gd15", MastiCategory.TRUTH_DARE, "DARE", "Share a secret scratch note containing a funny dare for me!"),
+    MastiCard("gd16", MastiCategory.TRUTH_DARE, "DARE", "Rate your day from 1 to 10 using a totally random object!"),
+    MastiCard("gd17", MastiCategory.TRUTH_DARE, "DARE", "Send a 3-word pep talk like a coach at halftime!"),
+    MastiCard("gd18", MastiCategory.TRUTH_DARE, "DARE", "Type your next message using only your non-dominant thumb!"),
+    MastiCard("gd19", MastiCategory.TRUTH_DARE, "DARE", "Pitch a hilarious imaginary invention in one sentence!"),
+    MastiCard("gd20", MastiCategory.TRUTH_DARE, "DARE", "Send a voice note announcing the weather from your room right now!"),
+    MastiCard("gd21", MastiCategory.TRUTH_DARE, "DARE", "Invent a superhero name based on the last thing you ate!"),
+    MastiCard("gd22", MastiCategory.TRUTH_DARE, "DARE", "Drop a rapid-fire 'This or That' poll for us to vote on!")
+  )
+
+  val truthOrDarePrompts: List<MastiCard> = truthPrompts + darePrompts
+
+  fun randomTruth(): MastiCard = truthPrompts.random()
+  fun randomDare(): MastiCard = darePrompts.random()
+  fun randomTruthOrDare(): MastiCard = truthOrDarePrompts.random()
 }
 
 @Immutable

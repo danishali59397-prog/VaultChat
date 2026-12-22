@@ -217,7 +217,6 @@ class WebRtcP2pManager(
       username = config.username.trim(),
       credential = config.credential.trim()
     )
-    Log.d(TAG, "TURN config updated (configured=${turnConfig.isConfigured})")
   }
 
   private fun buildIceServers(): List<PeerConnection.IceServer> {
@@ -432,7 +431,6 @@ class WebRtcP2pManager(
       override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
       override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-        Log.d(TAG, "ICE state [$peerVaultId] -> $newState")
         when (newState) {
           PeerConnection.IceConnectionState.CONNECTED,
           PeerConnection.IceConnectionState.COMPLETED -> {
@@ -569,7 +567,6 @@ class WebRtcP2pManager(
     iceRestartJobs.remove(peerVaultId)?.cancel()
     setPeerState(peerVaultId, PeerP2pState.CONNECTING)
     val backoffMs = if (attempt == 1) 800L else 1_800L
-    Log.d(TAG, "Scheduling ICE restart #$attempt for $peerVaultId in ${backoffMs}ms")
     iceRestartJobs[peerVaultId] = scope.launch {
       delay(backoffMs)
       if (sessions[peerVaultId] !== session || isDirectOpen(peerVaultId)) return@launch

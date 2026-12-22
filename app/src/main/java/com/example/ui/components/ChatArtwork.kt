@@ -85,6 +85,14 @@ private val sceneDoodles by lazy {
   }
 }
 
+private val scenePastelHearts by lazy {
+  val rng = Random(707)
+  List(22) { idx ->
+    Triple(rng.nextFloat() * 0.9f + 0.05f, rng.nextFloat() * 0.9f + 0.05f, 10f + rng.nextFloat() * 14f) to
+      ((idx % 3) to ((rng.nextFloat() - 0.5f) * 28f))
+  }
+}
+
 private val uiAccentPath = Path()
 private val uiStitchDashEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 7f), 0f)
 
@@ -107,6 +115,12 @@ fun ChatWallpaperSceneCanvas(
       ChatWallpaperPreset.FLORAL_BOTANICAL -> drawFloralBotanicalScene(reusablePath, isThumbnail)
       ChatWallpaperPreset.RAINY_NEON_CITY -> drawRainyNeonCityScene(sceneSkylineBack, sceneSkylineFront, sceneRaindrops, isThumbnail)
       ChatWallpaperPreset.CUTE_DOODLE_ART -> drawCuteDoodleArtScene(sceneDoodles, reusablePath, isThumbnail)
+      ChatWallpaperPreset.GOLDEN_DESERT_DUSK -> drawGoldenDesertDuskScene(sceneStars, reusablePath, isThumbnail)
+      ChatWallpaperPreset.AURORA_GLASS -> drawAuroraGlassScene(sceneStars, accentColor, reusablePath, isThumbnail)
+      ChatWallpaperPreset.OBSIDIAN_SLATE -> drawObsidianSlateScene(accentColor, isThumbnail)
+      ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> drawPastelHeartsScene(scenePastelHearts, reusablePath, isThumbnail)
+      ChatWallpaperPreset.CYBER_NEON -> drawCyberNeonGridScene(accentColor, isThumbnail)
+      ChatWallpaperPreset.SUNSET_CORAL -> drawSunsetCoralScene(reusablePath, isThumbnail)
       ChatWallpaperPreset.GALLERY_PHOTO -> drawRect(Color(0xFF0A0F14))
     }
   }
@@ -566,6 +580,300 @@ private fun DrawScope.drawFourPointStar(
   if (stroke != null) drawPath(path, color, style = stroke) else drawPath(path, color)
 }
 
+private fun DrawScope.drawGoldenDesertDuskScene(
+  stars: List<Pair<Triple<Float, Float, Float>, Float>>,
+  path: Path,
+  isThumbnail: Boolean
+) {
+  val w = size.width
+  val h = size.height
+  val scale = if (isThumbnail) 0.45f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.4f)
+
+  // Warm twilight plum-to-amber-gold horizon sky
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(
+        Color(0xFF1A0D2E),
+        Color(0xFF4A1D3D),
+        Color(0xFF9A3448),
+        Color(0xFFD97706),
+        Color(0xFFF59E0B)
+      )
+    )
+  )
+
+  // Faint early-evening stars high in the twilight sky
+  stars.forEachIndexed { idx, (geom, alpha) ->
+    if (geom.second > 0.42f) return@forEachIndexed
+    if (isThumbnail && idx % 2 == 1) return@forEachIndexed
+    val pos = Offset(geom.first * w, geom.second * h)
+    val r = geom.third * (if (isThumbnail) 0.5f else 0.72f * scale)
+    drawCircle(Color(0xFFFEF3C7).copy(alpha = alpha * 0.55f), radius = r, center = pos)
+  }
+
+  // Glowing setting sun behind the distant dune crest
+  val sunCenter = Offset(w * 0.52f, h * 0.62f)
+  val sunR = (if (isThumbnail) 18f else 38f) * scale
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(
+        Color(0xFFFEF08A).copy(alpha = 0.58f),
+        Color(0xFFFB923C).copy(alpha = 0.28f),
+        Color.Transparent
+      ),
+      center = sunCenter,
+      radius = sunR * 3.8f
+    ),
+    center = sunCenter,
+    radius = sunR * 3.8f
+  )
+  drawCircle(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFFFFFBEB), Color(0xFFFDE68A), Color(0xFFFB923C)),
+      startY = sunCenter.y - sunR,
+      endY = sunCenter.y + sunR
+    ),
+    radius = sunR,
+    center = sunCenter
+  )
+
+  // Distant warm haze dune ridge
+  path.reset()
+  path.moveTo(0f, h)
+  path.lineTo(0f, h * 0.71f)
+  path.quadraticTo(w * 0.28f, h * 0.60f, w * 0.58f, h * 0.70f)
+  path.quadraticTo(w * 0.82f, h * 0.77f, w, h * 0.65f)
+  path.lineTo(w, h)
+  path.close()
+  drawPath(path, Color(0xFF6B2D3E).copy(alpha = 0.86f))
+
+  // Mid sweeping golden-shadowed dune
+  path.reset()
+  path.moveTo(0f, h)
+  path.lineTo(0f, h * 0.77f)
+  path.quadraticTo(w * 0.24f, h * 0.86f, w * 0.55f, h * 0.72f)
+  path.quadraticTo(w * 0.80f, h * 0.62f, w, h * 0.74f)
+  path.lineTo(w, h)
+  path.close()
+  drawPath(
+    path = path,
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF4A1F2C), Color(0xFF2D1220)),
+      startY = h * 0.65f,
+      endY = h
+    )
+  )
+  drawPath(
+    path = path,
+    color = Color(0xFFFBBF24).copy(alpha = 0.28f),
+    style = Stroke(width = if (isThumbnail) 1f else 1.8f)
+  )
+
+  // Foreground deep silhouette dune
+  path.reset()
+  path.moveTo(0f, h)
+  path.lineTo(0f, h * 0.83f)
+  path.quadraticTo(w * 0.34f, h * 0.75f, w * 0.68f, h * 0.87f)
+  path.quadraticTo(w * 0.88f, h * 0.93f, w, h * 0.81f)
+  path.lineTo(w, h)
+  path.close()
+  drawPath(path, Color(0xFF1A0A16))
+}
+
+private fun DrawScope.drawAuroraGlassScene(
+  stars: List<Pair<Triple<Float, Float, Float>, Float>>,
+  accentColor: Color,
+  path: Path,
+  isThumbnail: Boolean
+) {
+  val w = size.width
+  val h = size.height
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF040D1A), Color(0xFF071C2B), Color(0xFF09232F), Color(0xFF050B14))
+    )
+  )
+  // Sweeping northern lights ribbons
+  path.reset()
+  path.moveTo(-w * 0.1f, h * 0.38f)
+  path.cubicTo(w * 0.25f, h * 0.14f, w * 0.62f, h * 0.46f, w * 1.1f, h * 0.22f)
+  path.lineTo(w * 1.1f, h * 0.56f)
+  path.cubicTo(w * 0.65f, h * 0.72f, w * 0.28f, h * 0.38f, -w * 0.1f, h * 0.58f)
+  path.close()
+  drawPath(
+    path = path,
+    brush = Brush.linearGradient(
+      colors = listOf(
+        Color(0xFF10B981).copy(alpha = 0.22f),
+        accentColor.copy(alpha = 0.20f),
+        Color(0xFF818CF8).copy(alpha = 0.18f)
+      )
+    )
+  )
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(Color(0xFF34D399).copy(alpha = 0.16f), Color.Transparent),
+      center = Offset(w * 0.22f, h * 0.24f),
+      radius = w * 0.58f
+    ),
+    center = Offset(w * 0.22f, h * 0.24f),
+    radius = w * 0.58f
+  )
+  stars.forEachIndexed { idx, (geom, alpha) ->
+    if (isThumbnail && idx % 3 != 0) return@forEachIndexed
+    drawCircle(
+      color = Color(0xFFE0F2FE).copy(alpha = alpha * 0.45f),
+      radius = geom.third * (if (isThumbnail) 0.45f else 0.75f),
+      center = Offset(geom.first * w, geom.second * h)
+    )
+  }
+}
+
+private fun DrawScope.drawObsidianSlateScene(accentColor: Color, isThumbnail: Boolean) {
+  val w = size.width
+  val h = size.height
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF0A0D12), Color(0xFF121822), Color(0xFF0B0F16))
+    )
+  )
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(accentColor.copy(alpha = 0.09f), Color.Transparent),
+      center = Offset(w * 0.78f, h * 0.18f),
+      radius = w * 0.68f
+    ),
+    center = Offset(w * 0.78f, h * 0.18f),
+    radius = w * 0.68f
+  )
+  val step = if (isThumbnail) 18f else 48f
+  val lineColor = Color.White.copy(alpha = 0.032f)
+  var x = -h
+  while (x < w + h) {
+    drawLine(lineColor, Offset(x, 0f), Offset(x + h * 0.42f, h), strokeWidth = 1f)
+    x += step
+  }
+}
+
+private fun DrawScope.drawPastelHeartsScene(
+  hearts: List<Pair<Triple<Float, Float, Float>, Pair<Int, Float>>>,
+  path: Path,
+  isThumbnail: Boolean
+) {
+  val w = size.width
+  val h = size.height
+  val scale = if (isThumbnail) 0.5f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF1C0E1E), Color(0xFF28142B), Color(0xFF160B18))
+    )
+  )
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(Color(0xFFF472B6).copy(alpha = 0.16f), Color.Transparent),
+      center = Offset(w * 0.78f, h * 0.25f),
+      radius = w * 0.65f
+    ),
+    center = Offset(w * 0.78f, h * 0.25f),
+    radius = w * 0.65f
+  )
+  val tints = listOf(
+    Color(0xFFF9A8D4).copy(alpha = 0.22f),
+    Color(0xFFDDD6FE).copy(alpha = 0.18f),
+    Color(0xFFFDA4AF).copy(alpha = 0.20f)
+  )
+  val stroke = Stroke(width = if (isThumbnail) 1.1f else 1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+  hearts.forEachIndexed { idx, (geom, spec) ->
+    if (isThumbnail && idx % 2 == 1) return@forEachIndexed
+    val c = Offset(geom.first * w, geom.second * h)
+    val r = geom.third * scale
+    rotate(degrees = spec.second, pivot = c) {
+      path.reset()
+      path.moveTo(c.x, c.y + r * 0.68f)
+      path.cubicTo(c.x - r * 1.08f, c.y + r * 0.06f, c.x - r * 0.94f, c.y - r * 0.75f, c.x, c.y - r * 0.2f)
+      path.cubicTo(c.x + r * 0.94f, c.y - r * 0.75f, c.x + r * 1.08f, c.y + r * 0.06f, c.x, c.y + r * 0.68f)
+      path.close()
+      if (idx % 3 == 0) drawPath(path, tints[spec.first]) else drawPath(path, tints[spec.first], style = stroke)
+    }
+  }
+}
+
+private fun DrawScope.drawCyberNeonGridScene(accentColor: Color, isThumbnail: Boolean) {
+  val w = size.width
+  val h = size.height
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF040714), Color(0xFF0F0D2E), Color(0xFF1F1240), Color(0xFF070B1A))
+    )
+  )
+  val horizonY = h * 0.62f
+  // Horizon neon glow
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(Color(0xFFEC4899).copy(alpha = 0.24f), accentColor.copy(alpha = 0.14f), Color.Transparent),
+      center = Offset(w * 0.5f, horizonY),
+      radius = w * 0.65f
+    ),
+    center = Offset(w * 0.5f, horizonY),
+    radius = w * 0.65f
+  )
+  // Perspective grid lines below horizon
+  val gridColor = accentColor.copy(alpha = 0.24f)
+  val cols = if (isThumbnail) 6 else 10
+  for (i in 0..cols) {
+    val bx = w * (i.toFloat() / cols)
+    val tx = w * 0.5f + (bx - w * 0.5f) * 0.14f
+    drawLine(gridColor, Offset(tx, horizonY), Offset(bx, h), strokeWidth = if (isThumbnail) 0.9f else 1.3f)
+  }
+  val rows = if (isThumbnail) 5 else 8
+  for (r in 0..rows) {
+    val t = (r.toFloat() / rows)
+    val y = horizonY + (h - horizonY) * (t * t)
+    drawLine(Color(0xFFEC4899).copy(alpha = 0.14f + t * 0.18f), Offset(0f, y), Offset(w, y), strokeWidth = if (isThumbnail) 0.9f else 1.3f)
+  }
+  // Glowing horizon bar
+  drawLine(accentColor.copy(alpha = 0.55f), Offset(0f, horizonY), Offset(w, horizonY), strokeWidth = if (isThumbnail) 1.2f else 2f)
+}
+
+private fun DrawScope.drawSunsetCoralScene(path: Path, isThumbnail: Boolean) {
+  val w = size.width
+  val h = size.height
+  val scale = if (isThumbnail) 0.48f else (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
+  drawRect(
+    brush = Brush.verticalGradient(
+      colors = listOf(Color(0xFF1A0F24), Color(0xFF3E1834), Color(0xFF812844), Color(0xFFD96459), Color(0xFF281223))
+    )
+  )
+  val sunCenter = Offset(w * 0.5f, h * 0.52f)
+  val sunR = (if (isThumbnail) 18f else 36f) * scale
+  drawCircle(
+    brush = Brush.radialGradient(
+      colors = listOf(Color(0xFFFDE68A).copy(alpha = 0.42f), Color(0xFFFB7185).copy(alpha = 0.22f), Color.Transparent),
+      center = sunCenter,
+      radius = sunR * 3.5f
+    ),
+    center = sunCenter,
+    radius = sunR * 3.5f
+  )
+  drawCircle(Color(0xFFFED7AA).copy(alpha = 0.85f), radius = sunR, center = sunCenter)
+  // Soft horizon waves / hills
+  path.reset()
+  path.moveTo(0f, h)
+  path.lineTo(0f, h * 0.72f)
+  path.cubicTo(w * 0.28f, h * 0.62f, w * 0.66f, h * 0.80f, w, h * 0.68f)
+  path.lineTo(w, h)
+  path.close()
+  drawPath(path, Color(0xFF351329).copy(alpha = 0.90f))
+
+  path.reset()
+  path.moveTo(0f, h)
+  path.lineTo(0f, h * 0.82f)
+  path.cubicTo(w * 0.35f, h * 0.74f, w * 0.72f, h * 0.90f, w, h * 0.78f)
+  path.lineTo(w, h)
+  path.close()
+  drawPath(path, Color(0xFF1A0B1B))
+}
+
 /**
  * Returns the bubble shape for each style, including Organic Cloud's playful asymmetric Terha-Medha corners.
  */
@@ -597,6 +905,18 @@ fun decorativeBubbleShape(
     }
     ChatBubbleStyle.COMIC_SKETCH -> {
       if (isOutgoing) RoundedCornerShape(12.dp, 4.dp, 12.dp, 12.dp) else RoundedCornerShape(4.dp, 12.dp, 12.dp, 12.dp)
+    }
+    ChatBubbleStyle.GLASSMORPHIC -> {
+      if (isOutgoing) RoundedCornerShape(18.dp, 6.dp, 18.dp, 18.dp) else RoundedCornerShape(6.dp, 18.dp, 18.dp, 18.dp)
+    }
+    ChatBubbleStyle.GRADIENT_LUXE -> {
+      if (isOutgoing) RoundedCornerShape(20.dp, 6.dp, 20.dp, 20.dp) else RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp)
+    }
+    ChatBubbleStyle.MINIMAL_PILL -> {
+      if (isOutgoing) RoundedCornerShape(24.dp, 8.dp, 24.dp, 24.dp) else RoundedCornerShape(8.dp, 24.dp, 24.dp, 24.dp)
+    }
+    ChatBubbleStyle.NEON_EDGE -> {
+      if (isOutgoing) RoundedCornerShape(14.dp, 4.dp, 14.dp, 14.dp) else RoundedCornerShape(4.dp, 14.dp, 14.dp, 14.dp)
     }
   }
 }
