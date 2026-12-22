@@ -348,6 +348,23 @@ class EncryptedMediaStore(
   }
 
   /**
+   * Streams decryption of a stored encrypted blob directly into an arbitrary [OutputStream]
+   * (e.g., Android MediaStore output stream when restoring a hidden item back to public Gallery).
+   */
+  suspend fun decryptBlobToOutputStream(
+    blobName: String,
+    associatedId: String,
+    output: OutputStream,
+    maxPlaintextBytes: Long? = null
+  ): Result<Long> = withContext(Dispatchers.IO) {
+    runCatching {
+      val file = resolveSafeFile(blobName)
+      if (!file.exists()) error("Encrypted media blob missing")
+      decryptFileToStream(file, associatedId, output, maxPlaintextBytes)
+    }
+  }
+
+  /**
    * Streams a stored encrypted blob (VCCH chunked or legacy VCB1) into a temporary file inside
    * `cacheDir` for in-app preview/playback. Caller must call [shredTempFile] on dismiss/dispose.
    */

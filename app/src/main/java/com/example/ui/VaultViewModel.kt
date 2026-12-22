@@ -1500,6 +1500,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  /**
+   * One-tap Hide VaultChat Icon (Calculator Disguise) toggle: switches Android activity-alias
+   * between `.AliasCalculator` and `.AliasVaultChat` and keeps Calculator Lock synced.
+   */
+  fun setCalculatorAppHideEnabled(enabled: Boolean) {
+    viewModelScope.launch {
+      val targetMode = if (enabled) AppDisguiseMode.CALCULATOR else AppDisguiseMode.VAULTCHAT
+      repository.setDisguiseMode(targetMode)
+      repository.setCalculatorLockEnabled(enabled)
+      val res = AppDisguiseManager.applyDisguiseMode(getApplication(), targetMode)
+      if (enabled) {
+        if (!settings.value.hasVaultPin) {
+          _toastEvents.tryEmit("Calculator disguise enabled · set a 4-digit PIN to open with PIN + '='")
+        } else if (res.isSuccess) {
+          _toastEvents.tryEmit("VaultChat hidden as Calculator · type PIN + '=' to open")
+        } else {
+          _toastEvents.tryEmit("Calculator lock armed · launcher icon switch unavailable on this device")
+        }
+      } else {
+        _toastEvents.tryEmit("VaultChat icon restored on home screen")
+      }
+    }
+  }
+
   fun setCalculatorLockEnabled(enabled: Boolean) {
     viewModelScope.launch {
       repository.setCalculatorLockEnabled(enabled)
@@ -1557,16 +1581,53 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean) {
-    viewModelScope.launch {
+  fun importPersonalVaultMedia(
+    uri: Uri,
+    isVideo: Boolean,
+    onResult: (Result<PersonalVaultMedia>) -> Unit = {}
+  ) {
+    viewModelScope.launch(Dispatchers.IO) {
       val res = repository.importPersonalVaultMedia(uri, isVideo)
-      if (res.isSuccess) {
-        _toastEvents.tryEmit("Encrypted & added to Personal Vault")
-      } else {
-        val msg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
-          ?: "Could not import item — check available device storage"
-        _toastEvents.tryEmit(msg)
+      withContext(Dispatchers.Main) {
+        if (res.isSuccess) {
+          _toastEvents.tryEmit("Encrypted & saved in Personal Vault")
+        } else {
+          val msg = res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+            ?: "Could not import item — check available device storage"
+          _toastEvents.tryEmit(msg)
+        }
+        onResult(res)
       }
+    }
+  }
+
+  fun restorePersonalVaultMediaToGallery(
+    item: PersonalVaultMedia,
+    onComplete: (Boolean) -> Unit = {}
+  ) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val res = repository.restorePersonalVaultMediaToGallery(item)
+      withContext(Dispatchers.Main) {
+        if (res.isSuccess) {
+          _toastEvents.tryEmit("Restored to Gallery (${res.getOrNull()})")
+          onComplete(true)
+        } else {
+          _toastEvents.tryEmit(
+            res.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+              ?: "Could not restore media to Gallery"
+          )
+          onComplete(false)
+        }
+      }
+    }
+  }
+
+  suspend fun decryptPersonalVaultMediaToTempFile(item: PersonalVaultMedia): Result<java.io.File> =
+    repository.decryptPersonalVaultMediaToTempFile(item)
+
+  fun shredPersonalVaultTempFile(file: java.io.File?) {
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.shredPersonalVaultTempFile(file)
     }
   }
 
@@ -1580,14 +1641,22 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   suspend fun loadPersonalVaultBitmap(item: PersonalVaultMedia, fullRes: Boolean = false): Bitmap? =
     withContext(Dispatchers.IO) {
-      if (item.isVideo) return@withContext null
       val cacheKey = "pv:${item.id}"
       if (!fullRes) {
         decryptedBitmapCache.get(cacheKey)?.let { return@withContext it }
       }
-      val maxPx = if (fullRes) 1280 else devicePerf.maxThumbnailPx
+      val maxPx = if (fullRes) {
+        if (devicePerf.isLowRamDevice) 1280 else 1920
+      } else {
+        devicePerf.maxThumbnailPx
+      }
       val preferredConfig = if (!fullRes) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-      val bitmap = repository.decodePersonalVaultBitmap(item, maxPx, preferredConfig)
+      val bitmap = repository.decodePersonalVaultBitmap(
+        item = item,
+        maxPx = maxPx,
+        preferredConfig = preferredConfig,
+        useThumbnailOnly = !fullRes
+      )
       if (bitmap != null && !fullRes) {
         decryptedBitmapCache.put(cacheKey, bitmap)
       }

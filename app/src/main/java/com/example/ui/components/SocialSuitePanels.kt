@@ -73,9 +73,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -83,6 +88,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.perf.LocalDevicePerf
@@ -124,13 +130,38 @@ fun ChatWallpaperLayer(
   val accent = remember(config.bubbleAccentHex) { Color(config.bubbleAccentHex) }
   val dimAlpha = config.galleryDimAlpha.coerceIn(0.15f, 0.9f)
 
-  val cosmicStars = remember {
-    val rng = Random(42)
-    List(44) {
-      Triple(rng.nextFloat(), rng.nextFloat(), 0.9f + rng.nextFloat() * 1.9f) to
-        (0.12f + rng.nextFloat() * 0.28f)
+  val heartSpecs = remember {
+    val rng = Random(77)
+    val paletteColors = listOf(
+      Color(0xFFF9A8D4),
+      Color(0xFFC4B5FD),
+      Color(0xFFFDBA74),
+      Color(0xFFFBCFE8)
+    )
+    List(34) { idx ->
+      val col = idx % 6
+      val row = idx / 6
+      val nx = ((col + if (row % 2 == 1) 0.55f else 0.12f) / 6f + (rng.nextFloat() - 0.5f) * 0.05f).coerceIn(0.04f, 0.96f)
+      val ny = ((row + 0.35f) / 6f + (rng.nextFloat() - 0.5f) * 0.05f).coerceIn(0.04f, 0.96f)
+      Triple(nx, ny, 11f + rng.nextFloat() * 11f) to
+        Triple(paletteColors[idx % paletteColors.size], 0.10f + rng.nextFloat() * 0.08f, idx % 3 == 0)
     }
   }
+
+  val doodleSpecs = remember {
+    val rng = Random(123)
+    List(36) { idx ->
+      val col = idx % 6
+      val row = idx / 6
+      val nx = ((col + if (row % 2 == 1) 0.52f else 0.14f) / 6f + (rng.nextFloat() - 0.5f) * 0.04f).coerceIn(0.05f, 0.95f)
+      val ny = ((row + 0.32f) / 6f + (rng.nextFloat() - 0.5f) * 0.04f).coerceIn(0.05f, 0.95f)
+      val kind = idx % 6
+      Triple(nx, ny, 11f + rng.nextFloat() * 4.5f) to kind
+    }
+  }
+
+  val heartPath = remember { Path() }
+  val doodlePath = remember { Path() }
 
   Box(modifier = modifier.fillMaxSize()) {
     if (config.wallpaper == ChatWallpaperPreset.GALLERY_PHOTO && wallpaperBitmap != null) {
@@ -154,11 +185,14 @@ fun ChatWallpaperLayer(
           ChatWallpaperPreset.OBSIDIAN_SLATE -> Brush.verticalGradient(
             colors = listOf(Color(0xFF0B0E13), Color(0xFF12161E), Color(0xFF0B0E13))
           )
-          ChatWallpaperPreset.NEBULA_VIOLET -> Brush.verticalGradient(
-            colors = listOf(Color(0xFF090517), Color(0xFF170B33), Color(0xFF0C071E))
+          ChatWallpaperPreset.CUTE_PASTEL_HEARTS -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF211124), Color(0xFF2D1732), Color(0xFF1A0E20))
           )
-          ChatWallpaperPreset.CYBER_TEAL -> Brush.verticalGradient(
-            colors = listOf(Color(0xFF031419), Color(0xFF082C35), Color(0xFF04171D))
+          ChatWallpaperPreset.FUNNY_DOODLE_EMOJI -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF101826), Color(0xFF18253A), Color(0xFF0E1624))
+          )
+          ChatWallpaperPreset.CYBER_NEON -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF05131E), Color(0xFF0E1630), Color(0xFF1A1038))
           )
           ChatWallpaperPreset.GALLERY_PHOTO -> Brush.verticalGradient(colors = listOf(primary, secondary))
         }
@@ -174,7 +208,7 @@ fun ChatWallpaperLayer(
         val h = size.height
         when (config.wallpaper.patternType) {
           "aurora_glass" -> {
-            // Soft glowing emerald & sapphire aurora ribbons
+            // Stylish emerald & sapphire radial aurora glow
             drawCircle(
               brush = Brush.radialGradient(
                 colors = listOf(Color(0xFF10B981).copy(alpha = 0.24f), Color.Transparent),
@@ -204,10 +238,10 @@ fun ChatWallpaperLayer(
             )
           }
           "obsidian_slate" -> {
-            // Minimal ultra-dark matte charcoal with subtle geometric grid & intersection dots
+            // Clean ultra-dark matte charcoal with subtle grid & dots
             val step = 76f
-            val lineColor = Color.White.copy(alpha = 0.038f)
-            val dotColor = accent.copy(alpha = 0.09f)
+            val lineColor = Color.White.copy(alpha = 0.036f)
+            val dotColor = accent.copy(alpha = 0.085f)
             var x = step * 0.5f
             while (x < w) {
               drawLine(lineColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
@@ -224,56 +258,191 @@ fun ChatWallpaperLayer(
               y += step
             }
           }
-          "nebula_violet" -> {
-            // Rich dark indigo with cosmic purple/magenta nebula haze and crisp star dust
+          "pastel_hearts" -> {
+            // Soft aesthetic pastel glow + vector hearts
             drawCircle(
               brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF8B5CF6).copy(alpha = 0.25f), Color.Transparent),
-                center = Offset(w * 0.78f, h * 0.2f),
-                radius = w * 0.7f
+                colors = listOf(Color(0xFFF472B6).copy(alpha = 0.18f), Color.Transparent),
+                center = Offset(w * 0.2f, h * 0.24f),
+                radius = w * 0.68f
               ),
-              center = Offset(w * 0.78f, h * 0.2f),
-              radius = w * 0.7f
+              center = Offset(w * 0.2f, h * 0.24f),
+              radius = w * 0.68f
             )
             drawCircle(
               brush = Brush.radialGradient(
-                colors = listOf(Color(0xFFD946EF).copy(alpha = 0.14f), Color.Transparent),
-                center = Offset(w * 0.18f, h * 0.68f),
-                radius = w * 0.64f
+                colors = listOf(Color(0xFFC4B5FD).copy(alpha = 0.16f), Color.Transparent),
+                center = Offset(w * 0.82f, h * 0.72f),
+                radius = w * 0.66f
               ),
-              center = Offset(w * 0.18f, h * 0.68f),
-              radius = w * 0.64f
+              center = Offset(w * 0.82f, h * 0.72f),
+              radius = w * 0.66f
             )
-            cosmicStars.forEach { (pos, alpha) ->
-              drawCircle(
-                color = Color(0xFFEDE9FE).copy(alpha = alpha),
-                radius = pos.third,
-                center = Offset(pos.first * w, pos.second * h)
-              )
+            val outlineStroke = Stroke(width = 2.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            heartSpecs.forEach { (geom, style) ->
+              val cx = geom.first * w
+              val cy = geom.second * h
+              val s = geom.third * (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.45f)
+              heartPath.reset()
+              heartPath.moveTo(cx, cy + s * 0.72f)
+              heartPath.cubicTo(cx - s * 1.1f, cy + s * 0.1f, cx - s * 0.98f, cy - s * 0.78f, cx, cy - s * 0.24f)
+              heartPath.cubicTo(cx + s * 0.98f, cy - s * 0.78f, cx + s * 1.1f, cy + s * 0.1f, cx, cy + s * 0.72f)
+              heartPath.close()
+              val heartColor = style.first.copy(alpha = style.second)
+              if (style.third) {
+                drawPath(heartPath, color = heartColor, style = outlineStroke)
+              } else {
+                drawPath(heartPath, color = heartColor)
+              }
             }
           }
-          "cyber_teal" -> {
-            // Deep ocean teal glow with crisp diagonal light streaks
+          "doodle_emoji" -> {
+            // Subtle playful chat doodle icons pattern (smileys, bubbles, sparkles, bolts, notes)
             drawCircle(
               brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF14B8A6).copy(alpha = 0.2f), Color.Transparent),
-                center = Offset(w * 0.85f, h * 0.12f),
-                radius = w * 0.65f
+                colors = listOf(Color(0xFF38BDF8).copy(alpha = 0.12f), Color.Transparent),
+                center = Offset(w * 0.18f, h * 0.2f),
+                radius = w * 0.62f
               ),
-              center = Offset(w * 0.85f, h * 0.12f),
-              radius = w * 0.65f
+              center = Offset(w * 0.18f, h * 0.2f),
+              radius = w * 0.62f
             )
-            val stripeStep = 110f
-            val stripeColor = Color(0xFF2DD4BF).copy(alpha = 0.065f)
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFFBBF24).copy(alpha = 0.09f), Color.Transparent),
+                center = Offset(w * 0.85f, h * 0.78f),
+                radius = w * 0.6f
+              ),
+              center = Offset(w * 0.85f, h * 0.78f),
+              radius = w * 0.6f
+            )
+            val stroke = Stroke(width = 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val scale = (w.coerceAtLeast(360f) / 360f).coerceIn(0.85f, 1.35f)
+            doodleSpecs.forEach { (geom, kind) ->
+              val cx = geom.first * w
+              val cy = geom.second * h
+              val r = geom.third * scale
+              val tint = when (kind) {
+                0 -> Color(0xFFFDE68A).copy(alpha = 0.13f)
+                1 -> Color(0xFF7DD3FC).copy(alpha = 0.12f)
+                2 -> Color(0xFFC4B5FD).copy(alpha = 0.14f)
+                3 -> Color(0xFFFDA4AF).copy(alpha = 0.12f)
+                4 -> Color(0xFF6EE7B7).copy(alpha = 0.12f)
+                else -> Color(0xFFE2E8F0).copy(alpha = 0.11f)
+              }
+              when (kind) {
+                0 -> {
+                  // Playful smiley doodle
+                  drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                  drawCircle(tint, radius = r * 0.12f, center = Offset(cx - r * 0.34f, cy - r * 0.22f))
+                  drawCircle(tint, radius = r * 0.12f, center = Offset(cx + r * 0.34f, cy - r * 0.22f))
+                  drawArc(
+                    color = tint,
+                    startAngle = 20f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r * 0.48f, cy - r * 0.22f),
+                    size = Size(r * 0.96f, r * 0.72f),
+                    style = stroke
+                  )
+                }
+                1 -> {
+                  // Tiny chat bubble doodle
+                  drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(cx - r, cy - r * 0.7f),
+                    size = Size(r * 2f, r * 1.28f),
+                    cornerRadius = CornerRadius(r * 0.42f, r * 0.42f),
+                    style = stroke
+                  )
+                  drawCircle(tint, radius = r * 0.1f, center = Offset(cx - r * 0.38f, cy - r * 0.06f))
+                  drawCircle(tint, radius = r * 0.1f, center = Offset(cx, cy - r * 0.06f))
+                  drawCircle(tint, radius = r * 0.1f, center = Offset(cx + r * 0.38f, cy - r * 0.06f))
+                }
+                2 -> {
+                  // 4-point sparkle star
+                  doodlePath.reset()
+                  doodlePath.moveTo(cx, cy - r)
+                  doodlePath.quadraticTo(cx + r * 0.18f, cy - r * 0.18f, cx + r, cy)
+                  doodlePath.quadraticTo(cx + r * 0.18f, cy + r * 0.18f, cx, cy + r)
+                  doodlePath.quadraticTo(cx - r * 0.18f, cy + r * 0.18f, cx - r, cy)
+                  doodlePath.quadraticTo(cx - r * 0.18f, cy - r * 0.18f, cx, cy - r)
+                  doodlePath.close()
+                  drawPath(doodlePath, color = tint, style = stroke)
+                }
+                3 -> {
+                  // Wink laugh face
+                  drawCircle(tint, radius = r, center = Offset(cx, cy), style = stroke)
+                  drawCircle(tint, radius = r * 0.12f, center = Offset(cx - r * 0.34f, cy - r * 0.22f))
+                  drawLine(tint, Offset(cx + r * 0.18f, cy - r * 0.22f), Offset(cx + r * 0.48f, cy - r * 0.22f), strokeWidth = 1.8f)
+                  drawArc(
+                    color = tint,
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r * 0.52f, cy - r * 0.18f),
+                    size = Size(r * 1.04f, r * 0.78f),
+                    style = stroke
+                  )
+                }
+                4 -> {
+                  // Tiny lightning bolt
+                  doodlePath.reset()
+                  doodlePath.moveTo(cx + r * 0.18f, cy - r)
+                  doodlePath.lineTo(cx - r * 0.42f, cy + r * 0.05f)
+                  doodlePath.lineTo(cx + r * 0.08f, cy + r * 0.05f)
+                  doodlePath.lineTo(cx - r * 0.18f, cy + r)
+                  drawPath(doodlePath, color = tint, style = stroke)
+                }
+                else -> {
+                  // Cute music note
+                  drawCircle(tint, radius = r * 0.34f, center = Offset(cx - r * 0.25f, cy + r * 0.42f), style = stroke)
+                  drawLine(tint, Offset(cx + r * 0.06f, cy + r * 0.36f), Offset(cx + r * 0.06f, cy - r * 0.68f), strokeWidth = 1.9f)
+                  drawLine(tint, Offset(cx + r * 0.06f, cy - r * 0.68f), Offset(cx + r * 0.62f, cy - r * 0.38f), strokeWidth = 1.9f)
+                }
+              }
+            }
+          }
+          "cyber_neon" -> {
+            // Vibrant dark teal & violet geometric lines + glowing nodes
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF22D3EE).copy(alpha = 0.22f), Color.Transparent),
+                center = Offset(w * 0.85f, h * 0.14f),
+                radius = w * 0.68f
+              ),
+              center = Offset(w * 0.85f, h * 0.14f),
+              radius = w * 0.68f
+            )
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFA855F7).copy(alpha = 0.24f), Color.Transparent),
+                center = Offset(w * 0.16f, h * 0.78f),
+                radius = w * 0.7f
+              ),
+              center = Offset(w * 0.16f, h * 0.78f),
+              radius = w * 0.7f
+            )
+            val stripeStep = 104f
             var startX = -h
             var idx = 0
             while (startX < w + h) {
+              val isPrimary = idx % 2 == 0
+              val lineColor = if (isPrimary) Color(0xFF22D3EE).copy(alpha = 0.095f) else Color(0xFFA855F7).copy(alpha = 0.085f)
               drawLine(
-                color = if (idx % 3 == 0) Color(0xFF22D3EE).copy(alpha = 0.095f) else stripeColor,
+                color = lineColor,
                 start = Offset(startX, h),
-                end = Offset(startX + h * 0.65f, 0f),
-                strokeWidth = if (idx % 3 == 0) 2.2f else 1.1f
+                end = Offset(startX + h * 0.6f, 0f),
+                strokeWidth = if (isPrimary) 2.1f else 1.2f
               )
+              if (idx % 3 == 0) {
+                drawLine(
+                  color = Color(0xFF2DD4BF).copy(alpha = 0.055f),
+                  start = Offset(startX, 0f),
+                  end = Offset(startX + h * 0.45f, h),
+                  strokeWidth = 1.1f
+                )
+              }
               startX += stripeStep
               idx += 1
             }
@@ -383,32 +552,38 @@ fun ChatWallpaperThemeDialog(
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
           ) {
             val inFill = when (bubbleStyle) {
+              ChatBubbleStyle.BOLD_CARD -> Color(0xFF141C2B)
               ChatBubbleStyle.GLASSMORPHIC -> Color(0xFF0F172A).copy(alpha = 0.62f)
               ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF1E293B).copy(alpha = 0.94f)
               ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF161E2B)
-              ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F14).copy(alpha = 0.9f)
             }
             val inBorder = when (bubbleStyle) {
+              ChatBubbleStyle.BOLD_CARD -> BorderStroke(1.5.dp, Color.White.copy(alpha = 0.3f))
               ChatBubbleStyle.GLASSMORPHIC -> BorderStroke(0.9.dp, Color.White.copy(alpha = 0.2f))
               ChatBubbleStyle.GRADIENT_LUXE -> BorderStroke(0.6.dp, Color.White.copy(alpha = 0.1f))
               ChatBubbleStyle.MINIMAL_PILL -> null
-              ChatBubbleStyle.NEON_EDGE -> BorderStroke(1.1.dp, Color.White.copy(alpha = 0.24f))
             }
             Surface(
               shape = incomingShape,
               color = inFill,
               border = inBorder,
-              shadowElevation = if (bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) 3.dp else 0.dp
+              shadowElevation = if (bubbleStyle == ChatBubbleStyle.MINIMAL_PILL || bubbleStyle == ChatBubbleStyle.BOLD_CARD) 3.dp else 0.dp
             ) {
               Text(
                 "Salam! Kya scene hai?",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color(0xFFF8FAFC),
+                fontWeight = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD) FontWeight.SemiBold else FontWeight.Normal,
+                color = Color(0xFFFFFFFF),
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
               )
             }
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
               val outMod = when (bubbleStyle) {
+                ChatBubbleStyle.BOLD_CARD -> Modifier
+                  .shadow(3.dp, outgoingShape)
+                  .clip(outgoingShape)
+                  .background(previewAccent.copy(alpha = 0.34f))
+                  .border(1.5.dp, previewAccent.copy(alpha = 0.9f), outgoingShape)
                 ChatBubbleStyle.GRADIENT_LUXE -> Modifier
                   .clip(outgoingShape)
                   .background(gradientLuxeBrush(accentHex))
@@ -420,24 +595,20 @@ fun ChatWallpaperThemeDialog(
                   .shadow(4.dp, outgoingShape)
                   .clip(outgoingShape)
                   .background(previewAccent.copy(alpha = 0.28f))
-                ChatBubbleStyle.NEON_EDGE -> Modifier
-                  .clip(outgoingShape)
-                  .background(Color(0xFF080D14).copy(alpha = 0.94f))
-                  .border(1.3.dp, previewAccent, outgoingShape)
               }
               Box(modifier = outMod.padding(horizontal = 11.dp, vertical = 6.dp)) {
                 Text(
                   "${wallpaper.label} · ${bubbleStyle.label}",
                   style = MaterialTheme.typography.bodySmall,
                   color = Color(0xFFFFFFFF),
-                  fontWeight = FontWeight.Medium
+                  fontWeight = if (bubbleStyle == ChatBubbleStyle.BOLD_CARD) FontWeight.SemiBold else FontWeight.Medium
                 )
               }
             }
           }
         }
 
-        // Wallpaper Presets (4 Canvas themes)
+        // Wallpaper Presets (5 Canvas themes)
         Text("Wallpaper Theme", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(
@@ -452,7 +623,7 @@ fun ChatWallpaperThemeDialog(
             }
             Box(
               modifier = Modifier
-                .size(width = 96.dp, height = 58.dp)
+                .size(width = 104.dp, height = 62.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(miniBrush)
                 .border(
@@ -467,11 +638,12 @@ fun ChatWallpaperThemeDialog(
               Text(
                 text = preset.label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (selected) previewAccent else Color(0xFFF1F5F9),
+                color = if (selected) previewAccent else Color(0xFFF8FAFC),
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 4.dp)
+                modifier = Modifier.padding(horizontal = 6.dp)
               )
             }
           }

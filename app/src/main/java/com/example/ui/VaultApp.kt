@@ -326,6 +326,7 @@ fun VaultApp(
                         onUpdateChatVaultPin = viewModel::setChatVaultPin,
                         onClearDuressPin = viewModel::clearDuressPin,
                         onSelectDisguiseMode = viewModel::applyDisguiseMode,
+                        onToggleCalculatorAppHide = viewModel::setCalculatorAppHideEnabled,
                         onToggleCalculatorLock = viewModel::setCalculatorLockEnabled,
                         onUpdateDecoyPin = viewModel::updateDecoyPin,
                         onClearDecoyPin = viewModel::clearDecoyPin,
@@ -380,8 +381,13 @@ fun VaultApp(
                   PersonalVaultScreen(
                     state = shownPersonalVault,
                     loadBitmap = viewModel::loadPersonalVaultBitmap,
-                    onImportMedia = viewModel::importPersonalVaultMedia,
+                    onImportMedia = { uri, isVideo, onResult ->
+                      viewModel.importPersonalVaultMedia(uri, isVideo, onResult)
+                    },
                     onDeleteMedia = viewModel::deletePersonalVaultMedia,
+                    onRestoreMediaToGallery = viewModel::restorePersonalVaultMediaToGallery,
+                    onDecryptVideoToTempFile = viewModel::decryptPersonalVaultMediaToTempFile,
+                    onShredTempFile = viewModel::shredPersonalVaultTempFile,
                     onUpsertNote = viewModel::upsertPersonalVaultNote,
                     onDeleteNote = viewModel::deletePersonalVaultNote,
                     onAddBookmark = viewModel::addPersonalVaultBookmark,

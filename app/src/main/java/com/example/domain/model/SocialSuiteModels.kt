@@ -10,18 +10,20 @@ enum class ChatWallpaperPreset(
   val secondaryHex: Long,
   val patternType: String
 ) {
-  AURORA_GLASS("aurora_glass", "Aurora Glass", 0xFF060E1F, 0xFF0E2942, "aurora_glass"),
-  OBSIDIAN_SLATE("obsidian_slate", "Obsidian Slate", 0xFF0C0F14, 0xFF141820, "obsidian_slate"),
-  NEBULA_VIOLET("nebula_violet", "Nebula Violet", 0xFF0B071C, 0xFF201040, "nebula_violet"),
-  CYBER_TEAL("cyber_teal", "Cyber Teal", 0xFF04161B, 0xFF0B353D, "cyber_teal"),
+  AURORA_GLASS("aurora_glass", "Aurora Glass", 0xFF050C1B, 0xFF0E2942, "aurora_glass"),
+  OBSIDIAN_SLATE("obsidian_slate", "Obsidian Slate", 0xFF0B0E13, 0xFF151922, "obsidian_slate"),
+  CUTE_PASTEL_HEARTS("pastel_hearts", "Cute Pastel Hearts", 0xFF211124, 0xFF331B36, "pastel_hearts"),
+  FUNNY_DOODLE_EMOJI("doodle_emoji", "Funny Doodle Emoji", 0xFF101826, 0xFF1C283C, "doodle_emoji"),
+  CYBER_NEON("cyber_neon", "Cyber Neon", 0xFF05131E, 0xFF1A1038, "cyber_neon"),
   GALLERY_PHOTO("gallery", "Custom Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
 
   companion object {
     fun fromId(id: String?): ChatWallpaperPreset = when (id) {
       "aurora_glass", "aurora", "emerald" -> AURORA_GLASS
       "obsidian_slate", "default", "carbon", "amoled", "cyber" -> OBSIDIAN_SLATE
-      "nebula_violet", "starlight", "rose" -> NEBULA_VIOLET
-      "cyber_teal", "teal_dots", "ocean", "sunset" -> CYBER_TEAL
+      "pastel_hearts", "rose", "sunset" -> CUTE_PASTEL_HEARTS
+      "doodle_emoji", "starlight", "nebula_violet" -> FUNNY_DOODLE_EMOJI
+      "cyber_neon", "cyber_teal", "teal_dots", "ocean" -> CYBER_NEON
       "gallery" -> GALLERY_PHOTO
       else -> AURORA_GLASS
     }
@@ -29,17 +31,17 @@ enum class ChatWallpaperPreset(
 }
 
 enum class ChatBubbleStyle(val id: String, val label: String, val cornerDp: Int) {
+  BOLD_CARD("bold_card", "Bold Card", 14),
   GLASSMORPHIC("glassmorphic", "Glassmorphic", 18),
   GRADIENT_LUXE("gradient_luxe", "Gradient Luxe", 20),
-  MINIMAL_PILL("minimal_pill", "Minimal Pill", 24),
-  NEON_EDGE("neon_edge", "Neon Edge", 16);
+  MINIMAL_PILL("minimal_pill", "Minimal Pill", 24);
 
   companion object {
     fun fromId(id: String?): ChatBubbleStyle = when (id) {
+      "bold_card", "neon_edge", "flat", "neon" -> BOLD_CARD
       "glassmorphic", "glass" -> GLASSMORPHIC
       "gradient_luxe", "classic", "cozy" -> GRADIENT_LUXE
       "minimal_pill", "pill" -> MINIMAL_PILL
-      "neon_edge", "flat", "neon" -> NEON_EDGE
       else -> GLASSMORPHIC
     }
   }

@@ -131,6 +131,7 @@ fun PrivacySettingsScreen(
   onUpdateChatVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onClearDuressPin: () -> Unit,
   onSelectDisguiseMode: (AppDisguiseMode) -> Unit = {},
+  onToggleCalculatorAppHide: (Boolean) -> Unit = {},
   onToggleCalculatorLock: (Boolean) -> Unit = {},
   onUpdateDecoyPin: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
   onClearDecoyPin: () -> Unit = {},
@@ -212,7 +213,7 @@ fun PrivacySettingsScreen(
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Palette, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Theme Studio", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text("Appearance & Themes", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           }
           Spacer(modifier = Modifier.height(10.dp))
 
@@ -358,6 +359,49 @@ fun PrivacySettingsScreen(
               style = MaterialTheme.typography.bodySmall,
               color = TextTertiary
             )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                  if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald.copy(alpha = 0.12f)
+                  else palette.voidBg.copy(alpha = 0.45f)
+                )
+                .border(
+                  width = 1.dp,
+                  color = if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald.copy(alpha = 0.6f)
+                  else palette.glassBorder,
+                  shape = RoundedCornerShape(12.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                  "Hide VaultChat Icon (Calculator Disguise)",
+                  style = MaterialTheme.typography.titleSmall,
+                  color = TextPrimary
+                )
+                Text(
+                  if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) {
+                    "Active · Appears as Calculator; enter PIN + '=' to open"
+                  } else {
+                    "Switch launcher icon to Calculator and lock behind PIN"
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = if (settings.disguiseMode == AppDisguiseMode.CALCULATOR) VaultEmerald else TextTertiary
+                )
+              }
+              Switch(
+                checked = settings.disguiseMode == AppDisguiseMode.CALCULATOR,
+                onCheckedChange = onToggleCalculatorAppHide,
+                colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultEmerald),
+                modifier = Modifier.testTag("calculator_app_hide_switch")
+              )
+            }
             Spacer(modifier = Modifier.height(10.dp))
 
             val aliasRows = AppDisguiseMode.entries.chunked(2)

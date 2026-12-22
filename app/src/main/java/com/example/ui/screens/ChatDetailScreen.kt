@@ -2764,32 +2764,32 @@ private fun MessageBubble(
   val bg = when {
     message.isDeleted -> palette.surface.copy(alpha = 0.45f)
     !message.isOutgoing -> when (chatTheme.bubbleStyle) {
+      ChatBubbleStyle.BOLD_CARD -> Color(0xFF141C2B)
       ChatBubbleStyle.GLASSMORPHIC -> Color(0xFF0F172A).copy(alpha = 0.66f)
       ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF1A2232).copy(alpha = 0.94f)
       ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF18202E)
-      ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F14).copy(alpha = 0.92f)
     }
+    chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.34f)
     chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.24f)
     chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.28f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF080D14).copy(alpha = 0.94f)
     else -> accentColor.copy(alpha = 0.24f)
   }
   val border = when {
     isSelected -> palette.accent
     isHighlighted -> VaultAmber
     message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> accentColor
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.9f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.32f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.16f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> Color.White.copy(alpha = 0.28f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.18f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color.White.copy(alpha = 0.22f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
     else -> Color.White.copy(alpha = 0.1f)
   }
   val borderWidth = when {
     isSelected || isHighlighted -> 2.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> 1.25.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> 1.5.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.dp
     else -> 0.9.dp
   }
@@ -2797,7 +2797,7 @@ private fun MessageBubble(
   val bubbleShadow = if (
     !perf.isLowRamDevice &&
     !message.isDeleted &&
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL
+    (chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL || chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD)
   ) 4.dp else 0.dp
 
   Box(modifier = Modifier.fillMaxWidth()) {
@@ -3178,17 +3178,24 @@ private fun MessageBubble(
                 }
               }
             }
+            val isBoldCard = chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD
+            val msgTextStyle = MaterialTheme.typography.bodyLarge.copy(
+              lineHeight = 22.sp,
+              fontWeight = if (isBoldCard) FontWeight.Medium else FontWeight.Normal,
+              fontSize = if (isBoldCard) 15.5.sp else 16.sp
+            )
+            val msgTextColor = if (isBoldCard || isGradientOutgoing) Color(0xFFFFFFFF) else TextPrimary
             if (highlightedText != null) {
               Text(
                 text = highlightedText,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                color = TextPrimary
+                style = msgTextStyle,
+                color = msgTextColor
               )
             } else {
               Text(
                 text = message.decryptedBody,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 22.sp),
-                color = TextPrimary
+                style = msgTextStyle,
+                color = msgTextColor
               )
             }
           }

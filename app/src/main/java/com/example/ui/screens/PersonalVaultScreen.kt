@@ -1,13 +1,25 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.ContentUris
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import com.example.core.media.rememberSafeMediaPicker
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +31,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -39,12 +52,16 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,23 +76,30 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.domain.model.PersonalVaultBookmark
@@ -88,18 +112,62 @@ import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TextTertiary
+import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultCrimson
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultTheme
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private fun resolveDeletableMediaStoreUri(context: Context, sourceUri: Uri, isVideo: Boolean): Uri? {
+  val authority = sourceUri.authority.orEmpty()
+  if (authority == MediaStore.AUTHORITY || sourceUri.toString().startsWith("content://media/")) {
+    return sourceUri
+  }
+  if (authority == "com.android.providers.media.documents") {
+    return runCatching {
+      val docId = DocumentsContract.getDocumentId(sourceUri)
+      val parts = docId.split(":")
+      if (parts.size == 2) {
+        val type = parts[0]
+        val id = parts[1].toLongOrNull() ?: return null
+        val collection = when (type) {
+          "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+          "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+          else -> if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        ContentUris.withAppendedId(collection, id)
+      } else null
+    }.getOrNull()
+  }
+  // Fallback: attempt querying MediaStore _ID directly if provider exposes it
+  return runCatching {
+    context.contentResolver.query(
+      sourceUri,
+      arrayOf(MediaStore.MediaColumns._ID),
+      null,
+      null,
+      null
+    )?.use { cursor ->
+      if (cursor.moveToFirst()) {
+        val id = cursor.getLong(0)
+        val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        ContentUris.withAppendedId(collection, id)
+      } else null
+    }
+  }.getOrNull()
+}
 
 @Composable
 fun PersonalVaultScreen(
   state: PersonalVaultState,
   loadBitmap: suspend (PersonalVaultMedia, Boolean) -> Bitmap?,
-  onImportMedia: (Uri, Boolean) -> Unit,
+  onImportMedia: (Uri, Boolean, (Result<PersonalVaultMedia>) -> Unit) -> Unit,
+  onRestoreMediaToGallery: (PersonalVaultMedia, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
+  onDecryptVideoToTempFile: suspend (PersonalVaultMedia) -> Result<File> = { Result.failure(IllegalStateException("Video playback unavailable")) },
+  onShredTempFile: (File?) -> Unit = {},
   onDeleteMedia: (String) -> Unit,
   onUpsertNote: (String?, String, String) -> Unit,
   onDeleteNote: (String) -> Unit,
@@ -115,17 +183,53 @@ fun PersonalVaultScreen(
   var activeTab by remember { mutableIntStateOf(0) }
   var viewerItem by remember { mutableStateOf<PersonalVaultMedia?>(null) }
   var showMediaChoice by remember { mutableStateOf(false) }
+  var isImporting by remember { mutableStateOf(false) }
   var editingNote by remember { mutableStateOf<PersonalVaultNote?>(null) }
   var showNoteEditor by remember { mutableStateOf(false) }
   var showBookmarkDialog by remember { mutableStateOf(false) }
 
+  // Root-level ActivityResult launcher for Android 11+ MediaStore.createDeleteRequest()
+  val galleryDeleteLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartIntentSenderForResult()
+  ) { result ->
+    if (result.resultCode == Activity.RESULT_OK) {
+      onShowToast("Original removed from Gallery · hidden safely in Vault")
+    } else {
+      onShowToast("Encrypted copy saved — original stayed in Gallery")
+    }
+  }
+
+  val handlePickedMedia: (Uri, Boolean) -> Unit = { uri, isVideo ->
+    isImporting = true
+    onImportMedia(uri, isVideo) { res ->
+      isImporting = false
+      res.onSuccess {
+        // After encrypted copy is confirmed saved, prompt real system Gallery deletion (Android 11+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          val mediaStoreUri = resolveDeletableMediaStoreUri(context, uri, isVideo)
+          if (mediaStoreUri != null) {
+            runCatching {
+              val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(mediaStoreUri))
+              onSuppressAutoLock()
+              galleryDeleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            }.onFailure {
+              onShowToast("Saved in Vault — delete original manually from Gallery if needed")
+            }
+          } else {
+            onShowToast("Saved in Vault — delete original manually from Files/Gallery")
+          }
+        }
+      }
+    }
+  }
+
   val photoPicker = rememberSafeMediaPicker(
-    onUriSelected = { uri -> onImportMedia(uri, false) },
+    onUriSelected = { uri -> handlePickedMedia(uri, false) },
     onFailure = onShowToast
   )
 
   val videoPicker = rememberSafeMediaPicker(
-    onUriSelected = { uri -> onImportMedia(uri, true) },
+    onUriSelected = { uri -> handlePickedMedia(uri, true) },
     onFailure = onShowToast
   )
 
@@ -157,9 +261,37 @@ fun PersonalVaultScreen(
             )
             Spacer(modifier = Modifier.width(5.dp))
             Text(
-              "AES-256-GCM · Hardware Keystore",
+              "AES-256-GCM · Fast Thumbnail Cache",
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
               color = VaultEmerald
+            )
+          }
+        }
+      }
+
+      if (isImporting) {
+        Surface(
+          color = palette.accent.copy(alpha = 0.14f),
+          border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.4f)),
+          shape = RoundedCornerShape(12.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            CircularProgressIndicator(
+              color = palette.accent,
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+              "Encrypting & generating vault thumbnail…",
+              style = MaterialTheme.typography.bodySmall,
+              color = TextPrimary
             )
           }
         }
@@ -202,8 +334,8 @@ fun PersonalVaultScreen(
           if (state.media.isEmpty()) {
             VaultEmptyState(
               icon = Icons.Rounded.PhotoLibrary,
-              title = "No Encrypted Media",
-              subtitle = "Import photos or videos securely using the Android Photo Picker. Encrypted copies live only inside your Vault."
+              title = "No Hidden Media",
+              subtitle = "Import photos or videos to encrypt them inside VaultChat and remove the originals from your phone's Gallery. Restore them anytime with one tap."
             )
           } else {
             LazyVerticalGrid(
@@ -313,11 +445,11 @@ fun PersonalVaultScreen(
     AlertDialog(
       onDismissRequest = { showMediaChoice = false },
       containerColor = palette.surfaceElevated,
-      title = { Text("Import Encrypted Media", color = TextPrimary) },
+      title = { Text("Hide Photo or Video", color = TextPrimary) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Text(
-            "Zero storage permissions required. Files are encrypted with AES-256-GCM inside app-private storage.",
+            "Saves an encrypted copy with an instant thumbnail inside VaultChat, then asks Android to delete the original from your Gallery (Android 11+).",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary
           )
@@ -330,12 +462,12 @@ fun PersonalVaultScreen(
             shape = RoundedCornerShape(12.dp),
             color = palette.accent.copy(alpha = 0.14f),
             border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.45f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("pv_import_photo")
           ) {
             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = palette.accent)
               Spacer(modifier = Modifier.width(12.dp))
-              Text("Import Photo", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              Text("Hide Photo", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
             }
           }
           Surface(
@@ -347,12 +479,12 @@ fun PersonalVaultScreen(
             shape = RoundedCornerShape(12.dp),
             color = palette.voidBg.copy(alpha = 0.6f),
             border = BorderStroke(1.dp, palette.glassBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("pv_import_video")
           ) {
             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.Videocam, contentDescription = null, tint = palette.accent)
               Spacer(modifier = Modifier.width(12.dp))
-              Text("Import Video", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+              Text("Hide Video", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
             }
           }
         }
@@ -369,6 +501,9 @@ fun PersonalVaultScreen(
     VaultMediaViewerDialog(
       item = item,
       loadFullBitmap = { loadBitmap(item, true) },
+      onDecryptVideoToTempFile = { onDecryptVideoToTempFile(item) },
+      onShredTempFile = onShredTempFile,
+      onRestoreToGallery = { onDone -> onRestoreMediaToGallery(item, onDone) },
       onDelete = {
         viewerItem = null
         onDeleteMedia(item.id)
@@ -410,7 +545,7 @@ private fun VaultMediaTile(
   val palette = VaultTheme.palette
   var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
   LaunchedEffect(item.id) {
-    if (!item.isVideo) thumb = loadBitmap()
+    thumb = loadBitmap()
   }
 
   Surface(
@@ -421,6 +556,7 @@ private fun VaultMediaTile(
       .aspectRatio(1f)
       .clip(RoundedCornerShape(12.dp))
       .clickable(onClick = onClick)
+      .testTag("pv_media_tile_${item.id}")
   ) {
     Box(contentAlignment = Alignment.Center) {
       val bmp = thumb
@@ -431,6 +567,22 @@ private fun VaultMediaTile(
           contentScale = ContentScale.Crop,
           modifier = Modifier.fillMaxSize()
         )
+        if (item.isVideo) {
+          Box(
+            modifier = Modifier
+              .size(34.dp)
+              .clip(CircleShape)
+              .background(Color.Black.copy(alpha = 0.58f)),
+            contentAlignment = Alignment.Center
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.PlayCircle,
+              contentDescription = "Play encrypted video",
+              tint = Color.White,
+              modifier = Modifier.size(22.dp)
+            )
+          }
+        }
       } else {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Icon(
@@ -449,6 +601,22 @@ private fun VaultMediaTile(
           }
         }
       }
+      // Subtle encrypted lock badge corner
+      Box(
+        modifier = Modifier
+          .align(Alignment.BottomEnd)
+          .padding(5.dp)
+          .clip(CircleShape)
+          .background(Color.Black.copy(alpha = 0.55f))
+          .padding(3.dp)
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.Lock,
+          contentDescription = null,
+          tint = VaultEmerald,
+          modifier = Modifier.size(11.dp)
+        )
+      }
     }
   }
 }
@@ -457,28 +625,139 @@ private fun VaultMediaTile(
 private fun VaultMediaViewerDialog(
   item: PersonalVaultMedia,
   loadFullBitmap: suspend () -> Bitmap?,
+  onDecryptVideoToTempFile: suspend () -> Result<File>,
+  onShredTempFile: (File?) -> Unit,
+  onRestoreToGallery: ((Boolean) -> Unit) -> Unit,
   onDelete: () -> Unit,
   onDismiss: () -> Unit
 ) {
+  val palette = VaultTheme.palette
   var bitmap by remember(item.id) { mutableStateOf<Bitmap?>(null) }
+  var tempVideoFile by remember(item.id) { mutableStateOf<File?>(null) }
+  var videoError by remember(item.id) { mutableStateOf<String?>(null) }
+  var isLoading by remember(item.id) { mutableStateOf(true) }
+  var isRestoring by remember(item.id) { mutableStateOf(false) }
+
+  var scale by remember(item.id) { mutableFloatStateOf(1f) }
+  var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
+
+  val latestShred by rememberUpdatedState(onShredTempFile)
+
   LaunchedEffect(item.id) {
-    if (!item.isVideo) bitmap = loadFullBitmap()
+    isLoading = true
+    videoError = null
+    if (item.isVideo) {
+      val res = onDecryptVideoToTempFile()
+      res.onSuccess { tempVideoFile = it }
+        .onFailure { videoError = it.message ?: "Unable to decrypt video" }
+    } else {
+      bitmap = loadFullBitmap()
+    }
+    isLoading = false
+  }
+
+  DisposableEffect(item.id) {
+    onDispose {
+      tempVideoFile?.let { latestShred(it) }
+      tempVideoFile = null
+    }
   }
 
   Dialog(
-    onDismissRequest = onDismiss,
+    onDismissRequest = {
+      tempVideoFile?.let { latestShred(it) }
+      tempVideoFile = null
+      onDismiss()
+    },
     properties = DialogProperties(usePlatformDefaultWidth = false)
   ) {
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .background(Color.Black.copy(alpha = 0.96f))
-        .padding(16.dp)
+        .background(Color.Black)
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .navigationBarsPadding()
+        .testTag("pv_media_viewer")
     ) {
+      Box(modifier = Modifier.fillMaxSize().padding(top = 56.dp, bottom = 76.dp), contentAlignment = Alignment.Center) {
+        when {
+          isLoading -> {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              CircularProgressIndicator(color = palette.accent)
+              Text(
+                if (item.isVideo) "Decrypting video…" else "Decrypting photo…",
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = TextSecondary
+              )
+            }
+          }
+          item.isVideo && videoError != null -> {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Icon(Icons.Rounded.Videocam, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(38.dp))
+              Text(videoError.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = TextPrimary)
+            }
+          }
+          item.isVideo && tempVideoFile != null -> {
+            val file = tempVideoFile!!
+            AndroidView(
+              factory = { ctx ->
+                VideoView(ctx).apply {
+                  val controller = MediaController(ctx)
+                  controller.setAnchorView(this)
+                  setMediaController(controller)
+                  setVideoPath(file.absolutePath)
+                  setOnPreparedListener { mp ->
+                    mp.isLooping = false
+                    start()
+                  }
+                  setOnErrorListener { _, _, _ ->
+                    videoError = "Playback failed for this format"
+                    true
+                  }
+                }
+              },
+              modifier = Modifier.fillMaxWidth()
+            )
+          }
+          bitmap != null -> {
+            Image(
+              bitmap = bitmap!!.asImageBitmap(),
+              contentDescription = item.displayName,
+              contentScale = ContentScale.Fit,
+              modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(item.id) {
+                  detectTransformGestures { _, pan, zoom, _ ->
+                    val next = (scale * zoom).coerceIn(1f, 4f)
+                    scale = next
+                    offset = if (next > 1f) offset + pan else Offset.Zero
+                  }
+                }
+                .graphicsLayer(
+                  scaleX = scale,
+                  scaleY = scale,
+                  translationX = offset.x,
+                  translationY = offset.y
+                )
+            )
+          }
+          else -> {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+              Icon(Icons.Rounded.Lock, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(44.dp))
+              Spacer(modifier = Modifier.height(8.dp))
+              Text("Unable to decrypt item", style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+            }
+          }
+        }
+      }
+
+      // Top Header Bar with Quick Download / Restore Icon, Shred & Close
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .align(Alignment.TopCenter),
+          .align(Alignment.TopCenter)
+          .background(Color.Black.copy(alpha = 0.65f))
+          .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
@@ -488,38 +767,75 @@ private fun VaultMediaViewerDialog(
           style = MaterialTheme.typography.titleSmall,
           maxLines = 1,
           overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.weight(1f)
+          modifier = Modifier.weight(1f).padding(start = 6.dp)
         )
-        IconButton(onClick = onDelete) {
+        IconButton(
+          enabled = !isRestoring,
+          onClick = {
+            isRestoring = true
+            onRestoreToGallery { isRestoring = false }
+          },
+          modifier = Modifier.testTag("pv_restore_download_icon")
+        ) {
+          Icon(
+            Icons.Rounded.Download,
+            contentDescription = "Restore to Gallery",
+            tint = if (isRestoring) TextTertiary else VaultEmerald
+          )
+        }
+        IconButton(onClick = onDelete, modifier = Modifier.testTag("pv_shred_item_icon")) {
           Icon(Icons.Rounded.DeleteForever, contentDescription = "Shred item", tint = VaultCrimson)
         }
-        IconButton(onClick = onDismiss) {
+        IconButton(
+          onClick = {
+            tempVideoFile?.let { latestShred(it) }
+            tempVideoFile = null
+            onDismiss()
+          },
+          modifier = Modifier.testTag("pv_close_viewer_icon")
+        ) {
           Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TextPrimary)
         }
       }
 
-      Box(modifier = Modifier.align(Alignment.Center)) {
-        val bmp = bitmap
-        if (bmp != null) {
-          Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = item.displayName,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize().padding(vertical = 56.dp)
-          )
-        } else {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-              if (item.isVideo) Icons.Rounded.Videocam else Icons.Rounded.Lock,
-              contentDescription = null,
-              tint = VaultEmerald,
-              modifier = Modifier.size(48.dp)
+      // Prominent Bottom Restore / Export to Gallery Action Button
+      Surface(
+        color = Color.Black.copy(alpha = 0.72f),
+        modifier = Modifier
+          .fillMaxWidth()
+          .align(Alignment.BottomCenter)
+          .padding(horizontal = 16.dp, vertical = 12.dp)
+      ) {
+        Button(
+          enabled = !isRestoring,
+          onClick = {
+            isRestoring = true
+            onRestoreToGallery { isRestoring = false }
+          },
+          colors = ButtonDefaults.buttonColors(
+            containerColor = VaultEmerald,
+            contentColor = ObsidianVoid
+          ),
+          shape = RoundedCornerShape(14.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .testTag("pv_restore_to_gallery_button")
+        ) {
+          if (isRestoring) {
+            CircularProgressIndicator(
+              color = ObsidianVoid,
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Restoring to Gallery…", fontWeight = FontWeight.SemiBold)
+          } else {
+            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-              if (item.isVideo) "Encrypted video sealed (${item.sizeBytes / 1024} KB)" else "Decrypting securely…",
-              style = MaterialTheme.typography.bodyMedium,
-              color = TextSecondary
+              "Restore / Export to Gallery",
+              style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
             )
           }
         }

@@ -95,7 +95,8 @@ data class PersonalVaultMedia(
   val displayName: String,
   val isVideo: Boolean,
   val sizeBytes: Long,
-  val addedAt: Long
+  val addedAt: Long,
+  val thumbBlobName: String? = null
 )
 
 @Immutable
@@ -132,6 +133,7 @@ data class PersonalVaultState(
           put("isVideo", item.isVideo)
           put("sizeBytes", item.sizeBytes)
           put("addedAt", item.addedAt)
+          if (!item.thumbBlobName.isNullOrBlank()) put("thumbBlobName", item.thumbBlobName)
         })
       }
     })
@@ -175,7 +177,8 @@ data class PersonalVaultState(
                 displayName = o.optString("displayName", "Encrypted item"),
                 isVideo = o.optBoolean("isVideo", false),
                 sizeBytes = o.optLong("sizeBytes", 0L),
-                addedAt = o.optLong("addedAt", 0L)
+                addedAt = o.optLong("addedAt", 0L),
+                thumbBlobName = o.optString("thumbBlobName").ifBlank { null }
               )
             )
           }

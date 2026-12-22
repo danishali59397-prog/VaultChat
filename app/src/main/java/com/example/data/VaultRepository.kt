@@ -2276,8 +2276,14 @@ class VaultRepository(
   suspend fun decodePersonalVaultBitmap(
     item: PersonalVaultMedia,
     maxPx: Int,
-    preferredConfig: android.graphics.Bitmap.Config
-  ): android.graphics.Bitmap? = personalVaultStore.decodeBitmap(item, maxPx, preferredConfig)
+    preferredConfig: android.graphics.Bitmap.Config,
+    useThumbnailOnly: Boolean = false
+  ): android.graphics.Bitmap? = personalVaultStore.decodeBitmap(item, maxPx, preferredConfig, useThumbnailOnly)
+  suspend fun decryptPersonalVaultMediaToTempFile(item: PersonalVaultMedia): Result<java.io.File> =
+    personalVaultStore.decryptMediaToTempFile(item)
+  fun shredPersonalVaultTempFile(file: java.io.File?) = personalVaultStore.shredTempPreviewFile(file)
+  suspend fun restorePersonalVaultMediaToGallery(item: PersonalVaultMedia): Result<String> =
+    personalVaultStore.restoreMediaToGallery(item)
   suspend fun deletePersonalVaultMedia(itemId: String) = personalVaultStore.deleteMedia(itemId)
   suspend fun upsertPersonalVaultNote(existingId: String?, title: String, body: String): PersonalVaultNote =
     personalVaultStore.upsertNote(existingId, title, body)
