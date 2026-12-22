@@ -1279,11 +1279,13 @@ class VaultRepository(
     contactId: String,
     uri: Uri,
     isVideo: Boolean,
-    isViewOnce: Boolean
+    isViewOnce: Boolean,
+    onStageChanged: ((String) -> Unit)? = null
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val messageId = UUID.randomUUID().toString()
       val prefs = preferences.settingsFlow.first()
+      onStageChanged?.invoke("Encrypting...")
       val imported = if (isVideo) {
         mediaStore.importAndEncryptUri(
           uri = uri,
@@ -1298,6 +1300,7 @@ class VaultRepository(
           sendOriginal = prefs.sendOriginalImages
         ).getOrThrow()
       }
+      onStageChanged?.invoke(if (isDirectP2pOpen(contactId)) "Sending..." else "Queued")
       val msgType = if (isVideo) MessageType.VIDEO else MessageType.PHOTO
       val caption = when {
         isVideo && isViewOnce -> "View-once video attachment"
@@ -2238,14 +2241,26 @@ class VaultRepository(
   suspend fun decodeMessageBitmap(
     message: ChatMessage,
     maxPx: Int,
-    preferredConfig: android.graphics.Bitmap.Config
+    preferredConfig: android.graphics.Bitmap.Config,
+    useDiskCache: Boolean = true
   ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
     if (message.isConsumed || message.type == MessageType.VIDEO) return@withContext null
     val blob = message.mediaBlobName ?: return@withContext null
-    mediaStore.decodeDownsampledBitmap(blob, aadForMessage(message.id), maxPx, preferredConfig)
+    val cacheKey = "msg_${message.id}_$maxPx"
+    if (useDiskCache && !message.isViewOnce) {
+      mediaStore.getCachedThumbnail(cacheKey, maxPx)?.let { return@withContext it }
+    }
+    val bmp = mediaStore.decodeDownsampledBitmap(blob, aadForMessage(message.id), maxPx, preferredConfig)
+    if (bmp != null && useDiskCache && !message.isViewOnce) {
+      mediaStore.putCachedThumbnail(cacheKey, bmp)
+    }
+    bmp
   }
 
-  suspend fun decryptMessageMediaToTempFile(message: ChatMessage): Result<java.io.File> =
+  suspend fun decryptMessageMediaToTempFile(
+    message: ChatMessage,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<java.io.File> =
     withContext(Dispatchers.IO) {
       if (message.isConsumed) {
         return@withContext Result.failure(IllegalStateException("Media already shredded"))
@@ -2262,11 +2277,15 @@ class VaultRepository(
         message.type == MessageType.PHOTO -> "jpg"
         else -> "bin"
       }
-      mediaStore.decryptBlobToTempFile(blob, aadForMessage(message.id), ext)
+      mediaStore.decryptBlobToTempFile(blob, aadForMessage(message.id), ext, onProgress)
     }
 
   fun shredTempPreviewFile(file: java.io.File?) {
     mediaStore.shredTempFile(file)
+  }
+
+  fun clearEphemeralMediaCaches() {
+    mediaStore.clearEphemeralCaches()
   }
 
   suspend fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean): Result<PersonalVaultMedia> =
@@ -2279,11 +2298,17 @@ class VaultRepository(
     preferredConfig: android.graphics.Bitmap.Config,
     useThumbnailOnly: Boolean = false
   ): android.graphics.Bitmap? = personalVaultStore.decodeBitmap(item, maxPx, preferredConfig, useThumbnailOnly)
-  suspend fun decryptPersonalVaultMediaToTempFile(item: PersonalVaultMedia): Result<java.io.File> =
-    personalVaultStore.decryptMediaToTempFile(item)
+  suspend fun decryptPersonalVaultMediaToTempFile(
+    item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<java.io.File> =
+    personalVaultStore.decryptMediaToTempFile(item, onProgress)
   fun shredPersonalVaultTempFile(file: java.io.File?) = personalVaultStore.shredTempPreviewFile(file)
-  suspend fun restorePersonalVaultMediaToGallery(item: PersonalVaultMedia): Result<String> =
-    personalVaultStore.restoreMediaToGallery(item)
+  suspend fun restorePersonalVaultMediaToGallery(
+    item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<String> =
+    personalVaultStore.restoreMediaToGallery(item, onProgress)
   suspend fun deletePersonalVaultMedia(itemId: String) = personalVaultStore.deleteMedia(itemId)
   suspend fun upsertPersonalVaultNote(existingId: String?, title: String, body: String): PersonalVaultNote =
     personalVaultStore.upsertNote(existingId, title, body)

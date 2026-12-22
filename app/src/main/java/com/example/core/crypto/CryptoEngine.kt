@@ -107,10 +107,10 @@ class CryptoEngine(
   }
 
   /**
-   * Streams arbitrary-size plaintext through chunked AES-256-GCM encryption ("VCCH" v1).
-   * Only one chunk buffer (~512 KB) is allocated in RAM regardless of total file size.
-   * Each chunk uses a fresh AndroidKeyStore random IV and an AAD binding context, version,
-   * chunk index (prevents reordering/drops), and final-chunk flag (prevents truncation).
+   * Streams arbitrary-size plaintext through chunked AES-256-GCM envelope encryption ("VCCH" v2).
+   * Only ONE 32-byte DEK wrap hits AndroidKeyStore per file; every 256 KB chunk uses fast
+   * software AES-256-GCM (BoringSSL/ARMv8 hardware AES) with a reused Cipher instance, unique
+   * random 12-byte IV, and strict per-chunk AAD binding context, index, and final-chunk flag.
    */
   fun encryptChunkedStream(
     input: InputStream,
@@ -122,21 +122,34 @@ class CryptoEngine(
   ): Long {
     require(chunkSize in MIN_STREAM_CHUNK_SIZE..MAX_STREAM_CHUNK_SIZE) { "Invalid chunk size" }
     val out = DataOutputStream(output)
-    out.writeInt(CHUNKED_STREAM_MAGIC)
-    out.writeInt(CHUNKED_STREAM_VERSION)
-    out.writeInt(chunkSize)
+    val dek = generatePerItemAesKey()
+    val rawDek = dek.encoded ?: error("Unable to generate DEK")
+    val wrappedDek = try {
+      val dekAad = buildDekAad(associatedContext)
+      encryptBytes(rawDek, dekAad)
+    } finally {
+      rawDek.fill(0)
+    }
 
-    val masterKey = getOrCreateMasterKey()
+    out.writeInt(CHUNKED_STREAM_MAGIC)
+    out.writeInt(CHUNKED_STREAM_VERSION_ENVELOPE)
+    out.writeInt(chunkSize)
+    out.writeInt(wrappedDek.iv.size)
+    out.write(wrappedDek.iv)
+    out.writeInt(wrappedDek.ciphertext.size)
+    out.write(wrappedDek.ciphertext)
+
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
+    val iv = ByteArray(12)
     val readBuf = ByteArray(chunkSize)
-    var nextBuf = ByteArray(chunkSize)
+    val nextBuf = ByteArray(chunkSize)
     var pendingLen = readUpTo(input, readBuf)
     var chunkIndex = 0L
     var totalBytes = 0L
 
     try {
       if (pendingLen <= 0) {
-        // Empty 0-byte file still writes a single authenticated final chunk
-        writeEncryptedChunk(out, masterKey, readBuf, 0, associatedContext, chunkIndex, isLast = true)
+        writeEncryptedChunkFast(out, cipher, dek, iv, readBuf, 0, associatedContext, chunkIndex, isLast = true)
         out.flush()
         return 0L
       }
@@ -148,7 +161,7 @@ class CryptoEngine(
         }
         val lookaheadLen = readUpTo(input, nextBuf)
         val isLast = lookaheadLen <= 0
-        writeEncryptedChunk(out, masterKey, readBuf, pendingLen, associatedContext, chunkIndex, isLast)
+        writeEncryptedChunkFast(out, cipher, dek, iv, readBuf, pendingLen, associatedContext, chunkIndex, isLast)
         chunkIndex++
         onChunkWritten?.invoke(totalBytes)
         if (isLast) break
@@ -160,6 +173,7 @@ class CryptoEngine(
     } finally {
       readBuf.fill(0)
       nextBuf.fill(0)
+      iv.fill(0)
     }
   }
 
@@ -170,83 +184,126 @@ class CryptoEngine(
     input: InputStream,
     output: OutputStream,
     associatedContext: String,
-    maxPlaintextBytes: Long? = null
+    maxPlaintextBytes: Long? = null,
+    totalFileBytes: Long = 0L,
+    onProgress: ((Float) -> Unit)? = null
   ): Long {
     val dis = DataInputStream(input)
     val magic = dis.readInt()
     require(magic == CHUNKED_STREAM_MAGIC) { "Not a VCCH chunked stream" }
-    return decryptChunkedStreamBody(dis, output, associatedContext, maxPlaintextBytes)
+    return decryptChunkedStreamBody(dis, output, associatedContext, maxPlaintextBytes, totalFileBytes, onProgress)
   }
 
   /**
-   * Decrypts a "VCCH" chunked AES-256-GCM stream whose 4-byte magic header has already been read.
+   * Decrypts a "VCCH" chunked AES-256-GCM stream (supports both fast v2 envelope and legacy v1)
+   * whose 4-byte magic header has already been read.
    */
   fun decryptChunkedStreamBody(
     dis: DataInputStream,
     output: OutputStream,
     associatedContext: String,
-    maxPlaintextBytes: Long? = null
+    maxPlaintextBytes: Long? = null,
+    totalFileBytes: Long = 0L,
+    onProgress: ((Float) -> Unit)? = null
   ): Long {
     val version = dis.readInt()
-    require(version == CHUNKED_STREAM_VERSION) { "Unsupported stream version: $version" }
+    require(version == CHUNKED_STREAM_VERSION || version == CHUNKED_STREAM_VERSION_ENVELOPE) {
+      "Unsupported stream version: $version"
+    }
     val chunkSize = dis.readInt()
     require(chunkSize in MIN_STREAM_CHUNK_SIZE..MAX_STREAM_CHUNK_SIZE) { "Invalid stream chunk size" }
 
-    val masterKey = getOrCreateMasterKey()
+    val chunkKey: SecretKey
+    var rawDekToZero: ByteArray? = null
+    if (version == CHUNKED_STREAM_VERSION_ENVELOPE) {
+      val wrappedIvLen = dis.readInt()
+      require(wrappedIvLen in 12..32) { "Invalid wrapped DEK IV length" }
+      val wrappedIv = ByteArray(wrappedIvLen)
+      dis.readFully(wrappedIv)
+      val wrappedCtLen = dis.readInt()
+      require(wrappedCtLen in 32..128) { "Invalid wrapped DEK length" }
+      val wrappedCt = ByteArray(wrappedCtLen)
+      dis.readFully(wrappedCt)
+      val rawDek = decryptBytes(EncryptedBlob(wrappedIv, wrappedCt), buildDekAad(associatedContext))
+      require(rawDek.size == 32) { "Unexpected DEK size" }
+      rawDekToZero = rawDek
+      chunkKey = SecretKeySpec(rawDek, KeyProperties.KEY_ALGORITHM_AES)
+    } else {
+      chunkKey = getOrCreateMasterKey()
+    }
+
+    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
     var chunkIndex = 0L
     var totalPlaintext = 0L
+    var lastReportedPct = -1
+    var ctBuf = ByteArray(chunkSize + 64)
+    var plainBuf = ByteArray(chunkSize + 64)
 
-    while (true) {
-      val flag = dis.readUnsignedByte()
-      require(flag == 0 || flag == 1) { "Invalid chunk flag" }
-      val isLast = flag == 1
+    try {
+      while (true) {
+        val flag = dis.readUnsignedByte()
+        require(flag == 0 || flag == 1) { "Invalid chunk flag" }
+        val isLast = flag == 1
 
-      val ivLen = dis.readInt()
-      require(ivLen in 12..32) { "Invalid chunk IV length" }
-      val iv = ByteArray(ivLen)
-      dis.readFully(iv)
+        val ivLen = dis.readInt()
+        require(ivLen in 12..32) { "Invalid chunk IV length" }
+        val iv = ByteArray(ivLen)
+        dis.readFully(iv)
 
-      val ctLen = dis.readInt()
-      val maxCtLen = chunkSize + 1024
-      require(ctLen in 16..maxCtLen) { "Invalid chunk ciphertext length" }
-      val ct = ByteArray(ctLen)
-      dis.readFully(ct)
+        val ctLen = dis.readInt()
+        val maxCtLen = chunkSize + 1024
+        require(ctLen in 16..maxCtLen) { "Invalid chunk ciphertext length" }
+        if (ctBuf.size < ctLen) ctBuf = ByteArray(ctLen)
+        dis.readFully(ctBuf, 0, ctLen)
 
-      val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
-      cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(GCM_TAG_BITS, iv))
-      val aad = buildChunkAad(associatedContext, chunkIndex, isLast)
-      cipher.updateAAD(aad)
-      val plain = cipher.doFinal(ct)
-      try {
-        totalPlaintext += plain.size.toLong()
+        cipher.init(Cipher.DECRYPT_MODE, chunkKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+        val aad = buildChunkAad(associatedContext, chunkIndex, isLast, version)
+        cipher.updateAAD(aad)
+        val neededOut = cipher.getOutputSize(ctLen)
+        if (plainBuf.size < neededOut) plainBuf = ByteArray(neededOut)
+        val written = cipher.doFinal(ctBuf, 0, ctLen, plainBuf, 0)
+
+        totalPlaintext += written.toLong()
         if (maxPlaintextBytes != null && totalPlaintext > maxPlaintextBytes) {
           throw IllegalArgumentException("Decrypted stream exceeds allowed limit")
         }
-        if (plain.isNotEmpty()) output.write(plain)
-      } finally {
-        plain.fill(0)
-        ct.fill(0)
+        if (written > 0) output.write(plainBuf, 0, written)
+
+        if (onProgress != null && totalFileBytes > 0L) {
+          val fraction = if (isLast) 1f else (totalPlaintext.toFloat() / totalFileBytes.toFloat()).coerceIn(0f, 0.99f)
+          val pct = (fraction * 100f).toInt()
+          if (pct != lastReportedPct) {
+            lastReportedPct = pct
+            onProgress(fraction)
+          }
+        }
+        chunkIndex++
+        if (isLast) break
       }
-      chunkIndex++
-      if (isLast) break
+      output.flush()
+      if (onProgress != null && lastReportedPct < 100) onProgress(1f)
+      return totalPlaintext
+    } finally {
+      rawDekToZero?.fill(0)
+      ctBuf.fill(0)
+      plainBuf.fill(0)
     }
-    output.flush()
-    return totalPlaintext
   }
 
-  private fun writeEncryptedChunk(
+  private fun writeEncryptedChunkFast(
     out: DataOutputStream,
-    masterKey: SecretKey,
+    cipher: Cipher,
+    dek: SecretKey,
+    iv: ByteArray,
     buffer: ByteArray,
     length: Int,
     associatedContext: String,
     chunkIndex: Long,
     isLast: Boolean
   ) {
-    val cipher = Cipher.getInstance(TRANSFORMATION_AES_GCM)
-    cipher.init(Cipher.ENCRYPT_MODE, masterKey)
-    cipher.updateAAD(buildChunkAad(associatedContext, chunkIndex, isLast))
-    val iv = cipher.iv
+    secureRandom.nextBytes(iv)
+    cipher.init(Cipher.ENCRYPT_MODE, dek, GCMParameterSpec(GCM_TAG_BITS, iv))
+    cipher.updateAAD(buildChunkAad(associatedContext, chunkIndex, isLast, CHUNKED_STREAM_VERSION_ENVELOPE))
     val ct = cipher.doFinal(buffer, 0, length)
     out.writeByte(if (isLast) 1 else 0)
     out.writeInt(iv.size)
@@ -266,12 +323,16 @@ class CryptoEngine(
     return offset
   }
 
+  private fun buildDekAad(associatedContext: String): ByteArray =
+    "$associatedContext|vcch:v2:dek".toByteArray(StandardCharsets.UTF_8)
+
   private fun buildChunkAad(
     associatedContext: String,
     chunkIndex: Long,
-    isLast: Boolean
+    isLast: Boolean,
+    version: Int = CHUNKED_STREAM_VERSION
   ): ByteArray =
-    "$associatedContext|vcch:v1|idx:$chunkIndex|last:${if (isLast) 1 else 0}"
+    "$associatedContext|vcch:v$version|idx:$chunkIndex|last:${if (isLast) 1 else 0}"
       .toByteArray(StandardCharsets.UTF_8)
 
   /**
@@ -514,8 +575,9 @@ class CryptoEngine(
     private val VAULT_ID_REGEX = Regex("^VC-[A-Z0-9]{4}-[A-Z0-9]{4}$")
     private val RAW_VAULT_ID_REGEX = Regex("^[A-Z0-9][A-Z0-9-]{2,22}[A-Z0-9]$")
     const val CHUNKED_STREAM_MAGIC = 0x56434348 // "VCCH"
-    const val CHUNKED_STREAM_VERSION = 1
-    const val STREAM_CHUNK_SIZE = 512 * 1024 // 512 KB chunk buffer
+    const val CHUNKED_STREAM_VERSION = 1 // Legacy Keystore-per-chunk format (read-only backward compat)
+    const val CHUNKED_STREAM_VERSION_ENVELOPE = 2 // Fast envelope encryption (1x Keystore wrap + SW AES-GCM)
+    const val STREAM_CHUNK_SIZE = 256 * 1024 // 256 KB chunk buffer
     private const val MIN_STREAM_CHUNK_SIZE = 16 * 1024
     private const val MAX_STREAM_CHUNK_SIZE = 2 * 1024 * 1024
   }

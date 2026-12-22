@@ -228,29 +228,42 @@ class PersonalVaultStore(
     preferredConfig: Bitmap.Config,
     useThumbnailOnly: Boolean = false
   ): Bitmap? = withContext(Dispatchers.IO) {
-    // Fast path: read tiny encrypted thumbnail cache instantly for both photos and videos
-    if (useThumbnailOnly && !item.thumbBlobName.isNullOrBlank()) {
-      val cached = mediaStore.decodeDownsampledBitmap(
-        blobName = item.thumbBlobName,
-        associatedId = aadForThumb(item.id),
-        maxPx = maxPx,
-        preferredConfig = Bitmap.Config.RGB_565
-      )
-      if (cached != null) return@withContext cached
+    val thumbKey = "pv_${item.id}"
+    if (useThumbnailOnly) {
+      mediaStore.getCachedThumbnail(thumbKey, maxPx)?.let { return@withContext it }
+      if (!item.thumbBlobName.isNullOrBlank()) {
+        val cached = mediaStore.decodeDownsampledBitmap(
+          blobName = item.thumbBlobName,
+          associatedId = aadForThumb(item.id),
+          maxPx = maxPx,
+          preferredConfig = Bitmap.Config.RGB_565
+        )
+        if (cached != null) {
+          mediaStore.putCachedThumbnail(thumbKey, cached)
+          return@withContext cached
+        }
+      }
     }
     if (item.isVideo) return@withContext null
-    mediaStore.decodeDownsampledBitmap(
+    val bmp = mediaStore.decodeDownsampledBitmap(
       blobName = item.blobName,
       associatedId = aadForMedia(item.id),
       maxPx = maxPx,
       preferredConfig = preferredConfig
     )
+    if (bmp != null && useThumbnailOnly) {
+      mediaStore.putCachedThumbnail(thumbKey, bmp)
+    }
+    bmp
   }
 
-  suspend fun decryptMediaToTempFile(item: PersonalVaultMedia): Result<File> =
+  suspend fun decryptMediaToTempFile(
+    item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<File> =
     withContext(Dispatchers.IO) {
       val ext = extensionForItem(item)
-      mediaStore.decryptBlobToTempFile(item.blobName, aadForMedia(item.id), ext)
+      mediaStore.decryptBlobToTempFile(item.blobName, aadForMedia(item.id), ext, onProgress)
     }
 
   fun shredTempPreviewFile(file: File?) {
@@ -261,7 +274,10 @@ class PersonalVaultStore(
    * Decrypts a Vault photo or video and exports it cleanly back into the public Gallery
    * (`Pictures/VaultChat` or `Movies/VaultChat`) via Android MediaStore with zero broad permissions.
    */
-  suspend fun restoreMediaToGallery(item: PersonalVaultMedia): Result<String> =
+  suspend fun restoreMediaToGallery(
+    item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<String> =
     withContext(Dispatchers.IO) {
       runCatching {
         val resolver = context.contentResolver
@@ -306,11 +322,12 @@ class PersonalVaultStore(
 
         try {
           resolver.openOutputStream(targetUri)?.use { rawOut ->
-            BufferedOutputStream(rawOut, 64 * 1024).use { out ->
+            BufferedOutputStream(rawOut, 256 * 1024).use { out ->
               mediaStore.decryptBlobToOutputStream(
                 blobName = item.blobName,
                 associatedId = aadForMedia(item.id),
-                output = out
+                output = out,
+                onProgress = onProgress
               ).getOrThrow()
             }
           } ?: error("Could not write to Gallery")
@@ -348,6 +365,7 @@ class PersonalVaultStore(
     }
     mediaStore.shredBlob(target?.blobName)
     mediaStore.shredBlob(target?.thumbBlobName)
+    mediaStore.removeCachedThumbnail("pv_$itemId")
   }
 
   suspend fun upsertNote(existingId: String?, title: String, body: String): PersonalVaultNote =

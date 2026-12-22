@@ -385,7 +385,11 @@ fun VaultApp(
                       viewModel.importPersonalVaultMedia(uri, isVideo, onResult)
                     },
                     onDeleteMedia = viewModel::deletePersonalVaultMedia,
-                    onRestoreMediaToGallery = viewModel::restorePersonalVaultMediaToGallery,
+                    onDeleteMediaBulk = viewModel::deletePersonalVaultMediaBulk,
+                    onRestoreMediaToGallery = { item, onDone ->
+                      viewModel.restorePersonalVaultMediaToGallery(item, onComplete = onDone)
+                    },
+                    onRestoreMediaBulk = viewModel::restorePersonalVaultMediaBulk,
                     onDecryptVideoToTempFile = viewModel::decryptPersonalVaultMediaToTempFile,
                     onShredTempFile = viewModel::shredPersonalVaultTempFile,
                     onUpsertNote = viewModel::upsertPersonalVaultNote,
@@ -443,21 +447,29 @@ fun VaultApp(
                   }
                 ) { entry ->
                   val contactId = entry.arguments?.getString("contactId").orEmpty()
+                  val initialContact = remember(contactId) { viewModel.getCachedContact(contactId) }
                   val contactFlow = remember(contactId) { viewModel.observeContact(contactId) }
-                  val contact by contactFlow.collectAsStateWithLifecycle(initialValue = null)
+                  val emittedContact by contactFlow.collectAsStateWithLifecycle(initialValue = initialContact)
+                  val contact = emittedContact ?: initialContact
                   var messageLimit by remember(contactId) { mutableIntStateOf(60) }
+                  val initialMessages = remember(contactId) { viewModel.getCachedMessages(contactId) }
                   val messagesFlow = remember(contactId, messageLimit) {
                     viewModel.observeRecentMessages(contactId, messageLimit)
                   }
-                  val emittedMessages by messagesFlow.collectAsStateWithLifecycle(initialValue = null)
-                  var retainedMessages by remember(contactId) { mutableStateOf<List<com.example.domain.model.ChatMessage>>(emptyList()) }
+                  val emittedMessages by messagesFlow.collectAsStateWithLifecycle(initialValue = initialMessages.ifEmpty { null })
+                  var retainedMessages by remember(contactId) { mutableStateOf(initialMessages) }
                   LaunchedEffect(emittedMessages) {
                     val latest = emittedMessages
-                    if (latest != null) {
+                    if (latest != null && (latest.isNotEmpty() || retainedMessages.isEmpty())) {
                       retainedMessages = latest
                     }
                   }
-                  val messages = emittedMessages ?: retainedMessages
+                  val messages = when {
+                    emittedMessages != null && (emittedMessages!!.isNotEmpty() || retainedMessages.isEmpty()) -> emittedMessages!!
+                    else -> retainedMessages
+                  }
+                  val pendingUploadsMap by viewModel.pendingMediaUploads.collectAsStateWithLifecycle()
+                  val pendingUploads = pendingUploadsMap[contactId.uppercase()].orEmpty()
                   val totalCountFlow = remember(contactId) { viewModel.observeMessageCount(contactId) }
                   val totalCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = 0)
                   val chatThemeFlow = remember(contactId) { viewModel.observeChatTheme(contactId) }
@@ -465,6 +477,7 @@ fun VaultApp(
 
                   val shownChatContact = if (isDecoySession) null else contact
                   val shownChatMessages = if (isDecoySession) emptyList() else messages
+                  val shownPendingUploads = if (isDecoySession) emptyList() else pendingUploads
                   val shownTotalCount = if (isDecoySession) 0 else totalCount
 
                   LaunchedEffect(contactId, shownChatMessages.size, isDecoySession) {
@@ -473,8 +486,10 @@ fun VaultApp(
 
                   ChatDetailScreen(
                     contact = shownChatContact,
+                    fallbackPeerId = if (isDecoySession) "" else contactId,
                     allContacts = shownContacts,
                     messages = shownChatMessages,
+                    pendingUploads = shownPendingUploads,
                     hasOlderMessages = !isDecoySession &&
                       shownChatMessages.isNotEmpty() &&
                       shownTotalCount > shownChatMessages.size,

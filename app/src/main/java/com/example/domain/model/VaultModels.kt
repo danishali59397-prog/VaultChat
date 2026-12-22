@@ -93,19 +93,21 @@ enum class SoundEmoji(
   val label: String,
   val rawResName: String
 ) {
-  POP("pop", "🫧", "Pop", "emoji_pop"),
-  LAUGH("laugh", "😂", "Laugh", "emoji_laugh"),
-  CHIME("chime", "🔔", "Chime", "emoji_chime"),
+  LAUGH("laugh", "🤣", "Laugh", "emoji_laugh"),
   CLAP("clap", "👏", "Clap", "emoji_clap"),
-  HEARTBEAT("heartbeat", "💓", "Heartbeat", "emoji_heartbeat"),
-  WHISTLE("whistle", "😗", "Whistle", "emoji_whistle"),
-  SPARKLE("sparkle", "✨", "Sparkle", "emoji_sparkle"),
-  APPLAUSE("applause", "🎉", "Applause", "emoji_applause");
+  DRUMROLL("drumroll", "🥁", "Drumroll", "emoji_drumroll"),
+  BOING("boing", "🤪", "Boing", "emoji_boing"),
+  SAD_TROMBONE("sad_trombone", "😢", "Sad Trombone", "emoji_sad_trombone"),
+  WOW("wow", "😲", "WOW", "emoji_wow");
 
   companion object {
     fun fromId(id: String?): SoundEmoji? = when (id) {
-      "party_horn" -> APPLAUSE
-      "sad_trombone" -> WHISTLE
+      "laugh" -> LAUGH
+      "clap", "applause", "party_horn" -> CLAP
+      "drumroll", "heartbeat" -> DRUMROLL
+      "boing", "pop" -> BOING
+      "sad_trombone", "whistle" -> SAD_TROMBONE
+      "wow", "sparkle", "chime" -> WOW
       else -> entries.firstOrNull { it.id == id }
     }
   }
@@ -326,6 +328,17 @@ data class ChatMessage(
   val isDeleted: Boolean = false,
   val isQueuedOffline: Boolean = false,
   val isSilent: Boolean = false
+)
+
+@Immutable
+data class PendingMediaUpload(
+  val id: String,
+  val contactId: String,
+  val isVideo: Boolean,
+  val isViewOnce: Boolean,
+  val previewBitmap: android.graphics.Bitmap? = null,
+  val statusLabel: String = "Encrypting...",
+  val createdAt: Long = System.currentTimeMillis()
 )
 
 @Immutable

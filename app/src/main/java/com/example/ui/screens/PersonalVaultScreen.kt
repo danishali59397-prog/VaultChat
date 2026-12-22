@@ -17,8 +17,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import com.example.core.media.rememberSafeMediaPicker
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
@@ -57,7 +61,10 @@ import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -166,9 +173,11 @@ fun PersonalVaultScreen(
   loadBitmap: suspend (PersonalVaultMedia, Boolean) -> Bitmap?,
   onImportMedia: (Uri, Boolean, (Result<PersonalVaultMedia>) -> Unit) -> Unit,
   onRestoreMediaToGallery: (PersonalVaultMedia, (Boolean) -> Unit) -> Unit = { _, done -> done(false) },
-  onDecryptVideoToTempFile: suspend (PersonalVaultMedia) -> Result<File> = { Result.failure(IllegalStateException("Video playback unavailable")) },
+  onDecryptVideoToTempFile: suspend (PersonalVaultMedia, ((Float) -> Unit)?) -> Result<File> = { _, _ -> Result.failure(IllegalStateException("Video playback unavailable")) },
   onShredTempFile: (File?) -> Unit = {},
   onDeleteMedia: (String) -> Unit,
+  onDeleteMediaBulk: (Set<String>) -> Unit = {},
+  onRestoreMediaBulk: (List<PersonalVaultMedia>, (Int, Int) -> Unit, (Int, Int) -> Unit) -> Unit = { _, _, done -> done(0, 0) },
   onUpsertNote: (String?, String, String) -> Unit,
   onDeleteNote: (String) -> Unit,
   onAddBookmark: (String, String, (Boolean) -> Unit) -> Unit,
@@ -187,6 +196,23 @@ fun PersonalVaultScreen(
   var editingNote by remember { mutableStateOf<PersonalVaultNote?>(null) }
   var showNoteEditor by remember { mutableStateOf(false) }
   var showBookmarkDialog by remember { mutableStateOf(false) }
+  var isSelectMode by remember { mutableStateOf(false) }
+  var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var isBulkRestoring by remember { mutableStateOf(false) }
+  var bulkRestoreProgress by remember { mutableStateOf(0 to 0) }
+  var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+
+  LaunchedEffect(activeTab, state.media.size) {
+    if (activeTab != 0) {
+      isSelectMode = false
+      selectedIds = emptySet()
+    } else {
+      val valid = state.media.map { it.id }.toSet()
+      val filtered = selectedIds.intersect(valid)
+      if (filtered.size != selectedIds.size) selectedIds = filtered
+      if (valid.isEmpty()) isSelectMode = false
+    }
+  }
 
   // Root-level ActivityResult launcher for Android 11+ MediaStore.createDeleteRequest()
   val galleryDeleteLauncher = rememberLauncherForActivityResult(
@@ -240,31 +266,85 @@ fun PersonalVaultScreen(
       .testTag("personal_vault_screen")
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        IconButton(onClick = onBack, modifier = Modifier.testTag("personal_vault_back")) {
-          Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
-        }
-        Spacer(modifier = Modifier.width(4.dp))
-        Column(modifier = Modifier.weight(1f)) {
-          Text("Personal Vault", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-              Icons.Rounded.EnhancedEncryption,
-              contentDescription = null,
-              tint = VaultEmerald,
-              modifier = Modifier.size(13.dp)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
+      if (isSelectMode && activeTab == 0) {
+        val allSelected = state.media.isNotEmpty() && selectedIds.size == state.media.size
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          IconButton(
+            onClick = {
+              isSelectMode = false
+              selectedIds = emptySet()
+            },
+            modifier = Modifier.testTag("pv_cancel_select_button")
+          ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Exit selection", tint = TextPrimary)
+          }
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(
+            text = "${selectedIds.size} selected",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = TextPrimary,
+            modifier = Modifier.weight(1f)
+          )
+          TextButton(
+            onClick = {
+              selectedIds = if (allSelected) emptySet() else state.media.map { it.id }.toSet()
+            },
+            modifier = Modifier.testTag("pv_select_all_button")
+          ) {
             Text(
-              "AES-256-GCM · Fast Thumbnail Cache",
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-              color = VaultEmerald
+              text = if (allSelected) "Deselect All" else "Select All",
+              color = palette.accent,
+              fontWeight = FontWeight.SemiBold
             )
+          }
+        }
+      } else {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          IconButton(onClick = onBack, modifier = Modifier.testTag("personal_vault_back")) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+          }
+          Spacer(modifier = Modifier.width(4.dp))
+          Column(modifier = Modifier.weight(1f)) {
+            Text("Personal Vault", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(
+                Icons.Rounded.EnhancedEncryption,
+                contentDescription = null,
+                tint = VaultEmerald,
+                modifier = Modifier.size(13.dp)
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+              Text(
+                "AES-256-GCM · Fast Thumbnail Cache",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = VaultEmerald
+              )
+            }
+          }
+          if (activeTab == 0 && state.media.isNotEmpty()) {
+            TextButton(
+              onClick = {
+                isSelectMode = true
+                selectedIds = emptySet()
+              },
+              modifier = Modifier.testTag("pv_select_mode_button")
+            ) {
+              Text(
+                text = "Select",
+                color = palette.accent,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
           }
         }
       }
@@ -340,16 +420,34 @@ fun PersonalVaultScreen(
           } else {
             LazyVerticalGrid(
               columns = GridCells.Fixed(3),
-              contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 96.dp),
+              contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 14.dp,
+                bottom = if (isSelectMode) 128.dp else 96.dp
+              ),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
               verticalArrangement = Arrangement.spacedBy(8.dp),
               modifier = Modifier.fillMaxSize()
             ) {
               items(state.media, key = { it.id }) { item ->
+                val isSelected = item.id in selectedIds
                 VaultMediaTile(
                   item = item,
+                  isSelectMode = isSelectMode,
+                  isSelected = isSelected,
                   loadBitmap = { loadBitmap(item, false) },
-                  onClick = { viewerItem = item }
+                  onClick = {
+                    if (isSelectMode) {
+                      selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                    } else {
+                      viewerItem = item
+                    }
+                  },
+                  onLongClick = {
+                    isSelectMode = true
+                    selectedIds = selectedIds + item.id
+                  }
                 )
               }
             }
@@ -418,27 +516,167 @@ fun PersonalVaultScreen(
       }
     }
 
-    FloatingActionButton(
-      onClick = {
-        when (activeTab) {
-          0 -> showMediaChoice = true
-          1 -> {
-            editingNote = null
-            showNoteEditor = true
+    if (isSelectMode && activeTab == 0) {
+      Surface(
+        color = palette.surfaceElevated.copy(alpha = 0.96f),
+        border = BorderStroke(1.dp, palette.glassBorder),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        modifier = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .navigationBarsPadding()
+          .testTag("pv_bulk_action_bar")
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          if (isBulkRestoring) {
+            val (doneCount, totalCount) = bulkRestoreProgress
+            val progressFrac = if (totalCount > 0) doneCount.toFloat() / totalCount.toFloat() else 0f
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+              Text(
+                text = "Restoring $doneCount / $totalCount to Gallery…",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = VaultEmerald
+              )
+              LinearProgressIndicator(
+                progress = { progressFrac },
+                color = VaultEmerald,
+                trackColor = palette.voidBg,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(6.dp)
+                  .clip(CircleShape)
+              )
+            }
           }
-          else -> showBookmarkDialog = true
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Button(
+              enabled = selectedIds.isNotEmpty() && !isBulkRestoring,
+              onClick = {
+                val chosen = state.media.filter { it.id in selectedIds }
+                if (chosen.isNotEmpty()) {
+                  isBulkRestoring = true
+                  bulkRestoreProgress = 0 to chosen.size
+                  onRestoreMediaBulk(
+                    chosen,
+                    { done, total -> bulkRestoreProgress = done to total },
+                    { _, _ ->
+                      isBulkRestoring = false
+                      isSelectMode = false
+                      selectedIds = emptySet()
+                    }
+                  )
+                }
+              },
+              colors = ButtonDefaults.buttonColors(
+                containerColor = VaultEmerald,
+                contentColor = ObsidianVoid
+              ),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier
+                .weight(1.35f)
+                .height(48.dp)
+                .testTag("pv_bulk_restore_button")
+            ) {
+              Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Restore (${selectedIds.size})",
+                maxLines = 1,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
+            OutlinedButton(
+              enabled = selectedIds.isNotEmpty() && !isBulkRestoring,
+              onClick = { showBulkDeleteConfirm = true },
+              border = BorderStroke(1.dp, VaultCrimson.copy(alpha = 0.7f)),
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag("pv_bulk_delete_button")
+            ) {
+              Icon(
+                Icons.Rounded.DeleteForever,
+                contentDescription = null,
+                tint = VaultCrimson,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Delete (${selectedIds.size})",
+                color = VaultCrimson,
+                maxLines = 1,
+                fontWeight = FontWeight.SemiBold
+              )
+            }
+          }
+        }
+      }
+    } else {
+      FloatingActionButton(
+        onClick = {
+          when (activeTab) {
+            0 -> showMediaChoice = true
+            1 -> {
+              editingNote = null
+              showNoteEditor = true
+            }
+            else -> showBookmarkDialog = true
+          }
+        },
+        containerColor = palette.accent,
+        contentColor = ObsidianVoid,
+        shape = CircleShape,
+        modifier = Modifier
+          .align(Alignment.BottomEnd)
+          .padding(end = 22.dp, bottom = 26.dp)
+          .testTag("pv_fab_add")
+      ) {
+        Icon(Icons.Rounded.Add, contentDescription = "Add encrypted item")
+      }
+    }
+  }
+
+  if (showBulkDeleteConfirm) {
+    val count = selectedIds.size
+    AlertDialog(
+      onDismissRequest = { showBulkDeleteConfirm = false },
+      containerColor = palette.surfaceElevated,
+      title = { Text("Delete $count vault item${if (count == 1) "" else "s"}?", color = TextPrimary) },
+      text = {
+        Text(
+          "Selected encrypted copies will be shredded from your Personal Vault permanently. Export to Gallery first if you want to keep them.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextSecondary
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showBulkDeleteConfirm = false
+            onDeleteMediaBulk(selectedIds)
+            selectedIds = emptySet()
+            isSelectMode = false
+          },
+          modifier = Modifier.testTag("pv_bulk_delete_confirm")
+        ) {
+          Text("Shred Permanently", color = VaultCrimson, fontWeight = FontWeight.SemiBold)
         }
       },
-      containerColor = palette.accent,
-      contentColor = ObsidianVoid,
-      shape = CircleShape,
-      modifier = Modifier
-        .align(Alignment.BottomEnd)
-        .padding(end = 22.dp, bottom = 26.dp)
-        .testTag("pv_fab_add")
-    ) {
-      Icon(Icons.Rounded.Add, contentDescription = "Add encrypted item")
-    }
+      dismissButton = {
+        TextButton(onClick = { showBulkDeleteConfirm = false }) {
+          Text("Cancel", color = TextSecondary)
+        }
+      }
+    )
   }
 
   if (showMediaChoice) {
@@ -501,7 +739,7 @@ fun PersonalVaultScreen(
     VaultMediaViewerDialog(
       item = item,
       loadFullBitmap = { loadBitmap(item, true) },
-      onDecryptVideoToTempFile = { onDecryptVideoToTempFile(item) },
+      onDecryptVideoToTempFile = { onProgress -> onDecryptVideoToTempFile(item, onProgress) },
       onShredTempFile = onShredTempFile,
       onRestoreToGallery = { onDone -> onRestoreMediaToGallery(item, onDone) },
       onDelete = {
@@ -536,11 +774,15 @@ fun PersonalVaultScreen(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VaultMediaTile(
   item: PersonalVaultMedia,
+  isSelectMode: Boolean,
+  isSelected: Boolean,
   loadBitmap: suspend () -> Bitmap?,
-  onClick: () -> Unit
+  onClick: () -> Unit,
+  onLongClick: () -> Unit
 ) {
   val palette = VaultTheme.palette
   var thumb by remember(item.id) { mutableStateOf<Bitmap?>(null) }
@@ -551,11 +793,17 @@ private fun VaultMediaTile(
   Surface(
     shape = RoundedCornerShape(12.dp),
     color = palette.surfaceElevated.copy(alpha = 0.7f),
-    border = BorderStroke(0.75.dp, palette.glassBorder),
+    border = BorderStroke(
+      width = if (isSelected) 2.2.dp else 0.75.dp,
+      color = if (isSelected) VaultEmerald else palette.glassBorder
+    ),
     modifier = Modifier
       .aspectRatio(1f)
       .clip(RoundedCornerShape(12.dp))
-      .clickable(onClick = onClick)
+      .combinedClickable(
+        onClick = onClick,
+        onLongClick = onLongClick
+      )
       .testTag("pv_media_tile_${item.id}")
   ) {
     Box(contentAlignment = Alignment.Center) {
@@ -601,6 +849,36 @@ private fun VaultMediaTile(
           }
         }
       }
+      if (isSelected) {
+        Box(
+          modifier = Modifier
+            .fillMaxSize()
+            .background(VaultEmerald.copy(alpha = 0.16f))
+        )
+      }
+      if (isSelectMode) {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopStart)
+            .padding(6.dp)
+            .size(24.dp)
+            .clip(CircleShape)
+            .background(if (isSelected) ObsidianVoid else Color.Black.copy(alpha = 0.48f))
+            .border(
+              width = if (isSelected) 0.dp else 1.5.dp,
+              color = if (isSelected) Color.Transparent else Color.White.copy(alpha = 0.85f),
+              shape = CircleShape
+            ),
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(
+            imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = if (isSelected) "Selected" else "Not selected",
+            tint = if (isSelected) VaultEmerald else Color.White,
+            modifier = Modifier.size(22.dp)
+          )
+        }
+      }
       // Subtle encrypted lock badge corner
       Box(
         modifier = Modifier
@@ -625,7 +903,7 @@ private fun VaultMediaTile(
 private fun VaultMediaViewerDialog(
   item: PersonalVaultMedia,
   loadFullBitmap: suspend () -> Bitmap?,
-  onDecryptVideoToTempFile: suspend () -> Result<File>,
+  onDecryptVideoToTempFile: suspend (((Float) -> Unit)?) -> Result<File>,
   onShredTempFile: (File?) -> Unit,
   onRestoreToGallery: ((Boolean) -> Unit) -> Unit,
   onDelete: () -> Unit,
@@ -636,6 +914,8 @@ private fun VaultMediaViewerDialog(
   var tempVideoFile by remember(item.id) { mutableStateOf<File?>(null) }
   var videoError by remember(item.id) { mutableStateOf<String?>(null) }
   var isLoading by remember(item.id) { mutableStateOf(true) }
+  var decryptProgress by remember(item.id) { mutableFloatStateOf(0f) }
+  var showPct by remember(item.id) { mutableStateOf(false) }
   var isRestoring by remember(item.id) { mutableStateOf(false) }
 
   var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -643,11 +923,22 @@ private fun VaultMediaViewerDialog(
 
   val latestShred by rememberUpdatedState(onShredTempFile)
 
+  LaunchedEffect(isLoading) {
+    if (isLoading) {
+      showPct = false
+      kotlinx.coroutines.delay(1_000L)
+      if (isLoading) showPct = true
+    } else {
+      showPct = false
+    }
+  }
+
   LaunchedEffect(item.id) {
     isLoading = true
+    decryptProgress = 0f
     videoError = null
     if (item.isVideo) {
-      val res = onDecryptVideoToTempFile()
+      val res = onDecryptVideoToTempFile { p -> decryptProgress = p }
       res.onSuccess { tempVideoFile = it }
         .onFailure { videoError = it.message ?: "Unable to decrypt video" }
     } else {
@@ -683,12 +974,25 @@ private fun VaultMediaViewerDialog(
         when {
           isLoading -> {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              CircularProgressIndicator(color = palette.accent)
-              Text(
-                if (item.isVideo) "Decrypting video…" else "Decrypting photo…",
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                color = TextSecondary
-              )
+              if (item.isVideo && showPct && decryptProgress > 0f) {
+                CircularProgressIndicator(
+                  progress = { decryptProgress.coerceIn(0f, 1f) },
+                  color = palette.accent,
+                  trackColor = Color.White.copy(alpha = 0.2f)
+                )
+                Text(
+                  "Decrypting ${(decryptProgress * 100).toInt().coerceIn(0, 100)}%…",
+                  style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = TextPrimary
+                )
+              } else {
+                CircularProgressIndicator(color = palette.accent)
+                Text(
+                  if (item.isVideo) "Decrypting video…" else "Decrypting photo…",
+                  style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = TextSecondary
+                )
+              }
             }
           }
           item.isVideo && videoError != null -> {

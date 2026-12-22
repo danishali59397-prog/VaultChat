@@ -146,14 +146,12 @@ class SoundEmojiEngine(private val context: Context) {
 
   private fun synthesizeWaveform(emoji: SoundEmoji): ShortArray {
     val raw = when (emoji) {
-      SoundEmoji.POP -> synthPop()
       SoundEmoji.LAUGH -> synthLaugh()
-      SoundEmoji.CHIME -> synthChime()
       SoundEmoji.CLAP -> synthClap()
-      SoundEmoji.HEARTBEAT -> synthHeartbeat()
-      SoundEmoji.WHISTLE -> synthWhistle()
-      SoundEmoji.SPARKLE -> synthSparkle()
-      SoundEmoji.APPLAUSE -> synthApplause()
+      SoundEmoji.DRUMROLL -> synthDrumroll()
+      SoundEmoji.BOING -> synthBoing()
+      SoundEmoji.SAD_TROMBONE -> synthSadTrombone()
+      SoundEmoji.WOW -> synthWow()
     }
     return applySoftMasterFilter(raw)
   }
@@ -175,22 +173,6 @@ class SoundEmojiEngine(private val context: Context) {
       out[i] = (warm * Short.MAX_VALUE).toInt()
         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
         .toShort()
-    }
-    return out
-  }
-
-  private fun synthPop(): DoubleArray {
-    val count = (SAMPLE_RATE * 0.22).toInt()
-    val out = DoubleArray(count)
-    var phase = 0.0
-    for (i in 0 until count) {
-      val t = i.toDouble() / SAMPLE_RATE
-      // Warm upward bubble resonance
-      val freq = 260.0 + 740.0 * (1.0 - exp(-t * 28.0))
-      phase += 2.0 * PI * freq / SAMPLE_RATE
-      val env = (1.0 - exp(-t * 240.0)) * exp(-t * 17.5)
-      val body = sin(phase) * 0.82 + sin(phase * 1.5) * 0.18 * exp(-t * 32.0)
-      out[i] = body * env
     }
     return out
   }
@@ -218,32 +200,6 @@ class SoundEmojiEngine(private val context: Context) {
     return out
   }
 
-  private fun synthChime(): DoubleArray {
-    val count = (SAMPLE_RATE * 0.92).toInt()
-    val out = DoubleArray(count)
-    val partials = listOf(
-      Triple(0.0, 659.25, 0.48),  // E5
-      Triple(0.09, 987.77, 0.40), // B5
-      Triple(0.18, 1318.51, 0.32) // E6
-    )
-    for (i in 0 until count) {
-      val t = i.toDouble() / SAMPLE_RATE
-      var sum = 0.0
-      for ((start, freq, gain) in partials) {
-        val dt = t - start
-        if (dt >= 0.0) {
-          val env = (1.0 - exp(-dt * 120.0)) * exp(-dt * 3.8)
-          val bell = sin(2.0 * PI * freq * dt) * 0.72 +
-            sin(2.0 * PI * freq * 2.002 * dt) * 0.20 * exp(-dt * 5.0) +
-            sin(2.0 * PI * freq * 3.0 * dt) * 0.08 * exp(-dt * 9.0)
-          sum += bell * env * gain
-        }
-      }
-      out[i] = sum
-    }
-    return out
-  }
-
   private fun synthClap(): DoubleArray {
     val count = (SAMPLE_RATE * 0.28).toInt()
     val out = DoubleArray(count)
@@ -267,93 +223,113 @@ class SoundEmojiEngine(private val context: Context) {
     return out
   }
 
-  private fun synthHeartbeat(): DoubleArray {
-    val count = (SAMPLE_RATE * 0.88).toInt()
+  private fun synthDrumroll(): DoubleArray {
+    val count = (SAMPLE_RATE * 0.95).toInt()
     val out = DoubleArray(count)
-    var phase1 = 0.0
-    var phase2 = 0.0
+    val rng = Random(31)
+    var lp = 0.0
+    // Rapid snare buzz crescendo ending with a crisp cymbal/rim crash hit
+    val hitTimes = mutableListOf<Double>()
+    var cursor = 0.0
+    var idx = 0
+    while (cursor < 0.72) {
+      hitTimes.add(cursor)
+      cursor += (0.048 - idx * 0.0012).coerceAtLeast(0.022)
+      idx++
+    }
     for (i in 0 until count) {
       val t = i.toDouble() / SAMPLE_RATE
-      val f1 = 58.0 + 34.0 * exp(-t * 14.0)
-      phase1 += 2.0 * PI * f1 / SAMPLE_RATE
-      val lub = if (t < 0.28) {
-        (sin(phase1) * 0.85 + sin(phase1 * 2.0) * 0.15) * (1.0 - exp(-t * 80.0)) * exp(-t * 13.5)
+      var env = 0.0
+      for (ht in hitTimes) {
+        val dt = t - ht
+        if (dt in 0.0..0.05) {
+          val build = 0.35 + (ht / 0.72) * 0.65
+          env += (1.0 - exp(-dt * 420.0)) * exp(-dt * 65.0) * build
+        }
+      }
+      val noise = rng.nextDouble(-1.0, 1.0)
+      lp += 0.35 * (noise - lp)
+      val snare = (noise - lp * 0.3) * env.coerceAtMost(1.2) * 0.55
+      val boom = if (t >= 0.72) {
+        val dt = t - 0.72
+        val bEnv = (1.0 - exp(-dt * 500.0)) * exp(-dt * 12.0)
+        val body = sin(2.0 * PI * (120.0 * exp(-dt * 10.0) + 52.0) * dt) * 0.75
+        val sizzle = noise * exp(-dt * 18.0) * 0.38
+        (body + sizzle) * bEnv
       } else 0.0
-
-      val dt = t - 0.28
-      val f2 = 66.0 + 40.0 * exp(-dt.coerceAtLeast(0.0) * 16.0)
-      if (dt >= 0.0) phase2 += 2.0 * PI * f2 / SAMPLE_RATE
-      val dub = if (dt in 0.0..0.34) {
-        (sin(phase2) * 0.86 + sin(phase2 * 2.0) * 0.14) * (1.0 - exp(-dt * 95.0)) * exp(-dt * 16.0) * 0.80
-      } else 0.0
-
-      out[i] = (lub + dub) * 0.96
+      out[i] = snare + boom
     }
     return out
   }
 
-  private fun synthWhistle(): DoubleArray {
-    val count = (SAMPLE_RATE * 0.62).toInt()
+  private fun synthBoing(): DoubleArray {
+    val count = (SAMPLE_RATE * 0.65).toInt()
     val out = DoubleArray(count)
     var phase = 0.0
     for (i in 0 until count) {
       val t = i.toDouble() / SAMPLE_RATE
-      // Gentle melodic upward-downward whistle glide
-      val freq = when {
-        t < 0.24 -> 980.0 + 540.0 * (t / 0.24)
-        else -> 1520.0 - 220.0 * sin(PI * ((t - 0.24) / 0.38).coerceIn(0.0, 1.0))
-      } + 16.0 * sin(2.0 * PI * 6.5 * t)
+      // Classic cartoon springy pitch-bent wobble
+      val sweep = 190.0 + 360.0 * (1.0 - exp(-t * 8.0))
+      val wobble = 115.0 * sin(2.0 * PI * 14.5 * t) * exp(-t * 2.2)
+      val freq = (sweep + wobble).coerceAtLeast(110.0)
       phase += 2.0 * PI * freq / SAMPLE_RATE
-      val env = (1.0 - exp(-t * 40.0)) * exp(-t * 2.2) *
-        if (t > 0.45) ((0.62 - t) / 0.17).coerceIn(0.0, 1.0) else 1.0
-      out[i] = (sin(phase) * 0.88 + sin(phase * 2.0) * 0.08) * env * 0.68
+      val env = (1.0 - exp(-t * 180.0)) * exp(-t * 3.1)
+      out[i] = (sin(phase) * 0.78 + sin(phase * 2.0) * 0.16 + sin(phase * 3.0) * 0.06) * env
     }
     return out
   }
 
-  private fun synthSparkle(): DoubleArray {
+  private fun synthSadTrombone(): DoubleArray {
+    val count = (SAMPLE_RATE * 1.18).toInt()
+    val out = DoubleArray(count)
+    // Classic "wah - wah - wah - waaaaaah" descending brass slides
+    val notes = listOf(
+      Triple(0.00, 0.24, 293.66), // D4
+      Triple(0.26, 0.24, 277.18), // C#4
+      Triple(0.52, 0.24, 261.63), // C4
+      Triple(0.78, 0.40, 246.94)  // B3 drooping down
+    )
+    var phase = 0.0
+    for (i in 0 until count) {
+      val t = i.toDouble() / SAMPLE_RATE
+      var valOut = 0.0
+      for ((idx, note) in notes.withIndex()) {
+        val (start, dur, baseFreq) = note
+        val dt = t - start
+        if (dt in 0.0..dur) {
+          val p = dt / dur
+          val bend = if (idx == 3) {
+            baseFreq - (34.0 * p) + 4.5 * sin(2.0 * PI * 6.5 * dt)
+          } else {
+            baseFreq - (6.0 * p)
+          }
+          phase += 2.0 * PI * bend / SAMPLE_RATE
+          val env = (1.0 - exp(-dt * 45.0)) * exp(-dt * (if (idx == 3) 2.2 else 4.5))
+          val brass = sin(phase) * 0.60 + sin(phase * 2.0) * 0.24 + sin(phase * 3.0) * 0.11 + sin(phase * 4.0) * 0.05
+          valOut += brass * env
+        }
+      }
+      out[i] = valOut * 0.85
+    }
+    return out
+  }
+
+  private fun synthWow(): DoubleArray {
     val count = (SAMPLE_RATE * 0.72).toInt()
     val out = DoubleArray(count)
-    val arp = listOf(1046.50, 1318.51, 1567.98, 2093.00, 1760.00) // C6 pentatonic shimmer
+    var phase = 0.0
     for (i in 0 until count) {
       val t = i.toDouble() / SAMPLE_RATE
-      var sum = 0.0
-      arp.forEachIndexed { idx, freq ->
-        val dt = t - (idx * 0.065)
-        if (dt >= 0.0) {
-          val env = (1.0 - exp(-dt * 200.0)) * exp(-dt * 6.5)
-          sum += (sin(2.0 * PI * freq * dt) * 0.78 + sin(2.0 * PI * freq * 1.5 * dt) * 0.14) * env * 0.34
-        }
-      }
-      out[i] = sum
-    }
-    return out
-  }
-
-  private fun synthApplause(): DoubleArray {
-    val count = (SAMPLE_RATE * 0.88).toInt()
-    val out = DoubleArray(count)
-    val rng = Random(42)
-    val clapTimes = listOf(0.0, 0.07, 0.12, 0.18, 0.24, 0.31, 0.38, 0.44, 0.51, 0.58, 0.66)
-    var lp = 0.0
-    for (i in 0 until count) {
-      val t = i.toDouble() / SAMPLE_RATE
-      var env = 0.0
-      for (ct in clapTimes) {
-        val dt = t - ct
-        if (dt >= 0.0 && dt < 0.095) {
-          env += exp(-dt * 52.0) * (1.0 - exp(-dt * 420.0))
-        }
-      }
-      val raw = rng.nextDouble(-1.0, 1.0)
-      lp += 0.26 * (raw - lp)
-      val clap = (raw - lp * 0.48) * env.coerceAtMost(1.3) * 0.48
-      // Subtle celebratory chime underneath for rich polish
-      val chord = if (t < 0.75) {
-        val cEnv = (1.0 - exp(-t * 80.0)) * exp(-t * 3.8) * 0.18
-        (sin(2.0 * PI * 523.25 * t) + sin(2.0 * PI * 659.25 * t) + sin(2.0 * PI * 783.99 * t)) * cEnv
-      } else 0.0
-      out[i] = clap + chord
+      // Expressive upward-then-downward vocal "WOOOW" glide
+      val freq = when {
+        t < 0.25 -> 280.0 + 380.0 * sin(PI * (t / 0.25) * 0.5)
+        else -> 660.0 - 260.0 * ((t - 0.25) / 0.47)
+      } + 12.0 * sin(2.0 * PI * 5.8 * t)
+      phase += 2.0 * PI * freq / SAMPLE_RATE
+      val env = (1.0 - exp(-t * 38.0)) *
+        if (t > 0.50) ((0.72 - t) / 0.22).coerceIn(0.0, 1.0) else 1.0
+      val vowel = sin(phase) * 0.65 + sin(phase * 2.0) * 0.22 + sin(phase * 3.0) * 0.08
+      out[i] = vowel * env * 0.82
     }
     return out
   }

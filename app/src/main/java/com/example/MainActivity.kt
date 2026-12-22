@@ -7,12 +7,19 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.core.security.BiometricHelper
 import com.example.ui.VaultApp
 import com.example.ui.VaultViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
 
@@ -43,9 +50,15 @@ class MainActivity : FragmentActivity() {
     )
 
     setContent {
+      var canUseBiometrics by remember { mutableStateOf(false) }
+      LaunchedEffect(Unit) {
+        canUseBiometrics = withContext(Dispatchers.IO) {
+          runCatching { BiometricHelper.canUseBiometrics(this@MainActivity) }.getOrDefault(false)
+        }
+      }
       VaultApp(
         viewModel = viewModel,
-        canUseBiometrics = BiometricHelper.canUseBiometrics(this),
+        canUseBiometrics = canUseBiometrics,
         onRequestBiometricUnlock = { onError ->
           BiometricHelper.promptUnlock(
             activity = this,

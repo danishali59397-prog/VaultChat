@@ -10,47 +10,47 @@ enum class ChatWallpaperPreset(
   val secondaryHex: Long,
   val patternType: String
 ) {
-  AURORA_GLASS("aurora_glass", "Aurora Glass", 0xFF050C1B, 0xFF0E2942, "aurora_glass"),
-  OBSIDIAN_SLATE("obsidian_slate", "Obsidian Slate", 0xFF0B0E13, 0xFF151922, "obsidian_slate"),
-  CUTE_PASTEL_HEARTS("pastel_hearts", "Cute Pastel Hearts", 0xFF211124, 0xFF331B36, "pastel_hearts"),
-  FUNNY_DOODLE_EMOJI("doodle_emoji", "Funny Doodle Emoji", 0xFF101826, 0xFF1C283C, "doodle_emoji"),
-  CYBER_NEON("cyber_neon", "Cyber Neon", 0xFF05131E, 0xFF1A1038, "cyber_neon"),
+  MOONLIT_NIGHT("moonlit_night", "Moonlit Night Sky", 0xFF060B1E, 0xFF1A2854, "moonlit_night"),
+  FLORAL_BOTANICAL("floral_botanical", "Floral Dark Botanical", 0xFF0B1412, 0xFF131D1B, "floral_botanical"),
+  RAINY_NEON_CITY("rainy_neon_city", "Rainy Neon City", 0xFF070917, 0xFF1D1536, "rainy_neon_city"),
+  CUTE_DOODLE_ART("cute_doodle_art", "Cute Doodle Art", 0xFF141826, 0xFF1C2135, "cute_doodle_art"),
   GALLERY_PHOTO("gallery", "Custom Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
 
   companion object {
     fun fromId(id: String?): ChatWallpaperPreset = when (id) {
-      "aurora_glass", "aurora", "emerald" -> AURORA_GLASS
-      "obsidian_slate", "default", "carbon", "amoled", "cyber" -> OBSIDIAN_SLATE
-      "pastel_hearts", "rose", "sunset" -> CUTE_PASTEL_HEARTS
-      "doodle_emoji", "starlight", "nebula_violet" -> FUNNY_DOODLE_EMOJI
-      "cyber_neon", "cyber_teal", "teal_dots", "ocean" -> CYBER_NEON
+      "moonlit_night", "aurora_glass", "aurora", "emerald", "obsidian_slate", "default", "carbon", "amoled", "cyber", "sunset_coral", "sunset" -> MOONLIT_NIGHT
+      "floral_botanical", "pastel_hearts", "rose" -> FLORAL_BOTANICAL
+      "rainy_neon_city", "cyber_neon", "cyber_teal", "teal_dots", "ocean" -> RAINY_NEON_CITY
+      "cute_doodle_art", "doodle_emoji", "starlight", "nebula_violet" -> CUTE_DOODLE_ART
       "gallery" -> GALLERY_PHOTO
-      else -> AURORA_GLASS
+      else -> MOONLIT_NIGHT
     }
   }
 }
 
 enum class ChatBubbleStyle(val id: String, val label: String, val cornerDp: Int) {
   BOLD_CARD("bold_card", "Bold Card", 14),
-  GLASSMORPHIC("glassmorphic", "Glassmorphic", 18),
-  GRADIENT_LUXE("gradient_luxe", "Gradient Luxe", 20),
-  MINIMAL_PILL("minimal_pill", "Minimal Pill", 24);
+  FLORAL_ACCENT("floral_accent", "Floral Accent", 18),
+  ORGANIC_CLOUD("organic_cloud", "Organic Cloud", 22),
+  RIBBON_TAG("ribbon_tag", "Ribbon Tag", 14),
+  COMIC_SKETCH("comic_sketch", "Comic Sketch", 10);
 
   companion object {
     fun fromId(id: String?): ChatBubbleStyle = when (id) {
-      "bold_card", "neon_edge", "flat", "neon" -> BOLD_CARD
-      "glassmorphic", "glass" -> GLASSMORPHIC
-      "gradient_luxe", "classic", "cozy" -> GRADIENT_LUXE
-      "minimal_pill", "pill" -> MINIMAL_PILL
-      else -> GLASSMORPHIC
+      "bold_card", "flat" -> BOLD_CARD
+      "floral_accent", "gradient_luxe", "classic", "cozy" -> FLORAL_ACCENT
+      "organic_cloud", "minimal_pill", "pill" -> ORGANIC_CLOUD
+      "ribbon_tag", "glassmorphic", "glass" -> RIBBON_TAG
+      "comic_sketch", "neon_edge", "neon" -> COMIC_SKETCH
+      else -> BOLD_CARD
     }
   }
 }
 
 @Immutable
 data class ChatThemeConfig(
-  val wallpaper: ChatWallpaperPreset = ChatWallpaperPreset.AURORA_GLASS,
-  val bubbleStyle: ChatBubbleStyle = ChatBubbleStyle.GLASSMORPHIC,
+  val wallpaper: ChatWallpaperPreset = ChatWallpaperPreset.MOONLIT_NIGHT,
+  val bubbleStyle: ChatBubbleStyle = ChatBubbleStyle.BOLD_CARD,
   val bubbleAccentHex: Long = 0xFF22D3EE,
   val galleryBlobName: String? = null,
   val galleryDimAlpha: Float = 0.56f,

@@ -189,6 +189,7 @@ import com.example.domain.model.MastiCard
 import com.example.domain.model.MastiDeckCatalog
 import com.example.domain.model.MessageType
 import com.example.domain.model.ParticleBurstStyle
+import com.example.domain.model.PendingMediaUpload
 import com.example.domain.model.RapidFirePoll
 import com.example.domain.model.ReactionCatalog
 import com.example.domain.model.SecretNotePayload
@@ -202,7 +203,9 @@ import com.example.domain.model.detectBurstStyle
 import com.example.ui.components.BuiltInStickerArt
 import com.example.ui.components.ChatWallpaperLayer
 import com.example.ui.components.ChatWallpaperThemeDialog
-import com.example.ui.components.gradientLuxeBrush
+import com.example.ui.components.decorativeBubbleBackdrop
+import com.example.ui.components.decorativeBubbleCornerAccent
+import com.example.ui.components.decorativeBubbleShape
 import com.example.ui.components.MastiCardBubble
 import com.example.ui.components.MastiDeckDialog
 import com.example.ui.components.MoodVibeBar
@@ -245,8 +248,10 @@ import kotlin.math.roundToInt
 @Composable
 fun ChatDetailScreen(
   contact: VaultContact?,
+  fallbackPeerId: String = "",
   allContacts: List<VaultContact> = emptyList(),
   messages: List<ChatMessage>,
+  pendingUploads: List<PendingMediaUpload> = emptyList(),
   hasOlderMessages: Boolean,
   chatTheme: ChatThemeConfig,
   customStickers: List<ChatMessage>,
@@ -270,7 +275,7 @@ fun ChatDetailScreen(
   onConnectP2p: () -> Unit = {},
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   loadFullImageBitmap: suspend (ChatMessage) -> Bitmap? = loadDecryptedBitmap,
-  onDecryptMediaToTempFile: suspend (ChatMessage) -> Result<File> = { Result.failure(IllegalStateException("Media viewer unavailable")) },
+  onDecryptMediaToTempFile: suspend (ChatMessage, ((Float) -> Unit)?) -> Result<File> = { _, _ -> Result.failure(IllegalStateException("Media viewer unavailable")) },
   onShredTempPreviewFile: (File?) -> Unit = {},
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
   onLoadOlderMessages: () -> Unit,
@@ -528,6 +533,15 @@ fun ChatDetailScreen(
     lastSeenMessageCount = messages.size
   }
 
+  LaunchedEffect(pendingUploads.size) {
+    if (pendingUploads.isNotEmpty()) {
+      val headerOffset = if (showLoadOlder) 2 else 1
+      val target = (headerOffset + messages.size + pendingUploads.lastIndex).coerceAtLeast(0)
+      listState.animateScrollToItem(target)
+      showNewMessagePill = false
+    }
+  }
+
   LaunchedEffect(isNearBottom) {
     if (isNearBottom) showNewMessagePill = false
   }
@@ -756,6 +770,42 @@ fun ChatDetailScreen(
                     overflow = TextOverflow.Ellipsis
                   )
                 }
+              }
+            }
+          } else if (fallbackPeerId.isNotBlank()) {
+            val p2pColor = when (peerP2pState) {
+              PeerP2pState.P2P_DIRECT -> VaultEmerald
+              PeerP2pState.CONNECTING, PeerP2pState.NAT_FAILED -> VaultAmber
+              PeerP2pState.OFFLINE_STANDBY -> TextTertiary
+            }
+            Row(
+              modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .padding(vertical = 2.dp, horizontal = 2.dp)
+                .testTag("chat_header_fallback"),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              VaultAvatar(alias = fallbackPeerId, vaultId = fallbackPeerId, size = 38.dp)
+              Spacer(modifier = Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = fallbackPeerId,
+                  style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                  color = TextPrimary,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                  text = peerP2pState.label,
+                  style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.SemiBold
+                  ),
+                  color = p2pColor,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
               }
             }
           } else {
@@ -1263,6 +1313,18 @@ fun ChatDetailScreen(
                 onCycleVoiceSpeed = onCycleVoiceSpeed
               )
             }
+          }
+
+          items(
+            items = pendingUploads,
+            key = { it.id },
+            contentType = { "pending_media" }
+          ) { upload ->
+            PendingMediaUploadBubble(
+              upload = upload,
+              accentColor = Color(chatTheme.bubbleAccentHex),
+              corner = chatTheme.bubbleStyle.cornerDp.dp
+            )
           }
         }
 
@@ -2743,62 +2805,63 @@ private fun MessageBubble(
   }
 
   val perf = LocalDevicePerf.current
-  val corner = chatTheme.bubbleStyle.cornerDp.dp
-  val shape = if (chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) {
-    RoundedCornerShape(
-      topStart = corner,
-      topEnd = corner,
-      bottomStart = if (message.isOutgoing) corner else 8.dp,
-      bottomEnd = if (message.isOutgoing) 8.dp else corner
+  val shape = remember(chatTheme.bubbleStyle, message.isOutgoing, message.id) {
+    decorativeBubbleShape(
+      style = chatTheme.bubbleStyle,
+      isOutgoing = message.isOutgoing,
+      seedKey = message.id
     )
-  } else if (message.isOutgoing) {
-    RoundedCornerShape(topStart = corner, topEnd = 6.dp, bottomStart = corner, bottomEnd = corner)
-  } else {
-    RoundedCornerShape(topStart = 6.dp, topEnd = corner, bottomStart = corner, bottomEnd = corner)
   }
-
-  val isGradientOutgoing = !message.isDeleted &&
-    message.isOutgoing &&
-    chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE
 
   val bg = when {
     message.isDeleted -> palette.surface.copy(alpha = 0.45f)
     !message.isOutgoing -> when (chatTheme.bubbleStyle) {
       ChatBubbleStyle.BOLD_CARD -> Color(0xFF141C2B)
-      ChatBubbleStyle.GLASSMORPHIC -> Color(0xFF0F172A).copy(alpha = 0.66f)
-      ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF1A2232).copy(alpha = 0.94f)
-      ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF18202E)
+      ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF13201C).copy(alpha = 0.94f)
+      ChatBubbleStyle.ORGANIC_CLOUD -> Color(0xFF182236).copy(alpha = 0.93f)
+      ChatBubbleStyle.RIBBON_TAG -> Color(0xFF1B192B).copy(alpha = 0.94f)
+      ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF121622)
     }
     chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.34f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.24f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.28f)
-    else -> accentColor.copy(alpha = 0.24f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF211526).copy(alpha = 0.94f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.30f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.28f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF0E1420)
+    else -> accentColor.copy(alpha = 0.28f)
   }
   val border = when {
     isSelected -> palette.accent
     isHighlighted -> VaultAmber
     message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
     message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.9f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.32f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.16f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFFF9A8D4).copy(alpha = 0.58f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.56f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> Color.White.copy(alpha = 0.32f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> accentColor.copy(alpha = 0.98f)
     !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> Color.White.copy(alpha = 0.28f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.18f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
-    else -> Color.White.copy(alpha = 0.1f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF86EFAC).copy(alpha = 0.45f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> Color.White.copy(alpha = 0.22f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.44f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color.White.copy(alpha = 0.85f)
+    else -> Color.White.copy(alpha = 0.14f)
   }
   val borderWidth = when {
     isSelected || isHighlighted -> 2.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> 2.dp
     chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> 1.5.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.dp
-    else -> 0.9.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> 1.15.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> 1.1.dp
+    else -> 1.dp
   }
-  val bubbleMetaColor = if (isGradientOutgoing) Color.White.copy(alpha = 0.78f) else TextTertiary
+  val bubbleMetaColor = TextTertiary
   val bubbleShadow = if (
     !perf.isLowRamDevice &&
     !message.isDeleted &&
-    (chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL || chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD)
+    chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD
   ) 4.dp else 0.dp
+  val comicTiltDeg = if (!message.isDeleted && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH) {
+    if (message.isOutgoing) 1.3f else -1.3f
+  } else 0f
 
   Box(modifier = Modifier.fillMaxWidth()) {
     Box(
@@ -2830,22 +2893,35 @@ private fun MessageBubble(
       contentAlignment = alignment
     ) {
       Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
-      val surfaceBgModifier = if (isGradientOutgoing) {
-        Modifier.background(remember(chatTheme.bubbleAccentHex) { gradientLuxeBrush(chatTheme.bubbleAccentHex) })
-      } else {
-        Modifier.background(bg)
-      }
       val borderModifier = if (borderWidth > 0.dp) {
         Modifier.border(BorderStroke(borderWidth, border), shape)
       } else {
         Modifier
       }
-      Column(
+      Box(
         modifier = Modifier
           .widthIn(max = 320.dp)
+          .graphicsLayer {
+            if (comicTiltDeg != 0f) rotationZ = comicTiltDeg
+          }
+          .decorativeBubbleBackdrop(
+            style = chatTheme.bubbleStyle,
+            isOutgoing = message.isOutgoing,
+            accentColor = accentColor,
+            isDeleted = message.isDeleted
+          )
+          .decorativeBubbleCornerAccent(
+            style = chatTheme.bubbleStyle,
+            isOutgoing = message.isOutgoing,
+            accentColor = accentColor,
+            isDeleted = message.isDeleted
+          )
+      ) {
+      Column(
+        modifier = Modifier
           .then(if (bubbleShadow > 0.dp) Modifier.shadow(bubbleShadow, shape) else Modifier)
           .clip(shape)
-          .then(surfaceBgModifier)
+          .background(bg)
           .then(borderModifier)
           .combinedClickable(
             onClick = {
@@ -2864,7 +2940,10 @@ private fun MessageBubble(
               onLongPress()
             }
           )
-          .padding(horizontal = 13.dp, vertical = 10.dp)
+          .padding(
+            horizontal = if (chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 15.dp else 13.dp,
+            vertical = if (chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG) 12.dp else 10.dp
+          )
       ) {
         // Quoted reply preview strictly AT THE TOP (ABOVE message content) & tappable to scroll/highlight
         if (!message.replyPreviewText.isNullOrBlank()) {
@@ -2911,7 +2990,7 @@ private fun MessageBubble(
           )
         } else when (message.type) {
           MessageType.SOUND_EMOJI -> {
-            val emoji = SoundEmoji.fromId(message.soundEmojiId) ?: SoundEmoji.POP
+            val emoji = SoundEmoji.fromId(message.soundEmojiId) ?: SoundEmoji.LAUGH
             val bounce = remember { Animatable(1f) }
             Row(
               verticalAlignment = Alignment.CenterVertically,
@@ -3179,12 +3258,13 @@ private fun MessageBubble(
               }
             }
             val isBoldCard = chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD
+            val isComicSketch = chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH
             val msgTextStyle = MaterialTheme.typography.bodyLarge.copy(
               lineHeight = 22.sp,
-              fontWeight = if (isBoldCard) FontWeight.Medium else FontWeight.Normal,
+              fontWeight = if (isBoldCard || isComicSketch) FontWeight.Medium else FontWeight.Normal,
               fontSize = if (isBoldCard) 15.5.sp else 16.sp
             )
-            val msgTextColor = if (isBoldCard || isGradientOutgoing) Color(0xFFFFFFFF) else TextPrimary
+            val msgTextColor = Color(0xFFFFFFFF)
             if (highlightedText != null) {
               Text(
                 text = highlightedText,
@@ -3328,6 +3408,7 @@ private fun MessageBubble(
           }
         }
       }
+      }
 
       // Floating Emoji Reactions row
       if (message.reactions.isNotEmpty()) {
@@ -3430,10 +3511,138 @@ private fun EncryptedPhotoPreview(
  * Decrypts strictly on Dispatchers.IO and securely shreds any temporary preview file on close/dispose.
  */
 @Composable
+private fun PendingMediaUploadBubble(
+  upload: PendingMediaUpload,
+  accentColor: Color,
+  corner: androidx.compose.ui.unit.Dp
+) {
+  val shape = RoundedCornerShape(
+    topStart = corner,
+    topEnd = 6.dp,
+    bottomStart = corner,
+    bottomEnd = corner
+  )
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = 4.dp, vertical = 2.dp),
+    contentAlignment = Alignment.CenterEnd
+  ) {
+    Column(
+      modifier = Modifier
+        .width(236.dp)
+        .clip(shape)
+        .background(accentColor.copy(alpha = 0.24f))
+        .border(BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)), shape)
+        .padding(6.dp)
+        .testTag("pending_media_bubble_${upload.id}")
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(176.dp)
+          .clip(RoundedCornerShape((corner - 4.dp).coerceAtLeast(8.dp)))
+          .background(ObsidianVoid.copy(alpha = 0.72f)),
+        contentAlignment = Alignment.Center
+      ) {
+        val bmp = upload.previewBitmap
+        if (bmp != null) {
+          Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = if (upload.isVideo) "Sending video" else "Sending photo",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(Color.Black.copy(alpha = 0.42f))
+          )
+        }
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Box(
+            modifier = Modifier
+              .size(52.dp)
+              .clip(CircleShape)
+              .background(Color.Black.copy(alpha = 0.56f)),
+            contentAlignment = Alignment.Center
+          ) {
+            CircularProgressIndicator(
+              color = VaultEmerald,
+              strokeWidth = 3.dp,
+              modifier = Modifier.size(36.dp)
+            )
+            Icon(
+              imageVector = if (upload.isVideo) Icons.Rounded.Videocam else Icons.Rounded.Lock,
+              contentDescription = null,
+              tint = Color.White,
+              modifier = Modifier.size(16.dp)
+            )
+          }
+          Surface(
+            color = Color.Black.copy(alpha = 0.68f),
+            shape = CircleShape
+          ) {
+            Text(
+              text = upload.statusLabel,
+              style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = JetBrainsMonoFamily,
+                fontWeight = FontWeight.SemiBold
+              ),
+              color = Color.White,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+          }
+        }
+        if (upload.isVideo) {
+          Surface(
+            color = Color.Black.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(6.dp),
+            modifier = Modifier
+              .align(Alignment.TopStart)
+              .padding(8.dp)
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+              Icon(Icons.Rounded.Videocam, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+              Text(
+                text = "VIDEO",
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = Color.White
+              )
+            }
+          }
+        }
+      }
+      Spacer(modifier = Modifier.height(4.dp))
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = if (upload.isViewOnce) "View-once · ${upload.statusLabel}" else upload.statusLabel,
+          style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+          color = TextSecondary
+        )
+      }
+    }
+  }
+}
+
+@Composable
 private fun FullScreenMediaViewerDialog(
   message: ChatMessage,
   loadFullImageBitmap: suspend (ChatMessage) -> Bitmap?,
-  onDecryptMediaToTempFile: suspend (ChatMessage) -> Result<File>,
+  onDecryptMediaToTempFile: suspend (ChatMessage, ((Float) -> Unit)?) -> Result<File>,
   onShredTempPreviewFile: (File?) -> Unit,
   onDismiss: () -> Unit
 ) {
@@ -3443,6 +3652,8 @@ private fun FullScreenMediaViewerDialog(
   var tempVideoFile by remember(message.id) { mutableStateOf<File?>(null) }
   var videoError by remember(message.id) { mutableStateOf<String?>(null) }
   var isDecryptingVideo by remember(message.id) { mutableStateOf(isVideo) }
+  var decryptProgress by remember(message.id) { mutableFloatStateOf(0f) }
+  var showPct by remember(message.id) { mutableStateOf(false) }
 
   var imageBitmap by remember(message.id) { mutableStateOf<Bitmap?>(null) }
   var isDecryptingImage by remember(message.id) { mutableStateOf(!isVideo) }
@@ -3453,11 +3664,22 @@ private fun FullScreenMediaViewerDialog(
 
   val latestShred by rememberUpdatedState(onShredTempPreviewFile)
 
+  LaunchedEffect(isDecryptingVideo) {
+    if (isDecryptingVideo) {
+      showPct = false
+      delay(1_000L)
+      if (isDecryptingVideo) showPct = true
+    } else {
+      showPct = false
+    }
+  }
+
   LaunchedEffect(message.id, isVideo) {
     if (isVideo) {
       isDecryptingVideo = true
+      decryptProgress = 0f
       videoError = null
-      val res = onDecryptMediaToTempFile(message)
+      val res = onDecryptMediaToTempFile(message) { p -> decryptProgress = p }
       res.onSuccess { file ->
         tempVideoFile = file
       }.onFailure { err ->
@@ -3504,12 +3726,25 @@ private fun FullScreenMediaViewerDialog(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
           ) {
-            CircularProgressIndicator(color = palette.accent)
-            Text(
-              "Streaming VCCH decrypt…",
-              style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
-              color = Color.White.copy(alpha = 0.85f)
-            )
+            if (showPct && decryptProgress > 0f) {
+              CircularProgressIndicator(
+                progress = { decryptProgress.coerceIn(0f, 1f) },
+                color = palette.accent,
+                trackColor = Color.White.copy(alpha = 0.2f)
+              )
+              Text(
+                "Decrypting ${(decryptProgress * 100).toInt().coerceIn(0, 100)}%…",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = Color.White.copy(alpha = 0.9f)
+              )
+            } else {
+              CircularProgressIndicator(color = palette.accent)
+              Text(
+                "Decrypting video…",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = Color.White.copy(alpha = 0.85f)
+              )
+            }
           }
         }
         isVideo && videoError != null -> {

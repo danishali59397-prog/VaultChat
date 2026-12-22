@@ -39,6 +39,7 @@ import com.example.domain.model.ChatStorageSummary
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
 import com.example.domain.model.MastiCard
+import com.example.domain.model.PendingMediaUpload
 import com.example.domain.model.PersonalVaultMedia
 import com.example.domain.model.PersonalVaultState
 import com.example.domain.model.RapidFirePoll
@@ -68,6 +69,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -232,6 +234,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   @Volatile
   private var identityReady: Boolean = false
 
+  // Persistent in-memory caches so active chat header & messages never flash blank during navigation or media picker return
+  private val cachedContacts = java.util.concurrent.ConcurrentHashMap<String, VaultContact>()
+  private val cachedMessages = java.util.concurrent.ConcurrentHashMap<String, List<ChatMessage>>()
+
+  private val _pendingMediaUploads = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
+  val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
+
   // Byte-sized LRU cache scaled to device RAM (3 MB on <4GB phones, 8 MB otherwise)
   private val decryptedBitmapCache = object : LruCache<String, Bitmap>(devicePerf.bitmapCacheMaxBytes) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -243,7 +252,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     observeWebRtcP2pEvents()
     observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       repository.initializeIdentity()
       identityReady = true
       repository.purgeExpiredMessages()
@@ -407,9 +416,9 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun onAppResumed() {
     suppressAutoLockUntilMs = 0L
     if (identityReady) {
-      repository.onAppForegrounded()
-      if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
-        viewModelScope.launch {
+      viewModelScope.launch(Dispatchers.IO) {
+        repository.onAppForegrounded()
+        if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
           repository.connectRtdbAndRegister()
         }
       }
@@ -446,6 +455,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     _playbackProgress.value = 0f
     _isDecoySession.value = false
     decryptedBitmapCache.evictAll()
+    viewModelScope.launch(Dispatchers.IO) { repository.clearEphemeralMediaCaches() }
     _lockState.value = if (settings.value.hasVaultPin) {
       LockUiState.Locked()
     } else {
@@ -549,6 +559,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     discardVoicePreview()
     voiceNoteManager.release()
     decryptedBitmapCache.evictAll()
+    cachedContacts.clear()
+    cachedMessages.clear()
+    _pendingMediaUploads.value = emptyMap()
+    repository.clearEphemeralMediaCaches()
     _isDecoySession.value = false
     repository.executePanicWipe(isDuressTrigger = isDuressTrigger)
     _wipeUnlockedSignal.tryEmit(Unit)
@@ -573,10 +587,36 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun observeContact(vaultId: String): Flow<VaultContact?> = repository.observeContact(vaultId)
-  fun observeMessages(contactId: String): Flow<List<ChatMessage>> = repository.observeMessages(contactId)
+  fun getCachedContact(vaultId: String): VaultContact? {
+    val key = vaultId.uppercase()
+    cachedContacts[key]?.let { return it }
+    return contacts.value.firstOrNull { it.vaultId.equals(vaultId, ignoreCase = true) }?.also {
+      cachedContacts[key] = it
+    }
+  }
+
+  fun getCachedMessages(contactId: String): List<ChatMessage> =
+    cachedMessages[contactId.uppercase()].orEmpty()
+
+  fun observeContact(vaultId: String): Flow<VaultContact?> =
+    repository.observeContact(vaultId).onEach { found ->
+      if (found != null) cachedContacts[vaultId.uppercase()] = found
+    }
+
+  fun observeMessages(contactId: String): Flow<List<ChatMessage>> =
+    repository.observeMessages(contactId).onEach { list ->
+      if (list.isNotEmpty() || !cachedMessages.containsKey(contactId.uppercase())) {
+        cachedMessages[contactId.uppercase()] = list
+      }
+    }
+
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> =
-    repository.observeRecentMessages(contactId, limit)
+    repository.observeRecentMessages(contactId, limit).onEach { list ->
+      if (list.isNotEmpty() || !cachedMessages.containsKey(contactId.uppercase())) {
+        cachedMessages[contactId.uppercase()] = list
+      }
+    }
+
   fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
   fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> = repository.observeChatTheme(contactId)
 
@@ -1017,9 +1057,85 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun updatePendingUpload(contactId: String, uploadId: String, transform: (PendingMediaUpload) -> PendingMediaUpload) {
+    val key = contactId.uppercase()
+    val current = _pendingMediaUploads.value[key].orEmpty()
+    if (current.isEmpty()) return
+    val next = current.map { if (it.id == uploadId) transform(it) else it }
+    _pendingMediaUploads.value = _pendingMediaUploads.value + (key to next)
+  }
+
+  private fun removePendingUpload(contactId: String, uploadId: String) {
+    val key = contactId.uppercase()
+    val current = _pendingMediaUploads.value[key].orEmpty().filterNot { it.id == uploadId }
+    _pendingMediaUploads.value = if (current.isEmpty()) {
+      _pendingMediaUploads.value - key
+    } else {
+      _pendingMediaUploads.value + (key to current)
+    }
+  }
+
+  private fun decodeFastLocalPreview(uri: Uri, isVideo: Boolean): Bitmap? = runCatching {
+    val app = getApplication<Application>()
+    if (isVideo) {
+      val retriever = android.media.MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(app, uri)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+          retriever.getScaledFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 260, 260)
+            ?: retriever.frameAtTime
+        } else {
+          retriever.frameAtTime
+        }
+      } finally {
+        runCatching { retriever.release() }
+      }
+    } else {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+      var inSample = 1
+      while (bounds.outWidth / inSample > 280 || bounds.outHeight / inSample > 280) {
+        inSample *= 2
+      }
+      val opts = BitmapFactory.Options().apply {
+        inSampleSize = inSample
+        inPreferredConfig = Bitmap.Config.RGB_565
+      }
+      app.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+  }.getOrNull()
+
   fun sendMediaUri(contactId: String, uri: Uri, isVideo: Boolean, isViewOnce: Boolean) {
-    viewModelScope.launch {
-      val result = repository.sendMediaAttachment(contactId, uri, isVideo, isViewOnce)
+    val key = contactId.uppercase()
+    val pendingId = "pending_${java.util.UUID.randomUUID()}"
+    val optimistic = PendingMediaUpload(
+      id = pendingId,
+      contactId = key,
+      isVideo = isVideo,
+      isViewOnce = isViewOnce,
+      previewBitmap = null,
+      statusLabel = "Encrypting..."
+    )
+    // Insert optimistic bubble IMMEDIATELY before returning to UI thread
+    _pendingMediaUploads.value = _pendingMediaUploads.value + (key to (_pendingMediaUploads.value[key].orEmpty() + optimistic))
+
+    viewModelScope.launch(Dispatchers.IO) {
+      // Decode tiny local preview thumbnail in milliseconds so user sees it instantly
+      val preview = decodeFastLocalPreview(uri, isVideo)
+      if (preview != null) {
+        updatePendingUpload(key, pendingId) { it.copy(previewBitmap = preview) }
+      }
+      val result = repository.sendMediaAttachment(
+        contactId = contactId,
+        uri = uri,
+        isVideo = isVideo,
+        isViewOnce = isViewOnce,
+        onStageChanged = { stage ->
+          updatePendingUpload(key, pendingId) { it.copy(statusLabel = stage) }
+        }
+      )
+      removePendingUpload(key, pendingId)
       if (result.isFailure) {
         val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
           ?: if (isVideo) "Could not encrypt video (${settings.value.maxMediaLimit.label} max)"
@@ -1342,11 +1458,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
     val maxPx = if (devicePerf.isLowRamDevice) 1280 else 1920
     val preferredConfig = if (devicePerf.isLowRamDevice) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
-    repository.decodeMessageBitmap(message, maxPx, preferredConfig)
+    repository.decodeMessageBitmap(message, maxPx, preferredConfig, useDiskCache = false)
   }
 
-  suspend fun decryptMessageMediaToTempFile(message: ChatMessage): Result<java.io.File> =
-    repository.decryptMessageMediaToTempFile(message)
+  suspend fun decryptMessageMediaToTempFile(
+    message: ChatMessage,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<java.io.File> =
+    repository.decryptMessageMediaToTempFile(message, onProgress)
 
   fun shredTempPreviewFile(file: java.io.File?) {
     viewModelScope.launch(Dispatchers.IO) {
@@ -1603,10 +1722,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   fun restorePersonalVaultMediaToGallery(
     item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null,
     onComplete: (Boolean) -> Unit = {}
   ) {
     viewModelScope.launch(Dispatchers.IO) {
-      val res = repository.restorePersonalVaultMediaToGallery(item)
+      val res = repository.restorePersonalVaultMediaToGallery(item, onProgress)
       withContext(Dispatchers.Main) {
         if (res.isSuccess) {
           _toastEvents.tryEmit("Restored to Gallery (${res.getOrNull()})")
@@ -1622,8 +1742,53 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  suspend fun decryptPersonalVaultMediaToTempFile(item: PersonalVaultMedia): Result<java.io.File> =
-    repository.decryptPersonalVaultMediaToTempFile(item)
+  fun restorePersonalVaultMediaBulk(
+    items: List<PersonalVaultMedia>,
+    onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    onComplete: (restored: Int, total: Int) -> Unit = { _, _ -> }
+  ) {
+    if (items.isEmpty()) {
+      onComplete(0, 0)
+      return
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      var restored = 0
+      items.forEachIndexed { idx, item ->
+        val res = repository.restorePersonalVaultMediaToGallery(item)
+        if (res.isSuccess) restored++
+        withContext(Dispatchers.Main) {
+          onProgress(idx + 1, items.size)
+        }
+      }
+      withContext(Dispatchers.Main) {
+        if (restored == items.size) {
+          _toastEvents.tryEmit("Restored $restored item(s) to Gallery")
+        } else {
+          _toastEvents.tryEmit("Restored $restored of ${items.size} item(s) to Gallery")
+        }
+        onComplete(restored, items.size)
+      }
+    }
+  }
+
+  fun deletePersonalVaultMediaBulk(itemIds: Set<String>) {
+    if (itemIds.isEmpty()) return
+    viewModelScope.launch(Dispatchers.IO) {
+      itemIds.forEach { id ->
+        decryptedBitmapCache.remove("pv:$id")
+        repository.deletePersonalVaultMedia(id)
+      }
+      withContext(Dispatchers.Main) {
+        _toastEvents.tryEmit("Shredded ${itemIds.size} item(s) from Personal Vault")
+      }
+    }
+  }
+
+  suspend fun decryptPersonalVaultMediaToTempFile(
+    item: PersonalVaultMedia,
+    onProgress: ((Float) -> Unit)? = null
+  ): Result<java.io.File> =
+    repository.decryptPersonalVaultMediaToTempFile(item, onProgress)
 
   fun shredPersonalVaultTempFile(file: java.io.File?) {
     viewModelScope.launch(Dispatchers.IO) {
@@ -1704,6 +1869,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       discardVoicePreview()
       voiceNoteManager.release()
       decryptedBitmapCache.evictAll()
+      cachedContacts.clear()
+      cachedMessages.clear()
+      _pendingMediaUploads.value = emptyMap()
+      repository.clearEphemeralMediaCaches()
       _isDecoySession.value = false
       repository.executePanicWipe(isDuressTrigger = false)
       _wipeUnlockedSignal.tryEmit(Unit)
@@ -1730,5 +1899,6 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     voiceNoteManager.release()
     soundEmojiEngine.release()
     decryptedBitmapCache.evictAll()
+    repository.clearEphemeralMediaCaches()
   }
 }

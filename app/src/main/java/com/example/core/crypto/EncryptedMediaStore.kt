@@ -283,8 +283,10 @@ class EncryptedMediaStore(
     file: File,
     associatedId: String,
     output: OutputStream,
-    maxPlaintextBytes: Long? = null
+    maxPlaintextBytes: Long? = null,
+    onProgress: ((Float) -> Unit)? = null
   ): Long {
+    val totalFileBytes = file.length()
     DataInputStream(BufferedInputStream(FileInputStream(file), IO_BUFFER_BYTES)).use { dis ->
       val magic = dis.readInt()
       return when (magic) {
@@ -293,7 +295,9 @@ class EncryptedMediaStore(
             dis = dis,
             output = output,
             associatedContext = associatedId,
-            maxPlaintextBytes = maxPlaintextBytes
+            maxPlaintextBytes = maxPlaintextBytes,
+            totalFileBytes = totalFileBytes,
+            onProgress = onProgress
           )
         }
         LEGACY_BLOB_MAGIC -> {
@@ -315,6 +319,7 @@ class EncryptedMediaStore(
             }
             output.write(plain)
             output.flush()
+            onProgress?.invoke(1f)
             plain.size.toLong()
           } finally {
             plain.fill(0)
@@ -327,20 +332,21 @@ class EncryptedMediaStore(
   }
 
   /**
-   * Decrypts a blob (either "VCCH" chunked or legacy "VCB1") directly to [destFile] on disk,
+   * Decrypts a blob (either "VCCH" v1/v2 chunked or legacy "VCB1") directly to [destFile] on disk,
    * never loading the entire file into RAM.
    */
   suspend fun decryptBlobToFile(
     blobName: String,
     associatedId: String,
     destFile: File,
-    maxPlaintextBytes: Long? = null
+    maxPlaintextBytes: Long? = null,
+    onProgress: ((Float) -> Unit)? = null
   ): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       val file = resolveSafeFile(blobName)
       if (!file.exists()) error("Encrypted media blob missing")
       BufferedOutputStream(FileOutputStream(destFile), IO_BUFFER_BYTES).use { out ->
-        decryptFileToStream(file, associatedId, out, maxPlaintextBytes)
+        decryptFileToStream(file, associatedId, out, maxPlaintextBytes, onProgress)
       }
     }.onFailure {
       if (destFile.exists()) overwriteAndDelete(destFile)
@@ -355,23 +361,25 @@ class EncryptedMediaStore(
     blobName: String,
     associatedId: String,
     output: OutputStream,
-    maxPlaintextBytes: Long? = null
+    maxPlaintextBytes: Long? = null,
+    onProgress: ((Float) -> Unit)? = null
   ): Result<Long> = withContext(Dispatchers.IO) {
     runCatching {
       val file = resolveSafeFile(blobName)
       if (!file.exists()) error("Encrypted media blob missing")
-      decryptFileToStream(file, associatedId, output, maxPlaintextBytes)
+      decryptFileToStream(file, associatedId, output, maxPlaintextBytes, onProgress)
     }
   }
 
   /**
-   * Streams a stored encrypted blob (VCCH chunked or legacy VCB1) into a temporary file inside
+   * Streams a stored encrypted blob (VCCH v1/v2 chunked or legacy VCB1) into a temporary file inside
    * `cacheDir` for in-app preview/playback. Caller must call [shredTempFile] on dismiss/dispose.
    */
   suspend fun decryptBlobToTempFile(
     blobName: String,
     associatedId: String,
-    extension: String
+    extension: String,
+    onProgress: ((Float) -> Unit)? = null
   ): Result<File> = withContext(Dispatchers.IO) {
     val safeExt = extension.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "bin" }.take(8)
     val tempFile = File(context.cacheDir, "vc_preview_${UUID.randomUUID()}.$safeExt")
@@ -380,7 +388,7 @@ class EncryptedMediaStore(
       if (!file.exists()) error("Encrypted media blob missing")
       ensureFreeSpace(file.length().coerceAtMost(256L * 1024L * 1024L), 64L * 1024L * 1024L)
       BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
-        decryptFileToStream(file, associatedId, out, maxPlaintextBytes = null)
+        decryptFileToStream(file, associatedId, out, maxPlaintextBytes = null, onProgress = onProgress)
       }
       tempFile
     }.onFailure {
@@ -399,9 +407,79 @@ class EncryptedMediaStore(
     }
   }
 
+  private val thumbCacheDir: File by lazy {
+    File(context.cacheDir, THUMB_CACHE_DIR_NAME).apply {
+      if (!exists()) mkdirs()
+    }
+  }
+
+  private fun thumbCacheFile(key: String): File {
+    val safeName = key.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+    return File(thumbCacheDir, "$safeName.webp")
+  }
+
+  /**
+   * Reads a lightweight cached thumbnail from app-private `cacheDir/vc_thumbs/` so scrolling
+   * chats and opening Personal Vault feels instant (<5ms). Automatically wiped on lock/exit.
+   */
+  fun getCachedThumbnail(cacheKey: String, maxPx: Int): Bitmap? = runCatching {
+    val file = thumbCacheFile(cacheKey)
+    if (!file.exists() || file.length() <= 0L) return null
+    val opts = BitmapFactory.Options().apply {
+      inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    BitmapFactory.decodeFile(file.absolutePath, opts)
+  }.getOrNull()
+
+  fun putCachedThumbnail(cacheKey: String, bitmap: Bitmap) {
+    if (bitmap.isRecycled) return
+    runCatching {
+      if (!thumbCacheDir.exists()) thumbCacheDir.mkdirs()
+      val file = thumbCacheFile(cacheKey)
+      val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Bitmap.CompressFormat.WEBP_LOSSY
+      } else {
+        @Suppress("DEPRECATION")
+        Bitmap.CompressFormat.WEBP
+      }
+      BufferedOutputStream(FileOutputStream(file), 16 * 1024).use { out ->
+        if (!bitmap.compress(fmt, 76, out)) {
+          bitmap.compress(Bitmap.CompressFormat.JPEG, 76, out)
+        }
+      }
+    }
+  }
+
+  fun removeCachedThumbnail(cacheKey: String) {
+    runCatching {
+      val file = thumbCacheFile(cacheKey)
+      if (file.exists()) overwriteAndDelete(file)
+    }
+  }
+
+  /**
+   * Securely deletes all ephemeral decrypted preview files and cached thumbnails inside `cacheDir`.
+   * Called automatically on App Lock, Panic Wipe, and ViewModel teardown.
+   */
+  fun clearEphemeralCaches() {
+    runCatching {
+      thumbCacheDir.listFiles()?.forEach { file ->
+        if (file.isFile) overwriteAndDelete(file)
+      }
+    }
+    runCatching {
+      context.cacheDir.listFiles()?.forEach { file ->
+        val name = file.name
+        if (file.isFile && (name.startsWith("vc_preview_") || name.startsWith("vc_img_") || name.startsWith("vc_copy_"))) {
+          overwriteAndDelete(file)
+        }
+      }
+    }
+  }
+
   /**
    * Stream-encrypts a local temporary file (e.g., a reassembled WebRTC P2P `.part` file) directly
-   * into an opaque `.vcb` "VCCH" blob on `Dispatchers.IO` with only a single chunk buffer in RAM.
+   * into an opaque `.vcb` "VCCH" v2 blob on `Dispatchers.IO` with only a single chunk buffer in RAM.
    */
   suspend fun importAndEncryptFile(
     sourceFile: File,
@@ -597,7 +675,7 @@ class EncryptedMediaStore(
   }
 
   /**
-   * Bounded in-memory read supporting both "VCCH" chunked and legacy "VCB1" containers.
+   * Bounded in-memory read supporting both "VCCH" v1/v2 chunked and legacy "VCB1" containers.
    * For large videos/files, use [decryptBlobToFile] or [decodeDownsampledBitmap] instead.
    */
   suspend fun readDecryptedBytes(
@@ -625,6 +703,7 @@ class EncryptedMediaStore(
   }
 
   suspend fun shredAllMedia() = withContext(Dispatchers.IO) {
+    clearEphemeralCaches()
     runCatching {
       mediaDir.listFiles()?.forEach { file ->
         if (file.isFile) {
@@ -656,10 +735,11 @@ class EncryptedMediaStore(
 
   companion object {
     private const val MEDIA_DIR_NAME = "vault_media"
+    private const val THUMB_CACHE_DIR_NAME = "vc_thumbs"
     private const val BLOB_EXT = ".vcb"
     private const val LEGACY_BLOB_MAGIC = 0x56434231 // "VCB1" (read-only legacy format)
     private const val LEGACY_MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024
-    private const val IO_BUFFER_BYTES = 64 * 1024
+    private const val IO_BUFFER_BYTES = 256 * 1024
     private const val INLINE_THUMB_DECODE_THRESHOLD_BYTES = 6L * 1024L * 1024L
     private const val STORAGE_RECHECK_INTERVAL_BYTES = 8L * 1024L * 1024L
 
