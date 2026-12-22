@@ -348,6 +348,41 @@ class EncryptedMediaStore(
   }
 
   /**
+   * Streams a stored encrypted blob (VCCH chunked or legacy VCB1) into a temporary file inside
+   * `cacheDir` for in-app preview/playback. Caller must call [shredTempFile] on dismiss/dispose.
+   */
+  suspend fun decryptBlobToTempFile(
+    blobName: String,
+    associatedId: String,
+    extension: String
+  ): Result<File> = withContext(Dispatchers.IO) {
+    val safeExt = extension.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "bin" }.take(8)
+    val tempFile = File(context.cacheDir, "vc_preview_${UUID.randomUUID()}.$safeExt")
+    runCatching {
+      val file = resolveSafeFile(blobName)
+      if (!file.exists()) error("Encrypted media blob missing")
+      ensureFreeSpace(file.length().coerceAtMost(256L * 1024L * 1024L), 64L * 1024L * 1024L)
+      BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
+        decryptFileToStream(file, associatedId, out, maxPlaintextBytes = null)
+      }
+      tempFile
+    }.onFailure {
+      overwriteAndDelete(tempFile)
+    }
+  }
+
+  fun shredTempFile(file: File?) {
+    if (file == null) return
+    runCatching {
+      val cacheCanonical = context.cacheDir.canonicalFile
+      val targetCanonical = file.canonicalFile
+      if (targetCanonical.path.startsWith(cacheCanonical.path + File.separator)) {
+        overwriteAndDelete(targetCanonical)
+      }
+    }
+  }
+
+  /**
    * Stream-encrypts a local temporary file (e.g., a reassembled WebRTC P2P `.part` file) directly
    * into an opaque `.vcb` "VCCH" blob on `Dispatchers.IO` with only a single chunk buffer in RAM.
    */

@@ -10,47 +10,48 @@ enum class ChatWallpaperPreset(
   val secondaryHex: Long,
   val patternType: String
 ) {
-  DEFAULT("default", "Minimal", 0xFF0A0F14, 0xFF0F1923, "none"),
-  AURORA_SOFT("aurora", "Aurora", 0xFF07151C, 0xFF142A2E, "glow"),
-  TEAL_DOTS("teal_dots", "Teal Dots", 0xFF071419, 0xFF0C222B, "dots"),
-  MATTE_CARBON("carbon", "Carbon", 0xFF101216, 0xFF181C22, "grid"),
-  MIDNIGHT_OCEAN("ocean", "Midnight", 0xFF06131F, 0xFF0D2B3E, "waves"),
-  SUNSET_EMBER("sunset", "Ember", 0xFF1A0F14, 0xFF331B1A, "glow"),
-  ROSE_VELVET("rose", "Velvet", 0xFF1A0D1A, 0xFF2E1431, "dots"),
-  STARLIGHT("starlight", "Starlight", 0xFF07080F, 0xFF14182A, "stars"),
-  AMOLED_PURE("amoled", "AMOLED", 0xFF000000, 0xFF050507, "none"),
-  GALLERY_PHOTO("gallery", "Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
+  AURORA_GLASS("aurora_glass", "Aurora Glass", 0xFF060E1F, 0xFF0E2942, "aurora_glass"),
+  OBSIDIAN_SLATE("obsidian_slate", "Obsidian Slate", 0xFF0C0F14, 0xFF141820, "obsidian_slate"),
+  NEBULA_VIOLET("nebula_violet", "Nebula Violet", 0xFF0B071C, 0xFF201040, "nebula_violet"),
+  CYBER_TEAL("cyber_teal", "Cyber Teal", 0xFF04161B, 0xFF0B353D, "cyber_teal"),
+  GALLERY_PHOTO("gallery", "Custom Photo", 0xFF0A0F14, 0xFF0A0F14, "photo");
 
   companion object {
     fun fromId(id: String?): ChatWallpaperPreset = when (id) {
-      "emerald" -> AURORA_SOFT
-      "cyber" -> MATTE_CARBON
-      else -> entries.firstOrNull { it.id == id } ?: DEFAULT
+      "aurora_glass", "aurora", "emerald" -> AURORA_GLASS
+      "obsidian_slate", "default", "carbon", "amoled", "cyber" -> OBSIDIAN_SLATE
+      "nebula_violet", "starlight", "rose" -> NEBULA_VIOLET
+      "cyber_teal", "teal_dots", "ocean", "sunset" -> CYBER_TEAL
+      "gallery" -> GALLERY_PHOTO
+      else -> AURORA_GLASS
     }
   }
 }
 
 enum class ChatBubbleStyle(val id: String, val label: String, val cornerDp: Int) {
-  GLASS_ROUNDED("glass", "Glassy", 18),
-  MINIMAL_PILL("pill", "Modern", 22),
-  MINIMAL_FLAT("flat", "Flat", 14),
-  SHARP_CLASSIC("classic", "Classic", 8);
+  GLASSMORPHIC("glassmorphic", "Glassmorphic", 18),
+  GRADIENT_LUXE("gradient_luxe", "Gradient Luxe", 20),
+  MINIMAL_PILL("minimal_pill", "Minimal Pill", 24),
+  NEON_EDGE("neon_edge", "Neon Edge", 16);
 
   companion object {
     fun fromId(id: String?): ChatBubbleStyle = when (id) {
-      "neon" -> MINIMAL_FLAT
-      "cozy" -> SHARP_CLASSIC
-      else -> entries.firstOrNull { it.id == id } ?: GLASS_ROUNDED
+      "glassmorphic", "glass" -> GLASSMORPHIC
+      "gradient_luxe", "classic", "cozy" -> GRADIENT_LUXE
+      "minimal_pill", "pill" -> MINIMAL_PILL
+      "neon_edge", "flat", "neon" -> NEON_EDGE
+      else -> GLASSMORPHIC
     }
   }
 }
 
 @Immutable
 data class ChatThemeConfig(
-  val wallpaper: ChatWallpaperPreset = ChatWallpaperPreset.DEFAULT,
-  val bubbleStyle: ChatBubbleStyle = ChatBubbleStyle.GLASS_ROUNDED,
+  val wallpaper: ChatWallpaperPreset = ChatWallpaperPreset.AURORA_GLASS,
+  val bubbleStyle: ChatBubbleStyle = ChatBubbleStyle.GLASSMORPHIC,
   val bubbleAccentHex: Long = 0xFF22D3EE,
   val galleryBlobName: String? = null,
+  val galleryDimAlpha: Float = 0.56f,
   val sharedForBoth: Boolean = false,
   val updatedAt: Long = 0L
 ) {
@@ -59,6 +60,7 @@ data class ChatThemeConfig(
     put("b", bubbleStyle.id)
     put("a", bubbleAccentHex)
     if (!galleryBlobName.isNullOrBlank()) put("g", galleryBlobName)
+    put("d", galleryDimAlpha.coerceIn(0.15f, 0.9f).toDouble())
     put("s", sharedForBoth)
     put("t", updatedAt)
   }.toString()
@@ -82,6 +84,7 @@ data class ChatThemeConfig(
           bubbleStyle = ChatBubbleStyle.fromId(obj.optString("b")),
           bubbleAccentHex = obj.optLong("a", 0xFF22D3EE),
           galleryBlobName = obj.optString("g").ifBlank { null },
+          galleryDimAlpha = obj.optDouble("d", 0.56).toFloat().coerceIn(0.15f, 0.9f),
           sharedForBoth = obj.optBoolean("s", false),
           updatedAt = obj.optLong("t", 0L)
         )

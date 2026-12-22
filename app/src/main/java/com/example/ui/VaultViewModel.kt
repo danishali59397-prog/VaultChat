@@ -1336,6 +1336,24 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     bitmap
   }
 
+  suspend fun loadFullImageBitmap(message: ChatMessage): Bitmap? = withContext(Dispatchers.IO) {
+    if (message.isConsumed || message.type == com.example.domain.model.MessageType.VIDEO) {
+      return@withContext null
+    }
+    val maxPx = if (devicePerf.isLowRamDevice) 1280 else 1920
+    val preferredConfig = if (devicePerf.isLowRamDevice) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+    repository.decodeMessageBitmap(message, maxPx, preferredConfig)
+  }
+
+  suspend fun decryptMessageMediaToTempFile(message: ChatMessage): Result<java.io.File> =
+    repository.decryptMessageMediaToTempFile(message)
+
+  fun shredTempPreviewFile(file: java.io.File?) {
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.shredTempPreviewFile(file)
+    }
+  }
+
   fun shredViewOnceMessage(messageId: String) {
     viewModelScope.launch {
       decryptedBitmapCache.remove(messageId)

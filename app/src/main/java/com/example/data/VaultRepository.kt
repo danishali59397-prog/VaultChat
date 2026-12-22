@@ -2245,6 +2245,30 @@ class VaultRepository(
     mediaStore.decodeDownsampledBitmap(blob, aadForMessage(message.id), maxPx, preferredConfig)
   }
 
+  suspend fun decryptMessageMediaToTempFile(message: ChatMessage): Result<java.io.File> =
+    withContext(Dispatchers.IO) {
+      if (message.isConsumed) {
+        return@withContext Result.failure(IllegalStateException("Media already shredded"))
+      }
+      val blob = message.mediaBlobName
+        ?: return@withContext Result.failure(IllegalStateException("Encrypted media file missing"))
+      val ext = when {
+        message.mediaMimeType?.contains("webm", ignoreCase = true) == true -> "webm"
+        message.mediaMimeType?.contains("3gp", ignoreCase = true) == true -> "3gp"
+        message.mediaMimeType?.contains("mkv", ignoreCase = true) == true -> "mkv"
+        message.mediaMimeType?.contains("png", ignoreCase = true) == true -> "png"
+        message.mediaMimeType?.contains("webp", ignoreCase = true) == true -> "webp"
+        message.type == MessageType.VIDEO -> "mp4"
+        message.type == MessageType.PHOTO -> "jpg"
+        else -> "bin"
+      }
+      mediaStore.decryptBlobToTempFile(blob, aadForMessage(message.id), ext)
+    }
+
+  fun shredTempPreviewFile(file: java.io.File?) {
+    mediaStore.shredTempFile(file)
+  }
+
   suspend fun importPersonalVaultMedia(uri: Uri, isVideo: Boolean): Result<PersonalVaultMedia> =
     personalVaultStore.importMedia(uri, isVideo)
   suspend fun readPersonalVaultMediaBytes(item: PersonalVaultMedia): Result<ByteArray> =

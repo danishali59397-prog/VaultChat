@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.HapticFeedbackConstants
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +33,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -108,6 +111,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -124,9 +128,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -138,10 +144,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.viewinterop.AndroidView
+import java.io.File
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -190,6 +202,7 @@ import com.example.domain.model.detectBurstStyle
 import com.example.ui.components.BuiltInStickerArt
 import com.example.ui.components.ChatWallpaperLayer
 import com.example.ui.components.ChatWallpaperThemeDialog
+import com.example.ui.components.gradientLuxeBrush
 import com.example.ui.components.MastiCardBubble
 import com.example.ui.components.MastiDeckDialog
 import com.example.ui.components.MoodVibeBar
@@ -256,6 +269,9 @@ fun ChatDetailScreen(
   p2pTransferProgress: Map<String, P2pTransferProgress> = emptyMap(),
   onConnectP2p: () -> Unit = {},
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
+  loadFullImageBitmap: suspend (ChatMessage) -> Bitmap? = loadDecryptedBitmap,
+  onDecryptMediaToTempFile: suspend (ChatMessage) -> Result<File> = { Result.failure(IllegalStateException("Media viewer unavailable")) },
+  onShredTempPreviewFile: (File?) -> Unit = {},
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
   onLoadOlderMessages: () -> Unit,
   onOpenSafetyNumber: () -> Unit,
@@ -360,6 +376,8 @@ fun ChatDetailScreen(
   var viewOnceArmed by remember { mutableStateOf(false) }
   var pendingStickerUri by remember { mutableStateOf<Uri?>(null) }
   var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
+  var activeMediaViewerMessage by remember { mutableStateOf<ChatMessage?>(null) }
+  val showLoadOlder = hasOlderMessages && messages.isNotEmpty()
 
   // In-chat encrypted search state (filtered strictly on Dispatchers.Default)
   var showSearchBar by remember { mutableStateOf(false) }
@@ -401,7 +419,7 @@ fun ChatDetailScreen(
       val safePos = ((targetMatchPos % searchMatches.size) + searchMatches.size) % searchMatches.size
       searchMatchIndex = safePos
       val msgIdx = searchMatches[safePos]
-      val headerOffset = if (hasOlderMessages) 2 else 1
+      val headerOffset = if (showLoadOlder) 2 else 1
       scope.launch { listState.animateScrollToItem(msgIdx + headerOffset) }
     }
   }
@@ -409,7 +427,7 @@ fun ChatDetailScreen(
   LaunchedEffect(searchMatches) {
     if (showSearchBar && searchQuery.isNotBlank() && searchMatches.isNotEmpty()) {
       val msgIdx = searchMatches[searchMatchIndex.coerceIn(0, searchMatches.lastIndex)]
-      val headerOffset = if (hasOlderMessages) 2 else 1
+      val headerOffset = if (showLoadOlder) 2 else 1
       listState.animateScrollToItem(msgIdx + headerOffset)
     } else if (searchMatches.isEmpty()) {
       searchMatchIndex = 0
@@ -436,6 +454,9 @@ fun ChatDetailScreen(
     }
     if (activeViewOnceMessage != null && activeViewOnceMessage?.id !in activeIds) {
       activeViewOnceMessage = null
+    }
+    if (activeMediaViewerMessage != null && activeMediaViewerMessage?.id !in activeIds) {
+      activeMediaViewerMessage = null
     }
   }
 
@@ -487,9 +508,10 @@ fun ChatDetailScreen(
   var showNewMessagePill by remember { mutableStateOf(false) }
   var initialScrollDone by remember { mutableStateOf(false) }
 
-  LaunchedEffect(messages.size, initialScrollDone) {
+  LaunchedEffect(messages.size, initialScrollDone, showLoadOlder) {
+    val headerOffset = if (showLoadOlder) 2 else 1
     if (!initialScrollDone && messages.isNotEmpty()) {
-      listState.scrollToItem(messages.lastIndex)
+      listState.scrollToItem(messages.lastIndex + headerOffset)
       initialScrollDone = true
       lastSeenMessageCount = messages.size
       return@LaunchedEffect
@@ -497,7 +519,7 @@ fun ChatDetailScreen(
     if (messages.size > lastSeenMessageCount) {
       val newest = messages.lastOrNull()
       if (isNearBottom || newest?.isOutgoing == true) {
-        listState.animateScrollToItem(messages.lastIndex)
+        listState.animateScrollToItem(messages.lastIndex + headerOffset)
         showNewMessagePill = false
       } else {
         showNewMessagePill = true
@@ -1064,7 +1086,7 @@ fun ChatDetailScreen(
             .clickable {
               val idx = messages.indexOfFirst { it.id == pinned.id }
               if (idx >= 0) {
-                val headerOffset = if (hasOlderMessages) 2 else 1
+                val headerOffset = if (showLoadOlder) 2 else 1
                 scope.launch { listState.animateScrollToItem(idx + headerOffset) }
               }
             }
@@ -1126,7 +1148,7 @@ fun ChatDetailScreen(
             }
           }
 
-          if (hasOlderMessages) {
+          if (showLoadOlder) {
             item(key = "load_older_button", contentType = "loader") {
               Box(
                 modifier = Modifier
@@ -1202,7 +1224,7 @@ fun ChatDetailScreen(
                 onQuoteTap = { targetId ->
                   val idx = messages.indexOfFirst { it.id == targetId }
                   if (idx >= 0) {
-                    val headerOffset = if (hasOlderMessages) 2 else 1
+                    val headerOffset = if (showLoadOlder) 2 else 1
                     highlightedMessageId = targetId
                     scope.launch { listState.animateScrollToItem(idx + headerOffset) }
                   }
@@ -1225,6 +1247,17 @@ fun ChatDetailScreen(
                 onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
                 onReplaySoundEmoji = onReplaySoundEmoji,
                 onOpenViewOnce = { activeViewOnceMessage = message },
+                onOpenMedia = {
+                  if (selectedMessageIds.isNotEmpty()) {
+                    selectedMessageIds = if (message.id in selectedMessageIds) {
+                      selectedMessageIds - message.id
+                    } else {
+                      selectedMessageIds + message.id
+                    }
+                  } else if (!message.isDeleted && !message.isConsumed && !message.isViewOnce) {
+                    activeMediaViewerMessage = message
+                  }
+                },
                 onToggleVoicePlay = { onToggleVoicePlay(message) },
                 onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
                 onCycleVoiceSpeed = onCycleVoiceSpeed
@@ -1244,7 +1277,8 @@ fun ChatDetailScreen(
           Surface(
             onClick = {
               scope.launch {
-                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+                val headerOffset = if (showLoadOlder) 2 else 1
+                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex + headerOffset)
                 showNewMessagePill = false
               }
             },
@@ -2354,6 +2388,16 @@ fun ChatDetailScreen(
     )
   }
 
+  activeMediaViewerMessage?.let { msg ->
+    FullScreenMediaViewerDialog(
+      message = msg,
+      loadFullImageBitmap = loadFullImageBitmap,
+      onDecryptMediaToTempFile = onDecryptMediaToTempFile,
+      onShredTempPreviewFile = onShredTempPreviewFile,
+      onDismiss = { activeMediaViewerMessage = null }
+    )
+  }
+
   if (showWallpaperDialog) {
     ChatWallpaperThemeDialog(
       currentConfig = chatTheme,
@@ -2571,6 +2615,7 @@ private fun MessageBubble(
   onReactionTap: (String) -> Unit,
   onReplaySoundEmoji: (SoundEmoji) -> Unit,
   onOpenViewOnce: () -> Unit,
+  onOpenMedia: () -> Unit = {},
   onToggleVoicePlay: () -> Unit,
   onSeekVoice: (Float) -> Unit,
   onCycleVoiceSpeed: () -> Unit
@@ -2697,33 +2742,63 @@ private fun MessageBubble(
     return
   }
 
-  val bg = when {
-    message.isDeleted -> palette.surface.copy(alpha = 0.45f)
-    !message.isOutgoing -> palette.bubbleIncoming
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT -> ObsidianVoid.copy(alpha = 0.72f)
-    else -> accentColor.copy(alpha = 0.22f)
-  }
-  val border = when {
-    isSelected -> palette.accent
-    isHighlighted -> VaultAmber
-    message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT -> accentColor
-    message.isOutgoing -> accentColor.copy(alpha = 0.55f)
-    else -> palette.bubbleIncomingBorder
-  }
+  val perf = LocalDevicePerf.current
   val corner = chatTheme.bubbleStyle.cornerDp.dp
-  val shape = if (chatTheme.bubbleStyle == ChatBubbleStyle.SHARP_CLASSIC) {
+  val shape = if (chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) {
     RoundedCornerShape(
       topStart = corner,
       topEnd = corner,
-      bottomStart = if (message.isOutgoing) corner else 2.dp,
-      bottomEnd = if (message.isOutgoing) 2.dp else corner
+      bottomStart = if (message.isOutgoing) corner else 8.dp,
+      bottomEnd = if (message.isOutgoing) 8.dp else corner
     )
   } else if (message.isOutgoing) {
     RoundedCornerShape(topStart = corner, topEnd = 6.dp, bottomStart = corner, bottomEnd = corner)
   } else {
     RoundedCornerShape(topStart = 6.dp, topEnd = corner, bottomStart = corner, bottomEnd = corner)
   }
+
+  val isGradientOutgoing = !message.isDeleted &&
+    message.isOutgoing &&
+    chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE
+
+  val bg = when {
+    message.isDeleted -> palette.surface.copy(alpha = 0.45f)
+    !message.isOutgoing -> when (chatTheme.bubbleStyle) {
+      ChatBubbleStyle.GLASSMORPHIC -> Color(0xFF0F172A).copy(alpha = 0.66f)
+      ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF1A2232).copy(alpha = 0.94f)
+      ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF18202E)
+      ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F14).copy(alpha = 0.92f)
+    }
+    chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.24f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.28f)
+    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF080D14).copy(alpha = 0.94f)
+    else -> accentColor.copy(alpha = 0.24f)
+  }
+  val border = when {
+    isSelected -> palette.accent
+    isHighlighted -> VaultAmber
+    message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> accentColor
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.32f)
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
+    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.16f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.18f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color.White.copy(alpha = 0.22f)
+    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.Transparent
+    else -> Color.White.copy(alpha = 0.1f)
+  }
+  val borderWidth = when {
+    isSelected || isHighlighted -> 2.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> 1.25.dp
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.dp
+    else -> 0.9.dp
+  }
+  val bubbleMetaColor = if (isGradientOutgoing) Color.White.copy(alpha = 0.78f) else TextTertiary
+  val bubbleShadow = if (
+    !perf.isLowRamDevice &&
+    !message.isDeleted &&
+    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL
+  ) 4.dp else 0.dp
 
   Box(modifier = Modifier.fillMaxWidth()) {
     Box(
@@ -2755,12 +2830,23 @@ private fun MessageBubble(
       contentAlignment = alignment
     ) {
       Column(horizontalAlignment = if (message.isOutgoing) Alignment.End else Alignment.Start) {
+      val surfaceBgModifier = if (isGradientOutgoing) {
+        Modifier.background(remember(chatTheme.bubbleAccentHex) { gradientLuxeBrush(chatTheme.bubbleAccentHex) })
+      } else {
+        Modifier.background(bg)
+      }
+      val borderModifier = if (borderWidth > 0.dp) {
+        Modifier.border(BorderStroke(borderWidth, border), shape)
+      } else {
+        Modifier
+      }
       Column(
         modifier = Modifier
           .widthIn(max = 320.dp)
+          .then(if (bubbleShadow > 0.dp) Modifier.shadow(bubbleShadow, shape) else Modifier)
           .clip(shape)
-          .background(bg)
-          .border(BorderStroke(if (isSelected || isHighlighted) 2.dp else 1.dp, border), shape)
+          .then(surfaceBgModifier)
+          .then(borderModifier)
           .combinedClickable(
             onClick = {
               if (isMultiSelectActive) onToggleSelect()
@@ -2854,7 +2940,47 @@ private fun MessageBubble(
           MessageType.PHOTO -> {
             if (message.isConsumed) ConsumedMediaChip("Photo opened · shredded")
             else if (message.isViewOnce) ViewOnceCapsule("View-Once Photo", "Tap to decrypt once & shred", onOpenViewOnce)
-            else EncryptedPhotoPreview(message, loadDecryptedBitmap)
+            else {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(12.dp))
+                  .combinedClickable(
+                    onClick = onOpenMedia,
+                    onDoubleClick = {
+                      if (isMultiSelectActive) {
+                        onToggleSelect()
+                      } else {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onDoubleTapHeart()
+                      }
+                    },
+                    onLongClick = {
+                      view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                      onLongPress()
+                    }
+                  )
+                  .testTag("photo_preview_tap_${message.id}")
+              ) {
+                EncryptedPhotoPreview(message, loadDecryptedBitmap)
+                if (message.isQueuedOffline || message.deliveryState == DeliveryState.QUEUED_OFFLINE) {
+                  Surface(
+                    shape = CircleShape,
+                    color = ObsidianVoid.copy(alpha = 0.72f),
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(8.dp)
+                  ) {
+                    Text(
+                      text = "Queued · Tap",
+                      style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                      color = VaultAmber,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                  }
+                }
+              }
+            }
           }
           MessageType.VIDEO -> {
             if (message.isConsumed) ConsumedMediaChip("Video opened · shredded")
@@ -2864,18 +2990,51 @@ private fun MessageBubble(
                 modifier = Modifier
                   .fillMaxWidth()
                   .clip(RoundedCornerShape(12.dp))
-                  .background(ObsidianVoid.copy(alpha = 0.6f))
-                  .padding(horizontal = 12.dp, vertical = 12.dp),
+                  .background(ObsidianVoid.copy(alpha = 0.56f))
+                  .border(0.75.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                  .combinedClickable(
+                    onClick = onOpenMedia,
+                    onDoubleClick = {
+                      if (isMultiSelectActive) {
+                        onToggleSelect()
+                      } else {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onDoubleTapHeart()
+                      }
+                    },
+                    onLongClick = {
+                      view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                      onLongPress()
+                    }
+                  )
+                  .padding(horizontal = 12.dp, vertical = 12.dp)
+                  .testTag("video_preview_tap_${message.id}"),
                 verticalAlignment = Alignment.CenterVertically
               ) {
-                Icon(Icons.Rounded.Videocam, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
+                Box(
+                  modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.2f)),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Icon(Icons.Rounded.PlayArrow, contentDescription = "Play encrypted video", tint = palette.accent, modifier = Modifier.size(24.dp))
+                }
                 Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                  Text("Encrypted Video Blob", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                Column(modifier = Modifier.weight(1f)) {
                   Text(
-                    text = "AES-256-GCM · ${message.mediaMimeType ?: "video/mp4"}",
+                    text = if (message.isQueuedOffline || message.deliveryState == DeliveryState.QUEUED_OFFLINE) {
+                      "Encrypted Video (Queued)"
+                    } else {
+                      "Encrypted Video"
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary
+                  )
+                  Text(
+                    text = "Tap to decrypt & play · ${message.mediaMimeType ?: "video/mp4"}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = TextTertiary
+                    color = if (message.isQueuedOffline) VaultAmber else TextSecondary
                   )
                 }
               }
@@ -3118,7 +3277,7 @@ private fun MessageBubble(
             Text(
               text = if (message.isEdited && !message.isDeleted) "$formattedTime (edited)" else formattedTime,
               style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-              color = TextTertiary
+              color = bubbleMetaColor
             )
           }
           if (remainingBurnText != null) {
@@ -3255,6 +3414,234 @@ private fun EncryptedPhotoPreview(
       contentAlignment = Alignment.Center
     ) {
       VaultBadge(label = "DECRYPTING AES-GCM…", tint = VaultTheme.palette.accent)
+    }
+  }
+}
+
+/**
+ * Full-screen decrypted media viewer for BOTH sent/queued and received photos & videos.
+ * Decrypts strictly on Dispatchers.IO and securely shreds any temporary preview file on close/dispose.
+ */
+@Composable
+private fun FullScreenMediaViewerDialog(
+  message: ChatMessage,
+  loadFullImageBitmap: suspend (ChatMessage) -> Bitmap?,
+  onDecryptMediaToTempFile: suspend (ChatMessage) -> Result<File>,
+  onShredTempPreviewFile: (File?) -> Unit,
+  onDismiss: () -> Unit
+) {
+  val palette = VaultTheme.palette
+  val isVideo = message.type == MessageType.VIDEO
+
+  var tempVideoFile by remember(message.id) { mutableStateOf<File?>(null) }
+  var videoError by remember(message.id) { mutableStateOf<String?>(null) }
+  var isDecryptingVideo by remember(message.id) { mutableStateOf(isVideo) }
+
+  var imageBitmap by remember(message.id) { mutableStateOf<Bitmap?>(null) }
+  var isDecryptingImage by remember(message.id) { mutableStateOf(!isVideo) }
+  var imageFailed by remember(message.id) { mutableStateOf(false) }
+
+  var scale by remember(message.id) { mutableFloatStateOf(1f) }
+  var offset by remember(message.id) { mutableStateOf(Offset.Zero) }
+
+  val latestShred by rememberUpdatedState(onShredTempPreviewFile)
+
+  LaunchedEffect(message.id, isVideo) {
+    if (isVideo) {
+      isDecryptingVideo = true
+      videoError = null
+      val res = onDecryptMediaToTempFile(message)
+      res.onSuccess { file ->
+        tempVideoFile = file
+      }.onFailure { err ->
+        videoError = err.message ?: "Unable to decrypt video preview"
+      }
+      isDecryptingVideo = false
+    } else {
+      isDecryptingImage = true
+      imageFailed = false
+      val bmp = loadFullImageBitmap(message)
+      imageBitmap = bmp
+      imageFailed = (bmp == null)
+      isDecryptingImage = false
+    }
+  }
+
+  DisposableEffect(message.id) {
+    onDispose {
+      tempVideoFile?.let { file -> latestShred(file) }
+      tempVideoFile = null
+    }
+  }
+
+  Dialog(
+    onDismissRequest = {
+      tempVideoFile?.let { latestShred(it) }
+      tempVideoFile = null
+      onDismiss()
+    },
+    properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(Color.Black)
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .navigationBarsPadding()
+        .testTag("fullscreen_media_viewer")
+    ) {
+      when {
+        isVideo && isDecryptingVideo -> {
+          Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            CircularProgressIndicator(color = palette.accent)
+            Text(
+              "Streaming VCCH decrypt…",
+              style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+              color = Color.White.copy(alpha = 0.85f)
+            )
+          }
+        }
+        isVideo && videoError != null -> {
+          Column(
+            modifier = Modifier
+              .align(Alignment.Center)
+              .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            Icon(Icons.Rounded.Videocam, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(36.dp))
+            Text(
+              text = videoError.orEmpty(),
+              style = MaterialTheme.typography.bodyMedium,
+              color = Color.White
+            )
+          }
+        }
+        isVideo && tempVideoFile != null -> {
+          val file = tempVideoFile!!
+          AndroidView(
+            factory = { ctx ->
+              VideoView(ctx).apply {
+                val controller = MediaController(ctx)
+                controller.setAnchorView(this)
+                setMediaController(controller)
+                setVideoPath(file.absolutePath)
+                setOnPreparedListener { mp ->
+                  mp.isLooping = false
+                  start()
+                }
+                setOnErrorListener { _, _, _ ->
+                  videoError = "Playback failed for this video format"
+                  true
+                }
+              }
+            },
+            modifier = Modifier
+              .fillMaxWidth()
+              .align(Alignment.Center)
+          )
+        }
+        !isVideo && isDecryptingImage -> {
+          Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+          ) {
+            CircularProgressIndicator(color = palette.accent)
+            Text(
+              "Decrypting image…",
+              style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFamily),
+              color = Color.White.copy(alpha = 0.85f)
+            )
+          }
+        }
+        !isVideo && imageBitmap != null -> {
+          Image(
+            bitmap = imageBitmap!!.asImageBitmap(),
+            contentDescription = "Full-screen decrypted image",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+              .fillMaxSize()
+              .pointerInput(message.id) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                  val newScale = (scale * zoom).coerceIn(1f, 4f)
+                  scale = newScale
+                  offset = if (newScale > 1f) offset + pan else Offset.Zero
+                }
+              }
+              .graphicsLayer(
+                scaleX = scale,
+                scaleY = scale,
+                translationX = offset.x,
+                translationY = offset.y
+              )
+          )
+        }
+        else -> {
+          Column(
+            modifier = Modifier
+              .align(Alignment.Center)
+              .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Icon(Icons.Rounded.Image, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(36.dp))
+            Text(
+              text = if (imageFailed) "Encrypted image could not be decrypted" else "Loading media…",
+              style = MaterialTheme.typography.bodyMedium,
+              color = Color.White
+            )
+          }
+        }
+      }
+
+      // Top overlay controls (Close button + encrypted badge)
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .align(Alignment.TopCenter)
+          .background(Color.Black.copy(alpha = 0.55f))
+          .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          modifier = Modifier.padding(start = 8.dp)
+        ) {
+          Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            text = when {
+              message.isQueuedOffline || message.deliveryState == DeliveryState.QUEUED_OFFLINE ->
+                if (isVideo) "Queued Video · Local Preview" else "Queued Photo · Local Preview"
+              isVideo -> "Encrypted Video · Shreds on close"
+              else -> "Encrypted Photo · Pinch to zoom"
+            },
+            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+            color = Color.White
+          )
+        }
+        IconButton(
+          onClick = {
+            tempVideoFile?.let { latestShred(it) }
+            tempVideoFile = null
+            onDismiss()
+          },
+          modifier = Modifier.testTag("media_viewer_close_button")
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = "Close media viewer",
+            tint = Color.White,
+            modifier = Modifier.size(26.dp)
+          )
+        }
+      }
     }
   }
 }

@@ -54,6 +54,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -62,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -106,8 +110,8 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Lightweight GPU-accelerated wallpaper backdrop for ChatDetailScreen.
- * Uses flat color / simple Canvas patterns or a downsampled RGB_565 gallery bitmap.
+ * Pure Jetpack Compose Canvas/Brush wallpaper backdrop for ChatDetailScreen.
+ * Zero bundled image assets, remembered static geometry, locked 60fps even on low-RAM phones.
  */
 @Composable
 fun ChatWallpaperLayer(
@@ -115,10 +119,18 @@ fun ChatWallpaperLayer(
   wallpaperBitmap: Bitmap?,
   modifier: Modifier = Modifier
 ) {
-  val perf = LocalDevicePerf.current
   val primary = remember(config.wallpaper.primaryHex) { Color(config.wallpaper.primaryHex) }
   val secondary = remember(config.wallpaper.secondaryHex) { Color(config.wallpaper.secondaryHex) }
   val accent = remember(config.bubbleAccentHex) { Color(config.bubbleAccentHex) }
+  val dimAlpha = config.galleryDimAlpha.coerceIn(0.15f, 0.9f)
+
+  val cosmicStars = remember {
+    val rng = Random(42)
+    List(44) {
+      Triple(rng.nextFloat(), rng.nextFloat(), 0.9f + rng.nextFloat() * 1.9f) to
+        (0.12f + rng.nextFloat() * 0.28f)
+    }
+  }
 
   Box(modifier = modifier.fillMaxSize()) {
     if (config.wallpaper == ChatWallpaperPreset.GALLERY_PHOTO && wallpaperBitmap != null) {
@@ -131,93 +143,142 @@ fun ChatWallpaperLayer(
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(Color.Black.copy(alpha = 0.56f))
+          .background(Color.Black.copy(alpha = dimAlpha))
       )
-    } else if (perf.enableRichShadowsAndGradients && config.wallpaper != ChatWallpaperPreset.AMOLED_PURE) {
-      val brush = remember(primary, secondary) {
-        Brush.verticalGradient(colors = listOf(primary, secondary, primary))
+    } else {
+      val baseBrush = remember(primary, secondary, config.wallpaper) {
+        when (config.wallpaper) {
+          ChatWallpaperPreset.AURORA_GLASS -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF050C1B), Color(0xFF091B33), Color(0xFF061626))
+          )
+          ChatWallpaperPreset.OBSIDIAN_SLATE -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF0B0E13), Color(0xFF12161E), Color(0xFF0B0E13))
+          )
+          ChatWallpaperPreset.NEBULA_VIOLET -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF090517), Color(0xFF170B33), Color(0xFF0C071E))
+          )
+          ChatWallpaperPreset.CYBER_TEAL -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF031419), Color(0xFF082C35), Color(0xFF04171D))
+          )
+          ChatWallpaperPreset.GALLERY_PHOTO -> Brush.verticalGradient(colors = listOf(primary, secondary))
+        }
       }
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(brush)
+          .background(baseBrush)
       )
-    } else {
-      Box(
-        modifier = Modifier
-          .fillMaxSize()
-          .background(primary)
-      )
-    }
 
-    if (config.wallpaper.patternType != "none" && config.wallpaper.patternType != "photo") {
       Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
         when (config.wallpaper.patternType) {
-          "dots" -> {
-            val step = 56f
-            var y = 24f
+          "aurora_glass" -> {
+            // Soft glowing emerald & sapphire aurora ribbons
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF10B981).copy(alpha = 0.24f), Color.Transparent),
+                center = Offset(w * 0.22f, h * 0.18f),
+                radius = w * 0.72f
+              ),
+              center = Offset(w * 0.22f, h * 0.18f),
+              radius = w * 0.72f
+            )
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF3B82F6).copy(alpha = 0.26f), Color.Transparent),
+                center = Offset(w * 0.85f, h * 0.42f),
+                radius = w * 0.68f
+              ),
+              center = Offset(w * 0.85f, h * 0.42f),
+              radius = w * 0.68f
+            )
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(accent.copy(alpha = 0.14f), Color.Transparent),
+                center = Offset(w * 0.3f, h * 0.82f),
+                radius = w * 0.6f
+              ),
+              center = Offset(w * 0.3f, h * 0.82f),
+              radius = w * 0.6f
+            )
+          }
+          "obsidian_slate" -> {
+            // Minimal ultra-dark matte charcoal with subtle geometric grid & intersection dots
+            val step = 76f
+            val lineColor = Color.White.copy(alpha = 0.038f)
+            val dotColor = accent.copy(alpha = 0.09f)
+            var x = step * 0.5f
+            while (x < w) {
+              drawLine(lineColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
+              x += step
+            }
+            var y = step * 0.5f
             while (y < h) {
-              var x = 24f
-              while (x < w) {
-                drawCircle(
-                  color = accent.copy(alpha = 0.08f),
-                  radius = 3.2f,
-                  center = Offset(x, y)
-                )
-                x += step
+              drawLine(lineColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+              var ix = step * 0.5f
+              while (ix < w) {
+                drawCircle(dotColor, radius = 2.0f, center = Offset(ix, y))
+                ix += step
               }
               y += step
             }
           }
-          "grid" -> {
-            val step = 88f
-            var x = 0f
-            while (x < w) {
-              drawLine(accent.copy(alpha = 0.06f), Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
-              x += step
-            }
-            var y = 0f
-            while (y < h) {
-              drawLine(accent.copy(alpha = 0.06f), Offset(0f, y), Offset(w, y), strokeWidth = 1f)
-              y += step
-            }
-          }
-          "waves" -> {
-            for (i in 1..5) {
+          "nebula_violet" -> {
+            // Rich dark indigo with cosmic purple/magenta nebula haze and crisp star dust
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF8B5CF6).copy(alpha = 0.25f), Color.Transparent),
+                center = Offset(w * 0.78f, h * 0.2f),
+                radius = w * 0.7f
+              ),
+              center = Offset(w * 0.78f, h * 0.2f),
+              radius = w * 0.7f
+            )
+            drawCircle(
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFFD946EF).copy(alpha = 0.14f), Color.Transparent),
+                center = Offset(w * 0.18f, h * 0.68f),
+                radius = w * 0.64f
+              ),
+              center = Offset(w * 0.18f, h * 0.68f),
+              radius = w * 0.64f
+            )
+            cosmicStars.forEach { (pos, alpha) ->
               drawCircle(
-                color = accent.copy(alpha = 0.06f),
-                radius = w * (0.28f + i * 0.16f),
-                center = Offset(w * 0.85f, h * 0.18f),
-                style = Stroke(width = 2f)
+                color = Color(0xFFEDE9FE).copy(alpha = alpha),
+                radius = pos.third,
+                center = Offset(pos.first * w, pos.second * h)
               )
             }
           }
-          "glow" -> {
+          "cyber_teal" -> {
+            // Deep ocean teal glow with crisp diagonal light streaks
             drawCircle(
-              color = accent.copy(alpha = 0.10f),
-              radius = w * 0.55f,
-              center = Offset(w * 0.15f, h * 0.25f)
+              brush = Brush.radialGradient(
+                colors = listOf(Color(0xFF14B8A6).copy(alpha = 0.2f), Color.Transparent),
+                center = Offset(w * 0.85f, h * 0.12f),
+                radius = w * 0.65f
+              ),
+              center = Offset(w * 0.85f, h * 0.12f),
+              radius = w * 0.65f
             )
-            drawCircle(
-              color = Color(0xFFF59E0B).copy(alpha = 0.06f),
-              radius = w * 0.45f,
-              center = Offset(w * 0.85f, h * 0.78f)
-            )
-          }
-          "stars" -> {
-            val rng = Random(42)
-            repeat(28) {
-              val sx = rng.nextFloat() * w
-              val sy = rng.nextFloat() * h
-              drawCircle(
-                color = Color.White.copy(alpha = 0.14f + rng.nextFloat() * 0.16f),
-                radius = 1.6f + rng.nextFloat() * 2.2f,
-                center = Offset(sx, sy)
+            val stripeStep = 110f
+            val stripeColor = Color(0xFF2DD4BF).copy(alpha = 0.065f)
+            var startX = -h
+            var idx = 0
+            while (startX < w + h) {
+              drawLine(
+                color = if (idx % 3 == 0) Color(0xFF22D3EE).copy(alpha = 0.095f) else stripeColor,
+                start = Offset(startX, h),
+                end = Offset(startX + h * 0.65f, 0f),
+                strokeWidth = if (idx % 3 == 0) 2.2f else 1.1f
               )
+              startX += stripeStep
+              idx += 1
             }
           }
+          else -> Unit
         }
       }
     }
@@ -225,8 +286,23 @@ fun ChatWallpaperLayer(
 }
 
 /**
- * Dialog to customize per-chat wallpaper, bubble style, accent color, and gallery photo
- * with "Only for Me" vs "For Both of Us" encrypted sync toggle.
+ * Shared helper returning outgoing gradient brush for Gradient Luxe bubbles.
+ */
+fun gradientLuxeBrush(accentHex: Long): Brush = when (accentHex) {
+  0xFFA78BFA, 0xFF60A5FA, 0xFFF43F5E -> Brush.linearGradient(
+    colors = listOf(Color(0xFF3B82F6), Color(0xFF7C3AED))
+  )
+  0xFFF59E0B -> Brush.linearGradient(
+    colors = listOf(Color(0xFF0F766E), Color(0xFFD97706))
+  )
+  else -> Brush.linearGradient(
+    colors = listOf(Color(0xFF0D9488), Color(0xFF059669))
+  )
+}
+
+/**
+ * Dialog to customize wallpaper theme, dim overlay for custom photos, bubble style, accent color,
+ * and "Only for Me" vs "For Both of Us" encrypted sync toggle.
  */
 @Composable
 fun ChatWallpaperThemeDialog(
@@ -244,8 +320,31 @@ fun ChatWallpaperThemeDialog(
   }
   var bubbleStyle by remember(currentConfig) { mutableStateOf(currentConfig.bubbleStyle) }
   var accentHex by remember(currentConfig) { mutableStateOf(currentConfig.bubbleAccentHex) }
+  var galleryDimAlpha by remember(currentConfig) { mutableFloatStateOf(currentConfig.galleryDimAlpha.coerceIn(0.15f, 0.9f)) }
   var forBothOfUs by remember(currentConfig) { mutableStateOf(currentConfig.sharedForBoth) }
   val previewAccent = Color(accentHex)
+  val previewConfig = remember(wallpaper, bubbleStyle, accentHex, galleryDimAlpha, forBothOfUs) {
+    currentConfig.copy(
+      wallpaper = wallpaper,
+      bubbleStyle = bubbleStyle,
+      bubbleAccentHex = accentHex,
+      galleryDimAlpha = galleryDimAlpha,
+      sharedForBoth = forBothOfUs
+    )
+  }
+
+  val incomingShape = RoundedCornerShape(
+    topStart = 6.dp,
+    topEnd = bubbleStyle.cornerDp.dp,
+    bottomStart = bubbleStyle.cornerDp.dp,
+    bottomEnd = bubbleStyle.cornerDp.dp
+  )
+  val outgoingShape = RoundedCornerShape(
+    topStart = bubbleStyle.cornerDp.dp,
+    topEnd = 6.dp,
+    bottomStart = bubbleStyle.cornerDp.dp,
+    bottomEnd = bubbleStyle.cornerDp.dp
+  )
 
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -254,7 +353,7 @@ fun ChatWallpaperThemeDialog(
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.Palette, contentDescription = null, tint = previewAccent, modifier = Modifier.size(22.dp))
         Spacer(modifier = Modifier.width(8.dp))
-        Text("Chat Wallpaper & Theme", color = TextPrimary)
+        Text("Appearance & Chat Theme", color = TextPrimary)
       }
     },
     text = {
@@ -264,81 +363,126 @@ fun ChatWallpaperThemeDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
-        // Live mini preview
-        Surface(
-          shape = RoundedCornerShape(14.dp),
-          color = Color(wallpaper.primaryHex),
-          border = BorderStroke(1.dp, previewAccent.copy(alpha = 0.4f)),
-          modifier = Modifier.fillMaxWidth()
+        // Live mini preview rendered with the actual ChatWallpaperLayer
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(112.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, previewAccent.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
         ) {
+          ChatWallpaperLayer(
+            config = previewConfig,
+            wallpaperBitmap = null,
+            modifier = Modifier.fillMaxSize()
+          )
           Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier
+              .fillMaxSize()
+              .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
           ) {
+            val inFill = when (bubbleStyle) {
+              ChatBubbleStyle.GLASSMORPHIC -> Color(0xFF0F172A).copy(alpha = 0.62f)
+              ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF1E293B).copy(alpha = 0.94f)
+              ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF161E2B)
+              ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F14).copy(alpha = 0.9f)
+            }
+            val inBorder = when (bubbleStyle) {
+              ChatBubbleStyle.GLASSMORPHIC -> BorderStroke(0.9.dp, Color.White.copy(alpha = 0.2f))
+              ChatBubbleStyle.GRADIENT_LUXE -> BorderStroke(0.6.dp, Color.White.copy(alpha = 0.1f))
+              ChatBubbleStyle.MINIMAL_PILL -> null
+              ChatBubbleStyle.NEON_EDGE -> BorderStroke(1.1.dp, Color.White.copy(alpha = 0.24f))
+            }
             Surface(
-              shape = RoundedCornerShape(bubbleStyle.cornerDp.dp),
-              color = palette.surface.copy(alpha = 0.9f),
-              border = BorderStroke(0.75.dp, palette.glassBorder)
+              shape = incomingShape,
+              color = inFill,
+              border = inBorder,
+              shadowElevation = if (bubbleStyle == ChatBubbleStyle.MINIMAL_PILL) 3.dp else 0.dp
             ) {
               Text(
                 "Salam! Kya scene hai?",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextPrimary,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                color = Color(0xFFF8FAFC),
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
               )
             }
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-              Surface(
-                shape = RoundedCornerShape(bubbleStyle.cornerDp.dp),
-                color = if (bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT) Color.Transparent else previewAccent.copy(alpha = 0.24f),
-                border = BorderStroke(
-                  if (bubbleStyle == ChatBubbleStyle.MINIMAL_FLAT) 1.5.dp else 0.9.dp,
-                  previewAccent.copy(alpha = 0.85f)
-                )
-              ) {
+              val outMod = when (bubbleStyle) {
+                ChatBubbleStyle.GRADIENT_LUXE -> Modifier
+                  .clip(outgoingShape)
+                  .background(gradientLuxeBrush(accentHex))
+                ChatBubbleStyle.GLASSMORPHIC -> Modifier
+                  .clip(outgoingShape)
+                  .background(previewAccent.copy(alpha = 0.24f))
+                  .border(0.95.dp, Color.White.copy(alpha = 0.34f), outgoingShape)
+                ChatBubbleStyle.MINIMAL_PILL -> Modifier
+                  .shadow(4.dp, outgoingShape)
+                  .clip(outgoingShape)
+                  .background(previewAccent.copy(alpha = 0.28f))
+                ChatBubbleStyle.NEON_EDGE -> Modifier
+                  .clip(outgoingShape)
+                  .background(Color(0xFF080D14).copy(alpha = 0.94f))
+                  .border(1.3.dp, previewAccent, outgoingShape)
+              }
+              Box(modifier = outMod.padding(horizontal = 11.dp, vertical = 6.dp)) {
                 Text(
                   "${wallpaper.label} · ${bubbleStyle.label}",
                   style = MaterialTheme.typography.bodySmall,
-                  color = TextPrimary,
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                  color = Color(0xFFFFFFFF),
+                  fontWeight = FontWeight.Medium
                 )
               }
             }
           }
         }
 
-        // Wallpaper Presets
-        Text("Wallpaper", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+        // Wallpaper Presets (4 Canvas themes)
+        Text("Wallpaper Theme", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           items(
             items = ChatWallpaperPreset.entries.filter { it != ChatWallpaperPreset.GALLERY_PHOTO },
             key = { it.id }
           ) { preset ->
             val selected = wallpaper == preset
-            Surface(
-              onClick = { wallpaper = preset },
-              shape = RoundedCornerShape(12.dp),
-              color = Color(preset.primaryHex),
-              border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) previewAccent else palette.glassBorder),
+            val miniBrush = remember(preset) {
+              Brush.linearGradient(
+                colors = listOf(Color(preset.primaryHex), Color(preset.secondaryHex))
+              )
+            }
+            Box(
               modifier = Modifier
-                .size(width = 72.dp, height = 54.dp)
-                .testTag("wallpaper_preset_${preset.id}")
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Text(
-                  text = preset.label,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (selected) previewAccent else TextPrimary,
-                  maxLines = 1
+                .size(width = 96.dp, height = 58.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(miniBrush)
+                .border(
+                  width = if (selected) 2.dp else 1.dp,
+                  color = if (selected) previewAccent else palette.glassBorder,
+                  shape = RoundedCornerShape(12.dp)
                 )
-              }
+                .clickable { wallpaper = preset }
+                .testTag("wallpaper_preset_${preset.id}"),
+              contentAlignment = Alignment.Center
+            ) {
+              Text(
+                text = preset.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) previewAccent else Color(0xFFF1F5F9),
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 4.dp)
+              )
             }
           }
         }
 
         OutlinedButton(
           onClick = onPickGalleryPhoto,
-          border = BorderStroke(1.dp, previewAccent.copy(alpha = 0.55f)),
+          border = BorderStroke(
+            width = if (wallpaper == ChatWallpaperPreset.GALLERY_PHOTO) 1.6.dp else 1.dp,
+            color = previewAccent.copy(alpha = if (wallpaper == ChatWallpaperPreset.GALLERY_PHOTO) 0.9f else 0.5f)
+          ),
           shape = RoundedCornerShape(12.dp),
           modifier = Modifier
             .fillMaxWidth()
@@ -348,35 +492,74 @@ fun ChatWallpaperThemeDialog(
           Icon(Icons.Rounded.Image, contentDescription = null, tint = previewAccent, modifier = Modifier.size(18.dp))
           Spacer(modifier = Modifier.width(8.dp))
           Text(
-            if (pendingPhotoUri != null) "Gallery Photo Selected ✓" else "Choose Gallery Photo",
+            if (pendingPhotoUri != null) "Custom Photo Selected ✓" else "Custom Photo from Gallery",
             color = previewAccent
           )
         }
 
-        // Bubble Styles
-        Text("Bubble Style", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          ChatBubbleStyle.entries.forEach { style ->
-            val selected = bubbleStyle == style
-            Surface(
-              onClick = { bubbleStyle = style },
-              shape = RoundedCornerShape(10.dp),
-              color = if (selected) previewAccent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.5f),
-              border = BorderStroke(1.dp, if (selected) previewAccent else palette.glassBorder),
-              modifier = Modifier
-                .weight(1f)
-                .height(48.dp)
-                .testTag("bubble_style_${style.id}")
+        // Adjustable dim overlay slider for custom photo wallpapers
+        if (wallpaper == ChatWallpaperPreset.GALLERY_PHOTO) {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
-              Box(contentAlignment = Alignment.Center) {
-                Text(
-                  text = style.label,
-                  style = MaterialTheme.typography.labelMedium,
-                  color = if (selected) previewAccent else TextSecondary
-                )
+              Text("Photo Dim Overlay", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
+              Text(
+                "${(galleryDimAlpha * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+                color = previewAccent
+              )
+            }
+            Slider(
+              value = galleryDimAlpha,
+              onValueChange = { galleryDimAlpha = it.coerceIn(0.15f, 0.9f) },
+              valueRange = 0.15f..0.9f,
+              colors = SliderDefaults.colors(
+                thumbColor = previewAccent,
+                activeTrackColor = previewAccent,
+                inactiveTrackColor = palette.glassBorder
+              ),
+              modifier = Modifier.testTag("wallpaper_dim_slider")
+            )
+          }
+        }
+
+        // Bubble Styles (2x2 clean grid so labels never clip)
+        Text("Message Bubble Style", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
+        val styleRows = remember { ChatBubbleStyle.entries.chunked(2) }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          styleRows.forEach { rowItems ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              rowItems.forEach { style ->
+                val selected = bubbleStyle == style
+                Surface(
+                  onClick = { bubbleStyle = style },
+                  shape = RoundedCornerShape(12.dp),
+                  color = if (selected) previewAccent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.52f),
+                  border = BorderStroke(
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) previewAccent else palette.glassBorder
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("bubble_style_${style.id}")
+                ) {
+                  Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                    Text(
+                      text = style.label,
+                      style = MaterialTheme.typography.labelMedium,
+                      color = if (selected) previewAccent else TextSecondary,
+                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                      maxLines = 1
+                    )
+                  }
+                }
               }
             }
           }
@@ -392,12 +575,22 @@ fun ChatWallpaperThemeDialog(
             val selected = accentHex == hex
             Box(
               modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(Color(hex))
-                .border(if (selected) 2.5.dp else 1.dp, if (selected) TextPrimary else Color.Transparent, CircleShape)
-                .clickable { accentHex = hex }
-            )
+                .size(48.dp)
+                .clickable { accentHex = hex },
+              contentAlignment = Alignment.Center
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(34.dp)
+                  .clip(CircleShape)
+                  .background(Color(hex))
+                  .border(
+                    if (selected) 2.5.dp else 1.dp,
+                    if (selected) TextPrimary else Color.Transparent,
+                    CircleShape
+                  )
+              )
+            }
           }
         }
 
@@ -444,15 +637,7 @@ fun ChatWallpaperThemeDialog(
     confirmButton = {
       Button(
         onClick = {
-          onApply(
-            currentConfig.copy(
-              wallpaper = wallpaper,
-              bubbleStyle = bubbleStyle,
-              bubbleAccentHex = accentHex,
-              sharedForBoth = forBothOfUs
-            ),
-            forBothOfUs
-          )
+          onApply(previewConfig, forBothOfUs)
         },
         colors = ButtonDefaults.buttonColors(containerColor = previewAccent, contentColor = ObsidianVoid),
         modifier = Modifier.testTag("wallpaper_apply_button")

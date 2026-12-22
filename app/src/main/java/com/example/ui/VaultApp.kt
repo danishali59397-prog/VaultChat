@@ -437,15 +437,25 @@ fun VaultApp(
                   }
                 ) { entry ->
                   val contactId = entry.arguments?.getString("contactId").orEmpty()
-                  val contact by viewModel.observeContact(contactId)
-                    .collectAsStateWithLifecycle(initialValue = null)
+                  val contactFlow = remember(contactId) { viewModel.observeContact(contactId) }
+                  val contact by contactFlow.collectAsStateWithLifecycle(initialValue = null)
                   var messageLimit by remember(contactId) { mutableIntStateOf(60) }
-                  val messages by viewModel.observeRecentMessages(contactId, messageLimit)
-                    .collectAsStateWithLifecycle(initialValue = emptyList())
-                  val totalCount by viewModel.observeMessageCount(contactId)
-                    .collectAsStateWithLifecycle(initialValue = 0)
-                  val chatTheme by viewModel.observeChatTheme(contactId)
-                    .collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
+                  val messagesFlow = remember(contactId, messageLimit) {
+                    viewModel.observeRecentMessages(contactId, messageLimit)
+                  }
+                  val emittedMessages by messagesFlow.collectAsStateWithLifecycle(initialValue = null)
+                  var retainedMessages by remember(contactId) { mutableStateOf<List<com.example.domain.model.ChatMessage>>(emptyList()) }
+                  LaunchedEffect(emittedMessages) {
+                    val latest = emittedMessages
+                    if (latest != null) {
+                      retainedMessages = latest
+                    }
+                  }
+                  val messages = emittedMessages ?: retainedMessages
+                  val totalCountFlow = remember(contactId) { viewModel.observeMessageCount(contactId) }
+                  val totalCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+                  val chatThemeFlow = remember(contactId) { viewModel.observeChatTheme(contactId) }
+                  val chatTheme by chatThemeFlow.collectAsStateWithLifecycle(initialValue = ChatThemeConfig())
 
                   val shownChatContact = if (isDecoySession) null else contact
                   val shownChatMessages = if (isDecoySession) emptyList() else messages
@@ -459,7 +469,9 @@ fun VaultApp(
                     contact = shownChatContact,
                     allContacts = shownContacts,
                     messages = shownChatMessages,
-                    hasOlderMessages = shownTotalCount > shownChatMessages.size,
+                    hasOlderMessages = !isDecoySession &&
+                      shownChatMessages.isNotEmpty() &&
+                      shownTotalCount > shownChatMessages.size,
                     chatTheme = chatTheme,
                     customStickers = if (isDecoySession) emptyList() else customStickers,
                     voluntaryMood = voluntaryMood,
@@ -486,6 +498,9 @@ fun VaultApp(
                     p2pTransferProgress = if (isDecoySession) emptyMap() else p2pTransferProgress,
                     onConnectP2p = { viewModel.connectPeerP2p(contactId) },
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
+                    loadFullImageBitmap = viewModel::loadFullImageBitmap,
+                    onDecryptMediaToTempFile = viewModel::decryptMessageMediaToTempFile,
+                    onShredTempPreviewFile = viewModel::shredTempPreviewFile,
                     loadWallpaperBitmap = { blob -> viewModel.loadWallpaperBitmap(contactId, blob) },
                     onLoadOlderMessages = { messageLimit += 60 },
                     onOpenSafetyNumber = { if (contact != null) safetyNumberPeerId = contactId },

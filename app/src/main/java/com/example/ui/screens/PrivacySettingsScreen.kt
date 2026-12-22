@@ -324,8 +324,12 @@ fun PrivacySettingsScreen(
           Spacer(modifier = Modifier.height(14.dp))
           SettingsActionRow(
             icon = Icons.Rounded.Palette,
-            title = "Default Chat Wallpaper & Bubble Style",
-            subtitle = "${globalChatTheme.wallpaper.label} · ${globalChatTheme.bubbleStyle.label} bubbles (custom gallery supported)",
+            title = "Appearance & Chat Theme",
+            subtitle = if (globalChatTheme.wallpaper == com.example.domain.model.ChatWallpaperPreset.GALLERY_PHOTO) {
+              "Custom Photo (${(globalChatTheme.galleryDimAlpha * 100).toInt()}% dim) · ${globalChatTheme.bubbleStyle.label}"
+            } else {
+              "${globalChatTheme.wallpaper.label} · ${globalChatTheme.bubbleStyle.label} bubbles"
+            },
             tint = Color(globalChatTheme.bubbleAccentHex),
             onClick = { showChatCustomizationDialog = true },
             modifier = Modifier.testTag("settings_chat_customization_row")
