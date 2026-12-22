@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.R
 import com.example.core.media.rememberSafeMediaPicker
 import com.example.core.perf.LocalDevicePerf
+import com.example.core.security.ShakeSensitivity
 import com.example.core.security.StealthNotificationHelper
 import com.example.data.local.VaultSecuritySettings
 import com.example.domain.model.AppDisguiseMode
@@ -126,6 +127,7 @@ fun PrivacySettingsScreen(
   onSelectAutoLockTimeout: (AutoLockTimeout) -> Unit,
   onToggleBiometric: (Boolean) -> Unit,
   onToggleShakeToPanic: (Boolean) -> Unit = {},
+  onSelectShakeSensitivity: (ShakeSensitivity) -> Unit = {},
   onToggleSilentSoundEmojis: (Boolean) -> Unit,
   onUpdateVaultPin: (String, (Boolean) -> Unit) -> Unit,
   onUpdateDuressPin: (String, (Boolean) -> Unit) -> Unit,
@@ -355,11 +357,11 @@ fun PrivacySettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.Calculate, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(20.dp))
               Spacer(modifier = Modifier.width(8.dp))
-              Text("App Hide & Calculator Disguise", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text("App Disguise & Stealth Icons", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              "Hide the real VaultChat icon & name behind a working Calculator (type PIN + '=' to open). Launcher refresh may take ~1s.",
+              "Choose a matching launcher icon & functional disguise screen (Calculator, Clock, or Notes). Launcher refresh may take ~1s.",
               style = MaterialTheme.typography.bodySmall,
               color = TextTertiary
             )
@@ -437,6 +439,28 @@ fun PrivacySettingsScreen(
                 }
               }
               if (idx == 0) Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = palette.voidBg.copy(alpha = 0.55f),
+              border = BorderStroke(1.dp, VaultEmerald.copy(alpha = 0.3f)),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text(
+                  text = "Unlock hint · ${settings.disguiseMode.launcherLabel} (shown only here)",
+                  style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                  color = VaultEmerald
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                  text = settings.disguiseMode.unlockHint,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary
+                )
+              }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -665,11 +689,18 @@ fun PrivacySettingsScreen(
           Spacer(modifier = Modifier.height(4.dp))
           Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
           Spacer(modifier = Modifier.height(12.dp))
+          var pendingConfirmTimer by remember { mutableStateOf<AutoDestructTimer?>(null) }
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AutoDestructTimer.quickChoices.forEach { timer ->
               val selected = settings.defaultTimer == timer
               Surface(
-                onClick = { onSelectDefaultTimer(timer) },
+                onClick = {
+                  if (timer == AutoDestructTimer.OFF || settings.defaultTimer == timer) {
+                    onSelectDefaultTimer(timer)
+                  } else {
+                    pendingConfirmTimer = timer
+                  }
+                },
                 shape = RoundedCornerShape(12.dp),
                 color = if (selected) palette.accent.copy(alpha = 0.18f) else palette.voidBg.copy(alpha = 0.5f),
                 border = BorderStroke(1.dp, if (selected) palette.accent else palette.glassBorder),
@@ -688,6 +719,29 @@ fun PrivacySettingsScreen(
                 }
               }
             }
+          }
+          pendingConfirmTimer?.let { chosen ->
+            AlertDialog(
+              onDismissRequest = { pendingConfirmTimer = null },
+              containerColor = palette.surfaceElevated,
+              title = { Text("Enable ${chosen.label} auto-delete?", color = TextPrimary) },
+              text = {
+                Text(
+                  "New chats will automatically delete messages ${chosen.label} after sending. You can switch back to Off · Keep Forever anytime.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary
+                )
+              },
+              confirmButton = {
+                TextButton(onClick = {
+                  pendingConfirmTimer = null
+                  onSelectDefaultTimer(chosen)
+                }) { Text("Enable", color = VaultAmber) }
+              },
+              dismissButton = {
+                TextButton(onClick = { pendingConfirmTimer = null }) { Text("Keep Off", color = TextSecondary) }
+              }
+            )
           }
         }
       }
@@ -992,6 +1046,50 @@ fun PrivacySettingsScreen(
               colors = SwitchDefaults.colors(checkedThumbColor = ObsidianVoid, checkedTrackColor = VaultCrimson),
               modifier = Modifier.testTag("shake_to_panic_switch")
             )
+          }
+
+          if (settings.shakeToPanicEnabled) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = "Shake Sensitivity",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextSecondary
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              ShakeSensitivity.entries.forEach { level ->
+                val selected = settings.shakeSensitivity == level
+                Surface(
+                  onClick = { onSelectShakeSensitivity(level) },
+                  shape = RoundedCornerShape(14.dp),
+                  color = if (selected) VaultCrimson.copy(alpha = 0.2f) else palette.voidBg.copy(alpha = 0.5f),
+                  border = BorderStroke(
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) VaultCrimson else palette.glassBorder
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("shake_sensitivity_${level.id}")
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)
+                  ) {
+                    Text(
+                      text = level.label,
+                      style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                      ),
+                      color = if (selected) TextPrimary else TextSecondary
+                    )
+                  }
+                }
+              }
+            }
           }
 
           Spacer(modifier = Modifier.height(6.dp))

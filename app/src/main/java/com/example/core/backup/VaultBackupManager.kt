@@ -111,7 +111,7 @@ class VaultBackupManager(
             vaultId = vaultId,
             encryptedAlias = cryptoEngine.encryptText(alias, "contact:$vaultId"),
             fingerprint = cryptoEngine.computeFingerprint(vaultId),
-            autoDestructSeconds = obj.optLong("autoDestructSeconds", AutoDestructTimer.TWENTY_FOUR_HOURS.seconds),
+            autoDestructSeconds = obj.optLong("autoDestructSeconds", AutoDestructTimer.OFF.seconds),
             transportPreference = obj.optString("transportPreference", TransportMode.DIRECT_P2P.name),
             addedAt = obj.optLong("addedAt", System.currentTimeMillis()),
             verified = obj.optBoolean("verified", false),
@@ -120,7 +120,8 @@ class VaultBackupManager(
             isAccepted = obj.optBoolean("isAccepted", false),
             isMutual = obj.optBoolean("isMutual", false),
             vibrationPattern = obj.optString("vibrationPattern", "DEFAULT"),
-            encryptedBucketList = encBucket
+            encryptedBucketList = encBucket,
+            isPinned = obj.optBoolean("isPinned", false)
           )
           vaultDao.upsertContact(entity)
           contactsRestored++
@@ -172,7 +173,7 @@ class VaultBackupManager(
         }
 
         json.optJSONObject("settings")?.let { s ->
-          preferences.setDefaultTimer(AutoDestructTimer.fromSeconds(s.optLong("defaultTimerSec", 86400L)))
+          preferences.setDefaultTimer(AutoDestructTimer.fromSeconds(s.optLong("defaultTimerSec", 0L)))
           preferences.setTransportMode(TransportMode.fromName(s.optString("transportMode", TransportMode.DIRECT_P2P.name)))
           preferences.setSilentSoundEmojis(s.optBoolean("silentSoundEmojis", false))
           preferences.setDataSaverEnabled(s.optBoolean("dataSaverEnabled", false))
@@ -209,6 +210,7 @@ class VaultBackupManager(
           put("isMutual", c.isMutual)
           put("vibrationPattern", c.vibrationPattern)
           put("bucketListJson", bucketJson)
+          put("isPinned", c.isPinned)
         }
       )
     }

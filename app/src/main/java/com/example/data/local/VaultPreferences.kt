@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.crypto.CryptoEngine
+import com.example.core.security.LockGatePrefs
+import com.example.core.security.ShakeSensitivity
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
@@ -44,7 +46,7 @@ data class VaultSecuritySettings(
   val hasVaultPin: Boolean = false,
   val hasDuressPin: Boolean = false,
   val hasChatVaultPin: Boolean = false,
-  val defaultTimer: AutoDestructTimer = AutoDestructTimer.TWENTY_FOUR_HOURS,
+  val defaultTimer: AutoDestructTimer = AutoDestructTimer.OFF,
   val transportMode: TransportMode = TransportMode.DIRECT_P2P,
   val autoLockOnBackground: Boolean = true,
   val autoLockTimeout: AutoLockTimeout = AutoLockTimeout.IMMEDIATE,
@@ -67,6 +69,7 @@ data class VaultSecuritySettings(
   val maxMediaLimit: MediaSizeLimit = MediaSizeLimit.LIMIT_500_MB,
   val appLockEnabled: Boolean = true,
   val shakeToPanicEnabled: Boolean = false,
+  val shakeSensitivity: ShakeSensitivity = ShakeSensitivity.MEDIUM,
   val turnUrl: String = "",
   val turnUsername: String = "",
   val turnCredential: String = ""
@@ -127,6 +130,7 @@ class VaultPreferences(
     val MY_ECDH_PUB_B64 = stringPreferencesKey("my_ecdh_pub_b64")
     val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
     val SHAKE_TO_PANIC = booleanPreferencesKey("shake_to_panic")
+    val SHAKE_SENSITIVITY = stringPreferencesKey("shake_sensitivity")
     val TURN_URL = stringPreferencesKey("turn_url")
     val TURN_USERNAME = stringPreferencesKey("turn_username")
     val TURN_CREDENTIAL_ENC = stringPreferencesKey("turn_credential_enc")
@@ -141,7 +145,7 @@ class VaultPreferences(
       hasDuressPin = !prefs[Keys.DURESS_HASH].isNullOrBlank(),
       hasChatVaultPin = !prefs[Keys.CHAT_VAULT_HASH].isNullOrBlank(),
       defaultTimer = AutoDestructTimer.fromSeconds(
-        prefs[Keys.DEFAULT_TIMER_SEC] ?: AutoDestructTimer.TWENTY_FOUR_HOURS.seconds
+        prefs[Keys.DEFAULT_TIMER_SEC] ?: AutoDestructTimer.OFF.seconds
       ),
       transportMode = TransportMode.fromName(
         prefs[Keys.TRANSPORT_MODE] ?: TransportMode.DIRECT_P2P.name
@@ -172,12 +176,30 @@ class VaultPreferences(
       maxMediaLimit = MediaSizeLimit.fromMb(prefs[Keys.MAX_MEDIA_LIMIT_MB]),
       appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: true,
       shakeToPanicEnabled = prefs[Keys.SHAKE_TO_PANIC] ?: false,
+      shakeSensitivity = ShakeSensitivity.fromId(prefs[Keys.SHAKE_SENSITIVITY]),
       turnUrl = prefs[Keys.TURN_URL].orEmpty(),
       turnUsername = prefs[Keys.TURN_USERNAME].orEmpty(),
       turnCredential = prefs[Keys.TURN_CREDENTIAL_ENC]?.let { enc ->
         cryptoEngine.decryptText(enc, "turn_cred_v1").getOrNull()
       }.orEmpty()
-    )
+    ).also { snapshot ->
+      LockGatePrefs.syncAll(
+        context = context,
+        appLockEnabled = snapshot.appLockEnabled,
+        calculatorDisguiseEnabled = snapshot.calculatorLockEnabled || snapshot.disguiseMode == AppDisguiseMode.CALCULATOR,
+        selectedDisguiseModeId = when {
+          snapshot.disguiseMode != AppDisguiseMode.VAULTCHAT -> snapshot.disguiseMode.id
+          snapshot.calculatorLockEnabled -> AppDisguiseMode.CALCULATOR.id
+          else -> AppDisguiseMode.VAULTCHAT.id
+        },
+        lockOnBackground = snapshot.autoLockOnBackground,
+        shakeLockEnabled = snapshot.shakeToPanicEnabled,
+        shakeSensitivity = snapshot.shakeSensitivity,
+        hasVaultPin = snapshot.hasVaultPin,
+        panicWipeEnabled = snapshot.panicWipeEnabled,
+        biometricEnabled = snapshot.biometricEnabled
+      )
+    }
   }
 
   suspend fun ensureVaultIdentity(): String {
@@ -316,16 +338,26 @@ class VaultPreferences(
   }
 
   suspend fun setDisguiseMode(mode: AppDisguiseMode) {
+    val isCalc = mode == AppDisguiseMode.CALCULATOR
+    LockGatePrefs.setSelectedDisguiseModeId(context, mode.id)
+    LockGatePrefs.setCalculatorDisguiseEnabled(context, isCalc)
     context.vaultDataStore.edit {
       it[Keys.DISGUISE_MODE] = mode.id
-      if (mode == AppDisguiseMode.CALCULATOR) {
-        it[Keys.CALCULATOR_LOCK_ENABLED] = true
-      }
+      it[Keys.CALCULATOR_LOCK_ENABLED] = isCalc
     }
   }
 
   suspend fun setCalculatorLockEnabled(enabled: Boolean) {
-    context.vaultDataStore.edit { it[Keys.CALCULATOR_LOCK_ENABLED] = enabled }
+    LockGatePrefs.setCalculatorDisguiseEnabled(context, enabled)
+    if (enabled) {
+      LockGatePrefs.setSelectedDisguiseModeId(context, AppDisguiseMode.CALCULATOR.id)
+    }
+    context.vaultDataStore.edit {
+      it[Keys.CALCULATOR_LOCK_ENABLED] = enabled
+      if (enabled && (it[Keys.DISGUISE_MODE].isNullOrBlank() || it[Keys.DISGUISE_MODE] == AppDisguiseMode.VAULTCHAT.id)) {
+        it[Keys.DISGUISE_MODE] = AppDisguiseMode.CALCULATOR.id
+      }
+    }
   }
 
   suspend fun saveStealthNotificationConfig(config: StealthNotificationConfig) {
@@ -370,6 +402,7 @@ class VaultPreferences(
   }
 
   suspend fun setAutoLockOnBackground(enabled: Boolean) {
+    LockGatePrefs.setLockOnBackground(context, enabled)
     context.vaultDataStore.edit { it[Keys.AUTO_LOCK_BG] = enabled }
   }
 
@@ -378,6 +411,7 @@ class VaultPreferences(
   }
 
   suspend fun setBiometricEnabled(enabled: Boolean) {
+    LockGatePrefs.setBiometricEnabled(context, enabled)
     context.vaultDataStore.edit { it[Keys.BIOMETRIC_ENABLED] = enabled }
   }
 
@@ -398,11 +432,18 @@ class VaultPreferences(
   }
 
   suspend fun setAppLockEnabled(enabled: Boolean) {
+    LockGatePrefs.setAppLockEnabled(context, enabled)
     context.vaultDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
   }
 
   suspend fun setShakeToPanicEnabled(enabled: Boolean) {
+    LockGatePrefs.setShakeLockEnabled(context, enabled)
     context.vaultDataStore.edit { it[Keys.SHAKE_TO_PANIC] = enabled }
+  }
+
+  suspend fun setShakeSensitivity(sensitivity: ShakeSensitivity) {
+    LockGatePrefs.setShakeSensitivity(context, sensitivity)
+    context.vaultDataStore.edit { it[Keys.SHAKE_SENSITIVITY] = sensitivity.id }
   }
 
   suspend fun setTurnConfig(url: String, username: String, credential: String) {

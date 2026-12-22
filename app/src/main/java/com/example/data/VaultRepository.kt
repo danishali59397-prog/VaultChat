@@ -8,6 +8,8 @@ import com.example.core.crypto.EcdhKeyManager
 import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.network.NetworkMonitor
 import com.example.data.local.ContactEntity
+import com.example.core.security.LockGatePrefs
+import com.example.core.security.ShakeSensitivity
 import com.example.data.local.MediaSizeLimit
 import com.example.data.local.MessageEntity
 import com.example.data.local.PersonalVaultStore
@@ -234,7 +236,10 @@ class VaultRepository(
         lastMessageTimestamp = last?.createdAt,
         unreadCount = unread
       )
-    }.sortedByDescending { it.lastMessageTimestamp ?: it.contact.addedAt }
+    }.sortedWith(
+      compareByDescending<ConversationSummary> { it.contact.isPinned }
+        .thenByDescending { it.lastMessageTimestamp ?: it.contact.addedAt }
+    )
   }
 
   fun observeContact(vaultId: String): Flow<VaultContact?> =
@@ -475,8 +480,11 @@ class VaultRepository(
   suspend fun updateContactTimer(vaultId: String, timer: AutoDestructTimer) =
     withContext(Dispatchers.IO) {
       vaultDao.updateContactTimer(vaultId, timer.seconds)
+      if (timer == AutoDestructTimer.OFF) {
+        vaultDao.clearMessageExpiryForContact(vaultId)
+      }
       val summary = if (timer == AutoDestructTimer.OFF) {
-        "Disappearing messages turned off"
+        "Disappearing messages turned off · keeping messages forever"
       } else {
         "Disappearing timer set to ${timer.label}"
       }
@@ -509,6 +517,10 @@ class VaultRepository(
 
   suspend fun setContactHidden(vaultId: String, hidden: Boolean) = withContext(Dispatchers.IO) {
     vaultDao.setContactHidden(vaultId, hidden)
+  }
+
+  suspend fun setContactPinned(vaultId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+    vaultDao.setContactPinned(vaultId, pinned)
   }
 
   suspend fun updateContactVibration(vaultId: String, pattern: VibrationPattern) =
@@ -633,7 +645,9 @@ class VaultRepository(
     plainText: String,
     replyToMessageId: String? = null,
     replyPreview: String? = null,
-    isSilent: Boolean = false
+    isSilent: Boolean = false,
+    preAssignedId: String? = null,
+    preAssignedCreatedAt: Long? = null
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val trimmed = plainText.trim()
@@ -651,6 +665,8 @@ class VaultRepository(
         waveformSamples = null,
         replyToMessageId = replyToMessageId,
         replyPreview = replyPreview,
+        preAssignedId = preAssignedId,
+        preAssignedCreatedAt = preAssignedCreatedAt,
         isSilent = isSilent
       )
       vaultDao.saveEncryptedDraft(contactId, null)
@@ -1462,12 +1478,13 @@ class VaultRepository(
     replyToMessageId: String? = null,
     replyPreview: String? = null,
     preAssignedId: String? = null,
+    preAssignedCreatedAt: Long? = null,
     isSilent: Boolean = false
   ) {
     val contact = vaultDao.getContactById(contactId) ?: error("Peer not found")
     val myVaultId = preferences.ensureVaultIdentity()
     val messageId = preAssignedId ?: UUID.randomUUID().toString()
-    val now = System.currentTimeMillis()
+    val now = preAssignedCreatedAt ?: System.currentTimeMillis()
     val expiresAt = if (contact.autoDestructSeconds > 0L) {
       now + contact.autoDestructSeconds * 1000L
     } else null
@@ -1967,9 +1984,12 @@ class VaultRepository(
       FirebaseRtdbTransport.TYPE_TIMER_UPDATE -> {
         val seconds = json.optLong("seconds", 0L).coerceAtLeast(0L)
         vaultDao.updateContactTimer(senderId, seconds)
+        if (seconds == 0L) {
+          vaultDao.clearMessageExpiryForContact(senderId)
+        }
         val timer = AutoDestructTimer.fromSeconds(seconds)
         val summary = if (timer == AutoDestructTimer.OFF) {
-          "Peer turned off disappearing messages"
+          "Peer turned off disappearing messages · keeping messages forever"
         } else {
           "Peer set disappearing timer to ${timer.label}"
         }
@@ -2176,6 +2196,7 @@ class VaultRepository(
   suspend fun setMaxMediaLimit(limit: MediaSizeLimit) = preferences.setMaxMediaLimit(limit)
   suspend fun setAppLockEnabled(enabled: Boolean) = preferences.setAppLockEnabled(enabled)
   suspend fun setShakeToPanicEnabled(enabled: Boolean) = preferences.setShakeToPanicEnabled(enabled)
+  suspend fun setShakeSensitivity(sensitivity: ShakeSensitivity) = preferences.setShakeSensitivity(sensitivity)
   suspend fun saveTurnConfig(url: String, username: String, credential: String) {
     preferences.setTurnConfig(url, username, credential)
     webRtcP2pManager.updateTurnConfig(TurnServerConfig(url, username, credential))
@@ -2366,7 +2387,8 @@ class VaultRepository(
       isAccepted = entity.isAccepted,
       isMutual = entity.isMutual,
       vibrationPattern = VibrationPattern.fromId(entity.vibrationPattern),
-      bucketList = bucket
+      bucketList = bucket,
+      isPinned = entity.isPinned
     )
   }
 

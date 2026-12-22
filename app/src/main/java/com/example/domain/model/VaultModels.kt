@@ -3,7 +3,7 @@ package com.example.domain.model
 import androidx.compose.runtime.Immutable
 
 enum class AutoDestructTimer(val seconds: Long, val label: String, val shortLabel: String) {
-  OFF(0L, "Off", "Off"),
+  OFF(0L, "Off · Keep Forever", "Off"),
   THIRTY_SEC(30L, "30 seconds", "30s"),
   FIVE_MIN(300L, "5 minutes", "5m"),
   ONE_HOUR(3600L, "1 hour", "1h"),
@@ -276,7 +276,8 @@ data class VaultContact(
   val isAccepted: Boolean = false,
   val isMutual: Boolean = false,
   val vibrationPattern: VibrationPattern = VibrationPattern.DEFAULT,
-  val bucketList: List<BucketListItem> = emptyList()
+  val bucketList: List<BucketListItem> = emptyList(),
+  val isPinned: Boolean = false
 ) {
   val isMutualSavedAndAccepted: Boolean
     get() = isAccepted && isMutual

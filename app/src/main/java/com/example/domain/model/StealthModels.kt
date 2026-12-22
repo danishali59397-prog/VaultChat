@@ -8,31 +8,36 @@ enum class AppDisguiseMode(
   val id: String,
   val launcherLabel: String,
   val description: String,
-  val aliasClassName: String
+  val aliasClassName: String,
+  val unlockHint: String
 ) {
   VAULTCHAT(
     id = "vaultchat",
     launcherLabel = "VaultChat",
     description = "Default VaultChat icon & title",
-    aliasClassName = "com.example.AliasVaultChat"
+    aliasClassName = "com.example.AliasVaultChat",
+    unlockHint = "Standard VaultChat PIN keypad & optional biometric unlock."
   ),
   CALCULATOR(
     id = "calculator",
     launcherLabel = "Calculator",
-    description = "Opens working calculator disguise",
-    aliasClassName = "com.example.AliasCalculator"
+    description = "Working calculator disguise",
+    aliasClassName = "com.example.AliasCalculator",
+    unlockHint = "Type your PIN (or Decoy / Panic code) and tap '=' to unlock."
   ),
   NOTES(
     id = "notes",
     launcherLabel = "Notes",
-    description = "Looks like a minimal Notes app",
-    aliasClassName = "com.example.AliasNotes"
+    description = "Working dark Notepad disguise",
+    aliasClassName = "com.example.AliasNotes",
+    unlockHint = "Type your PIN into 'Search notes…' or enter it inside any note & tap Save."
   ),
   CLOCK(
     id = "clock",
     launcherLabel = "Clock",
-    description = "Looks like a simple Clock utility",
-    aliasClassName = "com.example.AliasClock"
+    description = "Live analog Clock, World, Stopwatch & Timer",
+    aliasClassName = "com.example.AliasClock",
+    unlockHint = "Tap clock markers 1–9 (center dot = 0, 12 = clear). Backup: type PIN in World Clock search. Biometric: hold Stopwatch Reset ~2s."
   );
 
   companion object {

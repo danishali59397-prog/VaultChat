@@ -41,6 +41,9 @@ interface VaultDao {
   @Query("UPDATE contacts SET isHidden = :hidden WHERE vaultId = :vaultId")
   suspend fun setContactHidden(vaultId: String, hidden: Boolean)
 
+  @Query("UPDATE contacts SET isPinned = :pinned WHERE vaultId = :vaultId")
+  suspend fun setContactPinned(vaultId: String, pinned: Boolean)
+
   @Query("UPDATE contacts SET encryptedDraft = :encryptedDraft WHERE vaultId = :vaultId")
   suspend fun saveEncryptedDraft(vaultId: String, encryptedDraft: String?)
 
@@ -152,6 +155,9 @@ interface VaultDao {
 
   @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs")
   suspend fun deleteExpiredMessages(nowMs: Long): Int
+
+  @Query("UPDATE messages SET expiresAt = NULL WHERE contactId = :contactId AND expiresAt IS NOT NULL")
+  suspend fun clearMessageExpiryForContact(contactId: String): Int
 
   // 24-Hour Encrypted Status Updates (filtered live against current time & mutual contact rules)
   @Query("SELECT * FROM status_updates ORDER BY createdAt DESC")

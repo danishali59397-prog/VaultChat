@@ -425,21 +425,25 @@ fun ChatDetailScreen(
     messages.getOrNull(listIdx)?.id
   }
 
+  val reversedMessages = remember(messages) { messages.asReversed() }
+  val reversedPendingUploads = remember(pendingUploads) { pendingUploads.asReversed() }
+  val reversedIndexForMsg: (Int) -> Int = { msgIdx ->
+    (pendingUploads.size + (messages.lastIndex - msgIdx)).coerceAtLeast(0)
+  }
+
   val jumpToSearchMatch: (Int) -> Unit = { targetMatchPos ->
     if (searchMatches.isNotEmpty()) {
       val safePos = ((targetMatchPos % searchMatches.size) + searchMatches.size) % searchMatches.size
       searchMatchIndex = safePos
       val msgIdx = searchMatches[safePos]
-      val headerOffset = if (showLoadOlder) 2 else 1
-      scope.launch { listState.animateScrollToItem(msgIdx + headerOffset) }
+      scope.launch { listState.animateScrollToItem(reversedIndexForMsg(msgIdx)) }
     }
   }
 
   LaunchedEffect(searchMatches) {
     if (showSearchBar && searchQuery.isNotBlank() && searchMatches.isNotEmpty()) {
       val msgIdx = searchMatches[searchMatchIndex.coerceIn(0, searchMatches.lastIndex)]
-      val headerOffset = if (showLoadOlder) 2 else 1
-      listState.animateScrollToItem(msgIdx + headerOffset)
+      listState.animateScrollToItem(reversedIndexForMsg(msgIdx))
     } else if (searchMatches.isEmpty()) {
       searchMatchIndex = 0
     }
@@ -509,41 +513,32 @@ fun ChatDetailScreen(
 
   val isNearBottom by remember {
     derivedStateOf {
-      val info = listState.layoutInfo
-      val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-      val total = info.totalItemsCount
-      total == 0 || lastVisible >= total - 2
+      listState.firstVisibleItemIndex <= 1
     }
   }
   var lastSeenMessageCount by remember { mutableIntStateOf(messages.size) }
+  var lastSeenNewestId by remember { mutableStateOf(messages.lastOrNull()?.id) }
   var showNewMessagePill by remember { mutableStateOf(false) }
-  var initialScrollDone by remember { mutableStateOf(false) }
 
-  LaunchedEffect(messages.size, initialScrollDone, showLoadOlder) {
-    val headerOffset = if (showLoadOlder) 2 else 1
-    if (!initialScrollDone && messages.isNotEmpty()) {
-      listState.scrollToItem(messages.lastIndex + headerOffset)
-      initialScrollDone = true
-      lastSeenMessageCount = messages.size
-      return@LaunchedEffect
-    }
-    if (messages.size > lastSeenMessageCount) {
-      val newest = messages.lastOrNull()
+  LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
+    val newest = messages.lastOrNull()
+    val hasNew = messages.size > lastSeenMessageCount ||
+      (newest != null && newest.id != lastSeenNewestId && lastSeenNewestId != null)
+    if (hasNew) {
       if (isNearBottom || newest?.isOutgoing == true) {
-        listState.animateScrollToItem(messages.lastIndex + headerOffset)
+        listState.animateScrollToItem(0)
         showNewMessagePill = false
       } else {
         showNewMessagePill = true
       }
     }
     lastSeenMessageCount = messages.size
+    lastSeenNewestId = newest?.id
   }
 
   LaunchedEffect(pendingUploads.size) {
     if (pendingUploads.isNotEmpty()) {
-      val headerOffset = if (showLoadOlder) 2 else 1
-      val target = (headerOffset + messages.size + pendingUploads.lastIndex).coerceAtLeast(0)
-      listState.animateScrollToItem(target)
+      listState.animateScrollToItem(0)
       showNewMessagePill = false
     }
   }
@@ -851,6 +846,7 @@ fun ChatDetailScreen(
                 modifier = Modifier.size(21.dp)
               )
             }
+            var pendingChatTimer by remember { mutableStateOf<AutoDestructTimer?>(null) }
             DropdownMenu(
               expanded = showTimerMenu,
               onDismissRequest = { showTimerMenu = false },
@@ -861,17 +857,44 @@ fun ChatDetailScreen(
                 DropdownMenuItem(
                   text = {
                     Text(
-                      text = "Burn: ${timer.label}",
+                      text = if (timer == AutoDestructTimer.OFF) timer.label else "Burn: ${timer.label}",
                       color = if (selected) palette.accent else TextPrimary,
                       fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                     )
                   },
                   onClick = {
                     showTimerMenu = false
-                    onUpdateTimer(timer)
+                    if (timer == AutoDestructTimer.OFF || contact?.autoDestruct == timer) {
+                      onUpdateTimer(timer)
+                    } else {
+                      pendingChatTimer = timer
+                    }
                   }
                 )
               }
+            }
+            pendingChatTimer?.let { chosen ->
+              AlertDialog(
+                onDismissRequest = { pendingChatTimer = null },
+                containerColor = palette.surfaceElevated,
+                title = { Text("Enable ${chosen.label} timer?", color = TextPrimary) },
+                text = {
+                  Text(
+                    "New messages in this chat will auto-delete after ${chosen.label}. Switch to Off · Keep Forever anytime to preserve history.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                  )
+                },
+                confirmButton = {
+                  TextButton(onClick = {
+                    pendingChatTimer = null
+                    onUpdateTimer(chosen)
+                  }) { Text("Enable", color = VaultAmber) }
+                },
+                dismissButton = {
+                  TextButton(onClick = { pendingChatTimer = null }) { Text("Keep Off", color = TextSecondary) }
+                }
+              )
             }
           }
 
@@ -1142,8 +1165,7 @@ fun ChatDetailScreen(
             .clickable {
               val idx = messages.indexOfFirst { it.id == pinned.id }
               if (idx >= 0) {
-                val headerOffset = if (showLoadOlder) 2 else 1
-                scope.launch { listState.animateScrollToItem(idx + headerOffset) }
+                scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
               }
             }
             .testTag("pinned_message_banner")
@@ -1175,81 +1197,40 @@ fun ChatDetailScreen(
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(
           state = listState,
+          reverseLayout = true,
           modifier = Modifier
             .fillMaxSize()
             .testTag("chat_messages_list"),
-          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          item(key = "e2ee_banner", contentType = "banner") {
-            ObsidianGlassCard(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
-              shape = RoundedCornerShape(16.dp),
-              accentBorder = palette.accent.copy(alpha = 0.25f)
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.Top
-              ) {
-                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.padding(top = 2.dp).size(16.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                  text = stringResource(R.string.chat_e2ee_banner),
-                  style = MaterialTheme.typography.bodySmall,
-                  color = TextSecondary
-                )
-              }
-            }
-          }
-
-          if (showLoadOlder) {
-            item(key = "load_older_button", contentType = "loader") {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(vertical = 4.dp),
-                contentAlignment = Alignment.Center
-              ) {
-                Surface(
-                  onClick = onLoadOlderMessages,
-                  shape = CircleShape,
-                  color = palette.surfaceElevated.copy(alpha = 0.85f),
-                  border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
-                  modifier = Modifier
-                    .height(48.dp)
-                    .testTag("chat_load_older_button")
-                ) {
-                  Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.padding(horizontal = 18.dp)
-                  ) {
-                    Text(
-                      text = "Load older messages",
-                      style = MaterialTheme.typography.labelLarge,
-                      color = palette.accent
-                    )
-                  }
-                }
-              }
-            }
+          // Index 0..pendingUploads.size-1: newest pending media bubbles directly above input bar & keyboard
+          items(
+            items = reversedPendingUploads,
+            key = { it.id },
+            contentType = { "pending_media" }
+          ) { upload ->
+            PendingMediaUploadBubble(
+              upload = upload,
+              accentColor = Color(chatTheme.bubbleAccentHex),
+              corner = chatTheme.bubbleStyle.cornerDp.dp
+            )
           }
 
           items(
-            items = messages,
+            items = reversedMessages,
             key = { it.id },
             contentType = { it.type.name }
           ) { message ->
             Box(
               modifier = Modifier.animateItem(
-                fadeInSpec = tween(durationMillis = 180),
+                fadeInSpec = tween(durationMillis = 160),
                 placementSpec = if (perf.isLowRamDevice) {
-                  tween(durationMillis = 180)
+                  tween(durationMillis = 160)
                 } else {
                   spring(dampingRatio = 0.85f, stiffness = 480f)
                 },
-                fadeOutSpec = tween(durationMillis = 150)
+                fadeOutSpec = tween(durationMillis = 140)
               )
             ) {
               MessageBubble(
@@ -1281,9 +1262,8 @@ fun ChatDetailScreen(
                 onQuoteTap = { targetId ->
                   val idx = messages.indexOfFirst { it.id == targetId }
                   if (idx >= 0) {
-                    val headerOffset = if (showLoadOlder) 2 else 1
                     highlightedMessageId = targetId
-                    scope.launch { listState.animateScrollToItem(idx + headerOffset) }
+                    scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
                   }
                 },
                 onShuffleMastiNext = { cat ->
@@ -1323,16 +1303,59 @@ fun ChatDetailScreen(
             }
           }
 
-          items(
-            items = pendingUploads,
-            key = { it.id },
-            contentType = { "pending_media" }
-          ) { upload ->
-            PendingMediaUploadBubble(
-              upload = upload,
-              accentColor = Color(chatTheme.bubbleAccentHex),
-              corner = chatTheme.bubbleStyle.cornerDp.dp
-            )
+          if (showLoadOlder) {
+            item(key = "load_older_button", contentType = "loader") {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                Surface(
+                  onClick = onLoadOlderMessages,
+                  shape = CircleShape,
+                  color = palette.surfaceElevated.copy(alpha = 0.85f),
+                  border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                  modifier = Modifier
+                    .height(48.dp)
+                    .testTag("chat_load_older_button")
+                ) {
+                  Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 18.dp)
+                  ) {
+                    Text(
+                      text = "Load older messages",
+                      style = MaterialTheme.typography.labelLarge,
+                      color = palette.accent
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          item(key = "e2ee_banner", contentType = "banner") {
+            ObsidianGlassCard(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 6.dp),
+              shape = RoundedCornerShape(16.dp),
+              accentBorder = palette.accent.copy(alpha = 0.25f)
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.Top
+              ) {
+                Icon(Icons.Rounded.Lock, contentDescription = null, tint = palette.accent, modifier = Modifier.padding(top = 2.dp).size(16.dp))
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                  text = stringResource(R.string.chat_e2ee_banner),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = TextSecondary
+                )
+              }
+            }
           }
         }
 
@@ -1347,8 +1370,7 @@ fun ChatDetailScreen(
           Surface(
             onClick = {
               scope.launch {
-                val headerOffset = if (showLoadOlder) 2 else 1
-                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex + headerOffset)
+                listState.animateScrollToItem(0)
                 showNewMessagePill = false
               }
             },

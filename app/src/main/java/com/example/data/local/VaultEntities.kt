@@ -22,7 +22,8 @@ data class ContactEntity(
   val isAccepted: Boolean = false,
   val isMutual: Boolean = false,
   val vibrationPattern: String = "DEFAULT",
-  val encryptedBucketList: String? = null
+  val encryptedBucketList: String? = null,
+  val isPinned: Boolean = false
 )
 
 /**

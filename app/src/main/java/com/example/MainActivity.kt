@@ -14,16 +14,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.security.BiometricHelper
+import com.example.core.security.LockGatePrefs
+import com.example.core.security.ShakePanicDetector
 import com.example.ui.VaultApp
 import com.example.ui.VaultViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
 
   private val viewModel: VaultViewModel by viewModels()
+  private var shakeDetector: ShakePanicDetector? = null
+  private var isResumedForShake: Boolean = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     // TODO: Re-enable FLAG_SECURE only at final release
@@ -33,21 +40,38 @@ class MainActivity : FragmentActivity() {
     // )
     super.onCreate(savedInstanceState)
 
+    // Fail closed synchronously BEFORE the first Compose frame so no real screen can flash.
+    val initialGate = LockGatePrefs.read(this)
+    viewModel.primeLockGate(initialGate)
+
+    shakeDetector = ShakePanicDetector(
+      context = this,
+      initialSensitivity = initialGate.shakeSensitivity
+    ) {
+      if (!viewModel.isLocked.value && viewModel.lockGate.value.shakeLockEnabled) {
+        viewModel.lockVaultNow()
+      }
+    }
+
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
     )
 
-    lifecycle.addObserver(
-      LifecycleEventObserver { _, event ->
-        when (event) {
-          Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
-          Lifecycle.Event.ON_START,
-          Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
-          else -> Unit
+    lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        combine(viewModel.isLocked, viewModel.lockGate) { locked, gate ->
+          locked to gate
+        }.collect { (locked, gate) ->
+          shakeDetector?.sensitivity = gate.shakeSensitivity
+          if (isResumedForShake && !locked && gate.shakeLockEnabled) {
+            shakeDetector?.start()
+          } else {
+            shakeDetector?.stop()
+          }
         }
       }
-    )
+    }
 
     setContent {
       var canUseBiometrics by remember { mutableStateOf(false) }
@@ -68,5 +92,40 @@ class MainActivity : FragmentActivity() {
         }
       )
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    isResumedForShake = true
+    viewModel.onAppResumed()
+    val gate = viewModel.lockGate.value
+    shakeDetector?.sensitivity = gate.shakeSensitivity
+    if (!viewModel.isLocked.value && gate.shakeLockEnabled) {
+      shakeDetector?.start()
+    } else {
+      shakeDetector?.stop()
+    }
+  }
+
+  override fun onPause() {
+    isResumedForShake = false
+    shakeDetector?.stop()
+    // Flip lock synchronously on pause so Recents/app-switch never captures VaultChat content.
+    viewModel.onAppPaused()
+    super.onPause()
+  }
+
+  override fun onStop() {
+    isResumedForShake = false
+    shakeDetector?.stop()
+    viewModel.onAppBackgrounded()
+    super.onStop()
+  }
+
+  override fun onDestroy() {
+    isResumedForShake = false
+    shakeDetector?.stop()
+    shakeDetector = null
+    super.onDestroy()
   }
 }

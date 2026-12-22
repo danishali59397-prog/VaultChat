@@ -43,7 +43,7 @@
     <string name="chat_record_voice">Record encrypted voice note</string>
     <string name="chat_stop_voice">Stop and encrypt voice note</string>
     <string name="chat_recording_label">Recording local encrypted audio…</string>
-    <string name="chat_new_message_pill">↓ New message</string>
+    <string name="chat_new_message_pill">↓ New messages</string>
     <string name="chat_timer_label">Auto-destruct timer</string>
     <string name="chat_ciphertext_toggle">Inspect ciphertext</string>
     <string name="chat_e2ee_banner">Messages, media, and voice notes are encrypted locally with AES-256-GCM before storage or dispatch. Zero read-receipts or typing indicators leave this device.</string>
@@ -94,7 +94,7 @@
     <string name="settings_encryption_title">Hardware Keystore AES-256-GCM</string>
     <string name="settings_encryption_desc">All payloads encrypted locally; only ciphertext exits device</string>
     <string name="settings_timers_section">Default Auto-Destruct</string>
-    <string name="settings_timers_desc">Applied to newly opened conversations</string>
+    <string name="settings_timers_desc">Defaults to Off · Keep Forever for new chats. Choose a timer only if you want auto-delete.</string>
     <string name="settings_transport_section">Hybrid Transport Layer</string>
     <string name="settings_transport_p2p">Direct P2P (WebRTC Ready)</string>
     <string name="settings_transport_p2p_desc">DataChannel direct path when peers are reachable</string>

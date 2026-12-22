@@ -17,6 +17,9 @@ import com.example.core.media.VoiceNoteManager
 import com.example.core.network.NetworkMonitor
 import com.example.core.perf.DevicePerfProfile
 import com.example.core.security.AppDisguiseManager
+import com.example.core.security.LockGatePrefs
+import com.example.core.security.LockGateSnapshot
+import com.example.core.security.ShakeSensitivity
 import com.example.core.security.StealthNotificationHelper
 import com.example.data.VaultRepository
 import com.example.data.local.PersonalVaultStore
@@ -38,7 +41,9 @@ import com.example.domain.model.ChatMessage
 import com.example.domain.model.ChatStorageSummary
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.ConversationSummary
+import com.example.domain.model.DeliveryState
 import com.example.domain.model.MastiCard
+import com.example.domain.model.MessageType
 import com.example.domain.model.PendingMediaUpload
 import com.example.domain.model.PersonalVaultMedia
 import com.example.domain.model.PersonalVaultState
@@ -67,11 +72,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import java.util.UUID
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -192,7 +199,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _isDecoySession = MutableStateFlow(false)
   val isDecoySession: StateFlow<Boolean> = _isDecoySession.asStateFlow()
 
-  private val _lockState = MutableStateFlow<LockUiState>(LockUiState.Initializing)
+  private val _lockGate = MutableStateFlow(LockGatePrefs.read(application))
+  val lockGate: StateFlow<LockGateSnapshot> = _lockGate.asStateFlow()
+
+  private val _isLocked = MutableStateFlow(_lockGate.value.mustStartLocked)
+  val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+  private val _lockState = MutableStateFlow<LockUiState>(
+    when {
+      !_lockGate.value.mustStartLocked -> LockUiState.Unlocked
+      _lockGate.value.calculatorDisguiseEnabled -> LockUiState.Locked()
+      _lockGate.value.hasVaultPin -> LockUiState.Locked()
+      else -> LockUiState.Initializing
+    }
+  )
   val lockState: StateFlow<LockUiState> = _lockState.asStateFlow()
 
   private val _isRecordingVoice = MutableStateFlow(false)
@@ -245,6 +265,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _pendingMediaUploads = MutableStateFlow<Map<String, List<PendingMediaUpload>>>(emptyMap())
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
 
+  private val _optimisticTextMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+
   // Byte-sized LRU cache scaled to device RAM (3 MB on <4GB phones, 8 MB otherwise)
   private val decryptedBitmapCache = object : LruCache<String, Bitmap>(devicePerf.bitmapCacheMaxBytes) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -262,11 +284,26 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       repository.purgeExpiredMessages()
       repository.dispatchDueScheduledMessages()
       val current = repository.settings.first()
+      val updatedGate = LockGateSnapshot(
+        appLockEnabled = current.appLockEnabled,
+        calculatorDisguiseEnabled = current.calculatorLockEnabled || current.disguiseMode == AppDisguiseMode.CALCULATOR,
+        lockOnBackground = current.autoLockOnBackground,
+        shakeLockEnabled = current.shakeToPanicEnabled,
+        shakeSensitivity = current.shakeSensitivity,
+        hasVaultPin = current.hasVaultPin,
+        panicWipeEnabled = current.panicWipeEnabled
+      )
+      _lockGate.value = updatedGate
       if (_lockState.value is LockUiState.Initializing) {
-        _lockState.value = when {
-          !current.appLockEnabled -> LockUiState.Unlocked
-          current.hasVaultPin -> LockUiState.Locked()
-          else -> LockUiState.SetupPin()
+        if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled) {
+          _isLocked.value = false
+          _lockState.value = LockUiState.Unlocked
+        } else if (current.hasVaultPin || updatedGate.calculatorDisguiseEnabled) {
+          _isLocked.value = true
+          _lockState.value = LockUiState.Locked()
+        } else {
+          _isLocked.value = true
+          _lockState.value = LockUiState.SetupPin()
         }
       }
       if (networkMonitor.isCurrentlyOnline()) {
@@ -400,20 +437,54 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     suppressAutoLockUntilMs = System.currentTimeMillis() + 180_000L
   }
 
+  fun primeLockGate(snapshot: LockGateSnapshot) {
+    _lockGate.value = snapshot
+    if (snapshot.mustStartLocked && _lockState.value is LockUiState.Initializing) {
+      _isLocked.value = true
+      _lockState.value = if (snapshot.hasVaultPin || snapshot.calculatorDisguiseEnabled) {
+        LockUiState.Locked()
+      } else {
+        LockUiState.Initializing
+      }
+    }
+  }
+
+  /**
+   * Called synchronously from MainActivity.onPause() so the lock gate flips BEFORE
+   * Android captures the Recents thumbnail or displays any frame on resume.
+   */
+  fun onAppPaused() {
+    val now = System.currentTimeMillis()
+    if (now < suppressAutoLockUntilMs) {
+      return
+    }
+    val gate = _lockGate.value
+    val shouldLockForBg = (gate.lockOnBackground || gate.calculatorDisguiseEnabled) && gate.appLockEnabled
+    if (!shouldLockForBg || _isLocked.value) return
+    if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE || gate.calculatorDisguiseEnabled) {
+      lockVaultNow()
+    } else if (backgroundedAtMs == 0L) {
+      backgroundedAtMs = now
+    }
+  }
+
   fun onAppBackgrounded() {
     val now = System.currentTimeMillis()
     if (now < suppressAutoLockUntilMs) {
       suppressAutoLockUntilMs = 0L
       return
     }
-    repository.onAppBackgrounded()
-    if (!settings.value.appLockEnabled || !settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) {
-      return
+    val gate = _lockGate.value
+    val shouldLockForBg = (gate.lockOnBackground || gate.calculatorDisguiseEnabled) && gate.appLockEnabled
+    if (shouldLockForBg && !_isLocked.value) {
+      if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE || gate.calculatorDisguiseEnabled) {
+        lockVaultNow()
+      } else if (backgroundedAtMs == 0L) {
+        backgroundedAtMs = now
+      }
     }
-    if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
-      lockVaultNow()
-    } else if (backgroundedAtMs == 0L) {
-      backgroundedAtMs = now
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.onAppBackgrounded()
     }
   }
 
@@ -430,7 +501,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val bgAt = backgroundedAtMs
     if (bgAt == 0L) return
     backgroundedAtMs = 0L
-    if (!settings.value.appLockEnabled || !settings.value.autoLockOnBackground || _lockState.value !is LockUiState.Unlocked) return
+    val gate = _lockGate.value
+    if (!gate.appLockEnabled || !(gate.lockOnBackground || gate.calculatorDisguiseEnabled) || _isLocked.value) return
     val elapsed = System.currentTimeMillis() - bgAt
     if (elapsed >= settings.value.autoLockTimeout.millis) {
       lockVaultNow()
@@ -442,28 +514,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       backgroundedAtMs = 0L
       _isDecoySession.value = false
       _lockState.value = LockUiState.Unlocked
+      _isLocked.value = false
     }
   }
 
+  /**
+   * Flips isLocked=true synchronously on the calling (main) thread FIRST so the very next
+   * frame covers every screen instantly with zero delay. All heavy teardown (audio stop,
+   * cache eviction, temp file shredding) executes asynchronously behind the lock screen.
+   */
   fun lockVaultNow() {
-    stopAmplitudePolling()
-    stopPlaybackProgressPolling()
-    discardVoicePreview()
-    voiceNoteManager.release()
+    val gate = _lockGate.value
+    val hasPin = settings.value.hasVaultPin || gate.hasVaultPin || gate.calculatorDisguiseEnabled
+    // 1. Synchronous fail-closed lock gate FIRST — zero work before this line!
+    _isLocked.value = true
+    _lockState.value = if (hasPin) LockUiState.Locked() else LockUiState.SetupPin()
+    _isDecoySession.value = false
     _isRecordingVoice.value = false
     _isVoiceLocked.value = false
     _isRecordingPaused.value = false
-    _recordingWaveform.value = emptyList()
-    _recordingElapsedSec.value = 0
     _playingMessageId.value = null
     _playbackProgress.value = 0f
-    _isDecoySession.value = false
-    decryptedBitmapCache.evictAll()
-    viewModelScope.launch(Dispatchers.IO) { repository.clearEphemeralMediaCaches() }
-    _lockState.value = if (settings.value.hasVaultPin) {
-      LockUiState.Locked()
-    } else {
-      LockUiState.SetupPin()
+
+    // 2. Async non-blocking teardown behind the already-visible Calculator / Lock screen
+    viewModelScope.launch(Dispatchers.IO) {
+      stopAmplitudePolling()
+      stopPlaybackProgressPolling()
+      discardVoicePreview()
+      voiceNoteManager.release()
+      _recordingWaveform.value = emptyList()
+      _recordingElapsedSec.value = 0
+      decryptedBitmapCache.evictAll()
+      repository.clearEphemeralMediaCaches()
     }
   }
 
@@ -480,7 +562,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           } else if (current.firstPin == updated) {
             viewModelScope.launch {
               repository.setVaultPin(updated)
+              LockGatePrefs.setHasVaultPin(getApplication(), true)
+              _lockGate.value = _lockGate.value.copy(hasVaultPin = true)
               _lockState.value = LockUiState.Unlocked
+              _isLocked.value = false
             }
           } else {
             _lockState.value = LockUiState.SetupPin(
@@ -502,10 +587,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
               PinCheckResult.UNLOCKED -> {
                 _isDecoySession.value = false
                 _lockState.value = LockUiState.Unlocked
+                _isLocked.value = false
               }
               PinCheckResult.DECOY_UNLOCK -> {
                 _isDecoySession.value = true
                 _lockState.value = LockUiState.Unlocked
+                _isLocked.value = false
               }
               PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
                 performEmergencyWipeInternal(isDuressTrigger = true)
@@ -526,7 +613,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun submitCalculatorSecretCode(rawDigits: String, onNotSecret: () -> Unit) {
+  fun submitCalculatorSecretCode(
+    rawDigits: String,
+    onMatched: () -> Unit = {},
+    onNotSecret: () -> Unit
+  ) {
     if (rawDigits.length !in 4..8 || !rawDigits.all(Char::isDigit)) {
       onNotSecret()
       return
@@ -534,14 +625,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       when (repository.checkPin(rawDigits)) {
         PinCheckResult.UNLOCKED -> {
+          onMatched()
           _isDecoySession.value = false
           _lockState.value = LockUiState.Unlocked
+          _isLocked.value = false
         }
         PinCheckResult.DECOY_UNLOCK -> {
+          onMatched()
           _isDecoySession.value = true
           _lockState.value = LockUiState.Unlocked
+          _isLocked.value = false
         }
         PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
+          onMatched()
           performEmergencyWipeInternal(isDuressTrigger = true)
         }
         PinCheckResult.INVALID -> onNotSecret()
@@ -566,16 +662,20 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     cachedContacts.clear()
     cachedMessages.clear()
     _pendingMediaUploads.value = emptyMap()
+    _optimisticTextMessages.value = emptyMap()
     repository.clearEphemeralMediaCaches()
     _isDecoySession.value = false
     repository.executePanicWipe(isDuressTrigger = isDuressTrigger)
     _wipeUnlockedSignal.tryEmit(Unit)
-    _lockState.value = if (isDuressTrigger) {
-      LockUiState.Unlocked
+    if (isDuressTrigger) {
+      _lockState.value = LockUiState.Unlocked
+      _isLocked.value = false
     } else if (settings.value.hasVaultPin) {
-      LockUiState.Locked()
+      _lockState.value = LockUiState.Locked()
+      _isLocked.value = true
     } else {
-      LockUiState.SetupPin()
+      _lockState.value = LockUiState.SetupPin()
+      _isLocked.value = true
     }
   }
 
@@ -607,19 +707,38 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       if (found != null) cachedContacts[vaultId.uppercase()] = found
     }
 
-  fun observeMessages(contactId: String): Flow<List<ChatMessage>> =
-    repository.observeMessages(contactId).onEach { list ->
-      if (list.isNotEmpty() || !cachedMessages.containsKey(contactId.uppercase())) {
-        cachedMessages[contactId.uppercase()] = list
-      }
-    }
+  private fun mergeOptimisticMessages(
+    dbMessages: List<ChatMessage>,
+    optimistic: List<ChatMessage>
+  ): List<ChatMessage> {
+    if (optimistic.isEmpty()) return dbMessages
+    val dbIds = dbMessages.asSequence().map { it.id }.toHashSet()
+    val stillPending = optimistic.filterNot { it.id in dbIds }
+    if (stillPending.isEmpty()) return dbMessages
+    return (dbMessages + stillPending).sortedBy { it.createdAt }
+  }
 
-  fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> =
-    repository.observeRecentMessages(contactId, limit).onEach { list ->
-      if (list.isNotEmpty() || !cachedMessages.containsKey(contactId.uppercase())) {
-        cachedMessages[contactId.uppercase()] = list
+  fun observeMessages(contactId: String): Flow<List<ChatMessage>> {
+    val key = contactId.uppercase()
+    return combine(repository.observeMessages(contactId), _optimisticTextMessages) { list, optMap ->
+      mergeOptimisticMessages(list, optMap[key].orEmpty())
+    }.onEach { list ->
+      if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
+        cachedMessages[key] = list
       }
     }
+  }
+
+  fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> {
+    val key = contactId.uppercase()
+    return combine(repository.observeRecentMessages(contactId, limit), _optimisticTextMessages) { list, optMap ->
+      mergeOptimisticMessages(list, optMap[key].orEmpty())
+    }.onEach { list ->
+      if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
+        cachedMessages[key] = list
+      }
+    }
+  }
 
   fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
   fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> = repository.observeChatTheme(contactId)
@@ -644,9 +763,56 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     isSilent: Boolean = false
   ) {
     draftJob?.cancel()
-    viewModelScope.launch {
-      repository.sendTextMessage(contactId, text, replyToId, replyPreview, isSilent = isSilent)
-      if (isSilent) _toastEvents.tryEmit("Sent silently · no sound/vibration")
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return
+    val key = contactId.uppercase()
+    val messageId = UUID.randomUUID().toString()
+    val sentAt = System.currentTimeMillis()
+    val preferredMode = getCachedContact(contactId)?.transportPreference ?: TransportMode.DIRECT_P2P
+    // Insert optimistic bubble synchronously on main thread at tap time — zero delay waiting for AES/Firebase
+    val optimistic = ChatMessage(
+      id = messageId,
+      contactId = contactId,
+      isOutgoing = true,
+      type = MessageType.TEXT,
+      decryptedBody = trimmed,
+      ciphertextPreview = "Encrypting…",
+      mediaBlobName = null,
+      mediaMimeType = null,
+      mediaDurationMs = 0L,
+      deliveryState = DeliveryState.SENDING,
+      transportMode = preferredMode,
+      createdAt = sentAt,
+      expiresAt = null,
+      replyToMessageId = replyToId,
+      replyPreviewText = replyPreview,
+      isSilent = isSilent
+    )
+    _optimisticTextMessages.value = _optimisticTextMessages.value + (
+      key to (_optimisticTextMessages.value[key].orEmpty() + optimistic)
+    )
+    viewModelScope.launch(Dispatchers.IO) {
+      val result = repository.sendTextMessage(
+        contactId = contactId,
+        plainText = trimmed,
+        replyToMessageId = replyToId,
+        replyPreview = replyPreview,
+        isSilent = isSilent,
+        preAssignedId = messageId,
+        preAssignedCreatedAt = sentAt
+      )
+      // Once persisted in Room, drop the optimistic copy (Room emits the exact same ID & timestamp in place)
+      val remaining = _optimisticTextMessages.value[key].orEmpty().filterNot { it.id == messageId }
+      _optimisticTextMessages.value = if (remaining.isEmpty()) {
+        _optimisticTextMessages.value - key
+      } else {
+        _optimisticTextMessages.value + (key to remaining)
+      }
+      if (result.isFailure) {
+        _toastEvents.tryEmit("Could not send message")
+      } else if (isSilent) {
+        _toastEvents.tryEmit("Sent silently · no sound/vibration")
+      }
     }
   }
 
@@ -737,6 +903,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repository.setContactHidden(contactId, hidden)
       _toastEvents.tryEmit(if (hidden) "Chat moved to hidden Vault" else "Chat restored to Inbox")
+    }
+  }
+
+  fun setContactPinned(contactId: String, pinned: Boolean) {
+    viewModelScope.launch {
+      repository.setContactPinned(contactId, pinned)
+      _toastEvents.tryEmit(if (pinned) "Chat pinned to top" else "Chat unpinned")
     }
   }
 
@@ -1258,7 +1431,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     _bubbleVoicePresetOverrides.asStateFlow()
 
   fun setShakeToPanicEnabled(enabled: Boolean) {
+    _lockGate.value = _lockGate.value.copy(shakeLockEnabled = enabled)
+    LockGatePrefs.setShakeLockEnabled(getApplication(), enabled)
     viewModelScope.launch { repository.setShakeToPanicEnabled(enabled) }
+  }
+
+  fun setShakeSensitivity(sensitivity: ShakeSensitivity) {
+    _lockGate.value = _lockGate.value.copy(shakeSensitivity = sensitivity)
+    LockGatePrefs.setShakeSensitivity(getApplication(), sensitivity)
+    viewModelScope.launch { repository.setShakeSensitivity(sensitivity) }
   }
 
   fun setPreviewVoicePreset(preset: VoiceChangerPreset) {
@@ -1580,13 +1761,17 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setAppLockEnabled(enabled: Boolean) {
+    _lockGate.value = _lockGate.value.copy(appLockEnabled = enabled)
+    LockGatePrefs.setAppLockEnabled(getApplication(), enabled)
     viewModelScope.launch {
       repository.setAppLockEnabled(enabled)
       if (!enabled) {
         backgroundedAtMs = 0L
         _lockState.value = LockUiState.Unlocked
+        _isLocked.value = false
         _toastEvents.tryEmit("App Lock disabled")
       } else if (!settings.value.hasVaultPin) {
+        _isLocked.value = true
         _lockState.value = LockUiState.SetupPin()
         _toastEvents.tryEmit("Set a 4-digit PIN to enable App Lock")
       } else {
@@ -1605,6 +1790,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setAutoLockOnBackground(enabled: Boolean) {
+    _lockGate.value = _lockGate.value.copy(lockOnBackground = enabled)
+    LockGatePrefs.setLockOnBackground(getApplication(), enabled)
     viewModelScope.launch { repository.setAutoLockOnBackground(enabled) }
   }
 
@@ -1613,6 +1800,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setBiometricEnabled(enabled: Boolean) {
+    _lockGate.value = _lockGate.value.copy(biometricEnabled = enabled)
+    LockGatePrefs.setBiometricEnabled(getApplication(), enabled)
     viewModelScope.launch { repository.setBiometricEnabled(enabled) }
   }
 
@@ -1643,6 +1832,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun applyDisguiseMode(mode: AppDisguiseMode) {
+    val isCalc = mode == AppDisguiseMode.CALCULATOR
+    _lockGate.value = _lockGate.value.copy(
+      calculatorDisguiseEnabled = isCalc,
+      selectedDisguiseModeId = mode.id
+    )
+    LockGatePrefs.setSelectedDisguiseModeId(getApplication(), mode.id)
+    LockGatePrefs.setCalculatorDisguiseEnabled(getApplication(), isCalc)
     viewModelScope.launch {
       repository.setDisguiseMode(mode)
       val res = AppDisguiseManager.applyDisguiseMode(getApplication(), mode)
@@ -1661,8 +1857,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
    * between `.AliasCalculator` and `.AliasVaultChat` and keeps Calculator Lock synced.
    */
   fun setCalculatorAppHideEnabled(enabled: Boolean) {
+    val targetMode = if (enabled) AppDisguiseMode.CALCULATOR else AppDisguiseMode.VAULTCHAT
+    _lockGate.value = _lockGate.value.copy(
+      calculatorDisguiseEnabled = enabled,
+      selectedDisguiseModeId = targetMode.id
+    )
+    LockGatePrefs.setSelectedDisguiseModeId(getApplication(), targetMode.id)
+    LockGatePrefs.setCalculatorDisguiseEnabled(getApplication(), enabled)
     viewModelScope.launch {
-      val targetMode = if (enabled) AppDisguiseMode.CALCULATOR else AppDisguiseMode.VAULTCHAT
       repository.setDisguiseMode(targetMode)
       repository.setCalculatorLockEnabled(enabled)
       val res = AppDisguiseManager.applyDisguiseMode(getApplication(), targetMode)
@@ -1681,6 +1883,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun setCalculatorLockEnabled(enabled: Boolean) {
+    val nextModeId = if (enabled) AppDisguiseMode.CALCULATOR.id else _lockGate.value.selectedDisguiseModeId
+    _lockGate.value = _lockGate.value.copy(
+      calculatorDisguiseEnabled = enabled,
+      selectedDisguiseModeId = nextModeId
+    )
+    LockGatePrefs.setCalculatorDisguiseEnabled(getApplication(), enabled)
+    if (enabled) LockGatePrefs.setSelectedDisguiseModeId(getApplication(), AppDisguiseMode.CALCULATOR.id)
     viewModelScope.launch {
       repository.setCalculatorLockEnabled(enabled)
       _toastEvents.tryEmit(

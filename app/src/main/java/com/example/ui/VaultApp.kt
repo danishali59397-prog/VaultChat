@@ -1,6 +1,5 @@
 package com.example.ui
 
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,7 +20,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,10 +36,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.compose.ui.platform.LocalContext
 import com.example.core.media.LocalSafeMediaPicker
 import com.example.core.media.rememberRootSafeMediaPickerHost
-import com.example.core.security.ShakePanicDetector
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.PersonalVaultState
@@ -53,10 +49,12 @@ import com.example.ui.screens.CalculatorLockScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatVaultPinDialog
 import com.example.ui.screens.ChatVaultScreen
+import com.example.ui.screens.ClockDisguiseScreen
 import com.example.ui.screens.ContactProfileScreen
 import com.example.ui.screens.ContactsScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.LockScreen
+import com.example.ui.screens.NotepadDisguiseScreen
 import com.example.ui.screens.PersonalVaultScreen
 import com.example.ui.screens.PrivacySettingsScreen
 import com.example.ui.screens.StorageDataScreen
@@ -148,42 +146,56 @@ fun VaultApp(
       }
     }
 
-    val isLocked = lockState !is LockUiState.Unlocked
-    val context = LocalContext.current
-    DisposableEffect(isLocked, settings.shakeToPanicEnabled) {
-      if (!isLocked && settings.shakeToPanicEnabled) {
-        val detector = ShakePanicDetector(context) {
-          viewModel.lockVaultNow()
-        }
-        detector.start()
-        onDispose { detector.stop() }
-      } else {
-        onDispose { }
-      }
+    val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
+    val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
+    val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
+    val activeDisguiseMode = when {
+      lockGate.selectedDisguiseModeId != AppDisguiseMode.VAULTCHAT.id ->
+        AppDisguiseMode.fromId(lockGate.selectedDisguiseModeId)
+      settings.disguiseMode != AppDisguiseMode.VAULTCHAT ->
+        settings.disguiseMode
+      lockGate.calculatorDisguiseEnabled || settings.calculatorLockEnabled ->
+        AppDisguiseMode.CALCULATOR
+      else ->
+        AppDisguiseMode.VAULTCHAT
     }
+    val panicArmed = lockGate.panicWipeEnabled || settings.panicWipeEnabled
 
-    val useCalculatorLock = lockState is LockUiState.Locked &&
-      (settings.calculatorLockEnabled || settings.disguiseMode == AppDisguiseMode.CALCULATOR)
-
+    // Hard top-level switch above Scaffold/NavHost/bottom bar with ZERO fade/crossfade/slide.
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
-      Crossfade(
-        targetState = isLocked,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "vault_lock_crossfade"
-      ) { lockedNow ->
-        if (lockedNow) {
-          if (useCalculatorLock) {
-            CalculatorLockScreen(
-              panicWipeEnabled = settings.panicWipeEnabled,
-              onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
-              onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-            )
+      if (effectiveLocked) {
+        when (activeDisguiseMode) {
+          AppDisguiseMode.CALCULATOR -> CalculatorLockScreen(
+            panicWipeEnabled = panicArmed,
+            onSubmitSecretCode = { digits, onNotSecret ->
+              viewModel.submitCalculatorSecretCode(digits, onNotSecret = onNotSecret)
+            },
+            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+          )
+
+          AppDisguiseMode.CLOCK -> ClockDisguiseScreen(
+            panicWipeEnabled = panicArmed,
+            biometricEnabled = lockGate.biometricEnabled || settings.biometricEnabled,
+            canUseBiometrics = canUseBiometrics,
+            onRequestBiometricUnlock = onRequestBiometricUnlock,
+            onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+          )
+
+          AppDisguiseMode.NOTES -> NotepadDisguiseScreen(
+            panicWipeEnabled = panicArmed,
+            onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+          )
+
+          AppDisguiseMode.VAULTCHAT -> if (lockState is LockUiState.Initializing) {
+            Box(modifier = Modifier.fillMaxSize())
           } else {
             LockScreen(
               state = lockState,
               vaultId = settings.vaultId,
               hasDuressPin = settings.hasDuressPin,
-              panicWipeEnabled = settings.panicWipeEnabled,
+              panicWipeEnabled = panicArmed,
               biometricEnabled = settings.biometricEnabled,
               canUseBiometrics = canUseBiometrics,
               onRequestBiometricUnlock = onRequestBiometricUnlock,
@@ -192,7 +204,8 @@ fun VaultApp(
               onBackspace = viewModel::onPinBackspace
             )
           }
-        } else {
+        }
+      } else {
           val backStackEntry by navController.currentBackStackEntryAsState()
           val currentRoute = backStackEntry?.destination?.route
           val showBottomBar = currentRoute == VaultRoutes.HOME || currentRoute == null
@@ -282,6 +295,7 @@ fun VaultApp(
                         voluntaryMood = voluntaryMood,
                         onSelectVoluntaryMood = viewModel::saveVoluntaryMood,
                         onOpenChat = { contactId -> navController.navigate(VaultRoutes.chatDetail(contactId)) },
+                        onTogglePinChat = { contactId, pinned -> viewModel.setContactPinned(contactId, pinned) },
                         onMoveToVault = { contactId -> viewModel.setContactHidden(contactId, true) },
                         onTriggerChatVault = { if (!isDecoySession) showChatVaultPinPrompt = true },
                         onPostStatus = viewModel::postStatusUpdate,
@@ -337,6 +351,7 @@ fun VaultApp(
                         onSelectAutoLockTimeout = viewModel::setAutoLockTimeout,
                         onToggleBiometric = viewModel::setBiometricEnabled,
                         onToggleShakeToPanic = viewModel::setShakeToPanicEnabled,
+                        onSelectShakeSensitivity = viewModel::setShakeSensitivity,
                         onToggleSilentSoundEmojis = viewModel::setSilentSoundEmojis,
                         onUpdateVaultPin = viewModel::updateVaultPin,
                         onUpdateDuressPin = viewModel::updateDuressPin,
@@ -680,11 +695,10 @@ fun VaultApp(
           }
         }
       }
-    }
 
-    val verifiedPeer: VaultContact? = safetyNumberPeerId?.let { id ->
-      contacts.firstOrNull { it.vaultId == id }
-    }
+    val verifiedPeer: VaultContact? = if (!effectiveLocked) {
+      safetyNumberPeerId?.let { id -> contacts.firstOrNull { it.vaultId == id } }
+    } else null
     if (verifiedPeer != null) {
       val safetyNumber = remember(settings.vaultId, verifiedPeer.vaultId) {
         viewModel.computeSafetyNumber(settings.vaultId, verifiedPeer.vaultId)
@@ -699,7 +713,7 @@ fun VaultApp(
       )
     }
 
-    if (showChatVaultPinPrompt) {
+    if (!effectiveLocked && showChatVaultPinPrompt) {
       ChatVaultPinDialog(
         isSetupMode = !settings.hasChatVaultPin,
         onDismiss = { showChatVaultPinPrompt = false },

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
@@ -116,6 +117,7 @@ fun InboxScreen(
   voluntaryMood: VoluntaryMoodVibe,
   onSelectVoluntaryMood: (VoluntaryMoodVibe) -> Unit,
   onOpenChat: (String) -> Unit,
+  onTogglePinChat: (String, Boolean) -> Unit = { _, _ -> },
   onMoveToVault: (String) -> Unit,
   onTriggerChatVault: () -> Unit,
   onPostStatus: (String, String, StatusPrivacyMode, Set<String>) -> Unit,
@@ -470,31 +472,85 @@ fun InboxScreen(
   }
 
   longPressedChat?.let { target ->
+    val isPinned = target.contact.isPinned
     AlertDialog(
       onDismissRequest = { longPressedChat = null },
       containerColor = palette.surfaceElevated,
       title = { Text(target.contact.alias, color = TextPrimary) },
       text = {
-        Text(
-          text = "Move this encrypted thread to the hidden Chat Vault? It will be excluded from the main inbox and search.",
-          style = MaterialTheme.typography.bodySmall,
-          color = TextSecondary
-        )
-      },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            longPressedChat = null
-            onMoveToVault(target.contact.vaultId)
-          },
-          modifier = Modifier.testTag("move_to_vault_confirm")
-        ) {
-          Text("Move to Vault", color = palette.accent)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Manage this encrypted chat in your Inbox.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary
+          )
+          Surface(
+            onClick = {
+              longPressedChat = null
+              onTogglePinChat(target.contact.vaultId, !isPinned)
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = palette.voidBg.copy(alpha = 0.6f),
+            border = BorderStroke(1.dp, if (isPinned) VaultAmber.copy(alpha = 0.6f) else palette.glassBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("toggle_pin_chat_action")
+          ) {
+            Row(
+              modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = null,
+                tint = if (isPinned) VaultAmber else palette.accent,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = if (isPinned) "Unpin chat from top" else "Pin chat to top",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+              )
+            }
+          }
+          Surface(
+            onClick = {
+              longPressedChat = null
+              onMoveToVault(target.contact.vaultId)
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = palette.voidBg.copy(alpha = 0.6f),
+            border = BorderStroke(1.dp, palette.glassBorder),
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(48.dp)
+              .testTag("move_to_vault_confirm")
+          ) {
+            Row(
+              modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp)
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = "Move to hidden Chat Vault",
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary
+              )
+            }
+          }
         }
       },
-      dismissButton = {
+      confirmButton = {
         TextButton(onClick = { longPressedChat = null }) {
-          Text("Cancel", color = TextSecondary)
+          Text("Close", color = TextSecondary)
         }
       }
     )
@@ -564,12 +620,23 @@ private fun ConversationCard(
             }
           }
 
-          if (formattedTime.isNotEmpty()) {
-            Text(
-              text = formattedTime,
-              style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-              color = TextTertiary
-            )
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (summary.contact.isPinned) {
+              Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = "Pinned chat",
+                tint = palette.accent,
+                modifier = Modifier.size(14.dp).testTag("pinned_badge_${summary.contact.vaultId}")
+              )
+              Spacer(modifier = Modifier.width(5.dp))
+            }
+            if (formattedTime.isNotEmpty()) {
+              Text(
+                text = formattedTime,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = TextTertiary
+              )
+            }
           }
         }
 
