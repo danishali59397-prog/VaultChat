@@ -411,8 +411,9 @@ fun InboxScreen(
       title = {
         Text(
           when (connectionState) {
-            TransportConnectionState.CONNECTED_E2EE -> "Live E2EE Relay Online"
-            TransportConnectionState.CONNECTING -> "Connecting to Relay…"
+            TransportConnectionState.CONNECTED_E2EE -> "P2P Direct Connected"
+            TransportConnectionState.RELAY_STANDBY -> "Relay (Offline Queue)"
+            TransportConnectionState.CONNECTING -> "Connecting…"
             TransportConnectionState.LOCAL_ONLY -> "Local-Only Mode"
           },
           color = TextPrimary
@@ -422,9 +423,11 @@ fun InboxScreen(
         Text(
           text = when (connectionState) {
             TransportConnectionState.CONNECTED_E2EE ->
-              "Connected to Firebase Realtime Database with Anonymous Auth. Messages and control events are encrypted end-to-end with ECDH P-256 + AES-256-GCM before leaving this device, and deleted from the cloud inbox immediately on delivery."
+              "At least one live encrypted WebRTC DataChannel is open directly phone-to-phone. Text, control events, and large videos/files stream directly without touching Firebase."
+            TransportConnectionState.RELAY_STANDBY ->
+              "Firebase is standing by strictly for temporary encrypted signaling and sealed-sender offline text fallback (no online/last-seen tracking). Media and large files stay encrypted in your local queue until a direct P2P link opens."
             TransportConnectionState.CONNECTING ->
-              "Establishing an anonymous session with the E2EE relay. Messages sent right now stay safely queued locally and send automatically once connected."
+              "Establishing an anonymous session with the signaling directory. Messages sent right now stay safely encrypted locally and dispatch automatically once connected."
             TransportConnectionState.LOCAL_ONLY ->
               "Currently offline or local-only. All messages stay encrypted on this device with AndroidKeyStore AES-256-GCM and sync automatically once back online."
           },

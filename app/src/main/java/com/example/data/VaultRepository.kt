@@ -20,9 +20,17 @@ import com.example.data.transport.EncryptedPacket
 import com.example.data.transport.EncryptedStatusEnvelope
 import com.example.data.transport.FirebaseRtdbTransport
 import com.example.data.transport.IncomingRtdbEnvelope
-import com.example.data.transport.PeerPresence
+import com.example.data.transport.IncomingRtdbSignal
+import com.example.data.transport.P2pIncomingFileComplete
+import com.example.data.transport.P2pIncomingFileMeta
+import com.example.data.transport.P2pTextFrame
+import com.example.data.transport.P2pTransferProgress
+import com.example.data.transport.PeerP2pState
 import com.example.data.transport.RealTimeTransport
 import com.example.data.transport.TransportConnectionState
+import com.example.data.transport.WebRtcP2pManager
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONObject
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AttachmentFileMeta
@@ -85,16 +93,31 @@ class VaultRepository(
   private val preferences: VaultPreferences,
   private val relayRepository: ChatRelayRepository,
   private val rtdbTransport: FirebaseRtdbTransport,
+  private val webRtcP2pManager: WebRtcP2pManager,
   private val realTimeTransport: RealTimeTransport,
   private val networkMonitor: NetworkMonitor,
-  private val backupManager: VaultBackupManager
+  private val backupManager: VaultBackupManager,
+  private val cacheDir: File
 ) {
+
+  private val peerOwnerUids = ConcurrentHashMap<String, String>()
+
+  @Volatile
+  private var cachedMyVaultId: String = ""
 
   val settings: Flow<VaultSecuritySettings> = preferences.settingsFlow
   val relayQueueCount: Flow<Int> = relayRepository.relayQueueCount
   val connectionState: StateFlow<TransportConnectionState> = realTimeTransport.connectionState
-  val peerPresenceMap: StateFlow<Map<String, PeerPresence>> = rtdbTransport.peerPresenceMap
+  val peerP2pStates: StateFlow<Map<String, PeerP2pState>> = webRtcP2pManager.peerStates
+  val p2pTransferProgress: StateFlow<Map<String, P2pTransferProgress>> = webRtcP2pManager.transferProgress
+  val hasAnyDirectP2pOpen: StateFlow<Boolean> = webRtcP2pManager.hasAnyOpenChannel
+  val p2pChannelOpenedEvents: Flow<String> = webRtcP2pManager.channelOpenedEvents
   val incomingRtdbEnvelopes: Flow<IncomingRtdbEnvelope> = rtdbTransport.incomingEnvelopes
+  val incomingRtdbSignals: Flow<IncomingRtdbSignal> = rtdbTransport.incomingSignals
+  val incomingP2pTextFrames: Flow<P2pTextFrame> = webRtcP2pManager.incomingTextFrames
+  val incomingP2pFileCompleted: Flow<P2pIncomingFileComplete> = webRtcP2pManager.incomingFileCompleted
+  val incomingP2pResumeRequests: Flow<Triple<String, String, Long>> = webRtcP2pManager.incomingResumeRequests
+  val natEvents: Flow<String> = webRtcP2pManager.natEvents
   val personalVaultState: StateFlow<PersonalVaultState> = personalVaultStore.state
 
   val contacts: Flow<List<VaultContact>> = vaultDao.observeVisibleContacts()
@@ -244,40 +267,102 @@ class VaultRepository(
     preferences.voluntaryMoodFlow.flowOn(Dispatchers.IO)
 
   suspend fun initializeIdentity() = withContext(Dispatchers.IO) {
-    preferences.ensureVaultIdentity()
+    cachedMyVaultId = preferences.ensureVaultIdentity()
     runCatching { ecdhKeyManager.ensureKeyPair() }
+    webRtcP2pManager.configureCallbacks(
+      myVaultId = { cachedMyVaultId },
+      peerPublicKeyLookup = { peerId -> resolvePeerPublicKey(peerId) },
+      onOutgoingSignal = { peerVcId, signalJson -> pushSealedSignal(peerVcId, signalJson) }
+    )
     personalVaultStore.load()
   }
 
   suspend fun connectRtdbAndRegister(): Boolean = withContext(Dispatchers.IO) {
     if (!networkMonitor.isCurrentlyOnline()) return@withContext false
     val myId = preferences.ensureVaultIdentity()
+    cachedMyVaultId = myId
     val pubKey = runCatching { ecdhKeyManager.getMyPublicKeyBase64() }.getOrNull() ?: return@withContext false
+    webRtcP2pManager.configureCallbacks(
+      myVaultId = { cachedMyVaultId },
+      peerPublicKeyLookup = { peerId -> resolvePeerPublicKey(peerId) },
+      onOutgoingSignal = { peerVcId, signalJson -> pushSealedSignal(peerVcId, signalJson) }
+    )
     val ok = rtdbTransport.connectAndRegister(myId, pubKey)
-    if (ok) {
-      rtdbTransport.startInboxListener(myId)
-    }
+    rtdbTransport.setAnyDirectP2pOpen(webRtcP2pManager.hasAnyOpenChannel.value)
     ok
   }
 
   fun onAppForegrounded() {
-    rtdbTransport.goOnlinePresence()
+    rtdbTransport.onAppForegrounded()
   }
 
   fun onAppBackgrounded() {
-    rtdbTransport.goOfflinePresence()
+    rtdbTransport.onAppBackgrounded()
   }
 
-  fun observePeerPresence(peerVcId: String) {
-    rtdbTransport.observePeerPresence(peerVcId)
+  fun setAnyDirectP2pOpen(anyOpen: Boolean) {
+    rtdbTransport.setAnyDirectP2pOpen(anyOpen)
   }
 
-  fun stopObservingPeerPresence(peerVcId: String) {
-    rtdbTransport.stopObservingPeerPresence(peerVcId)
+  fun connectPeerP2p(peerVcId: String, forceOffer: Boolean = false) {
+    if (!networkMonitor.isCurrentlyOnline() || !rtdbTransport.isSignedIn) return
+    webRtcP2pManager.connectToPeer(peerVcId, forceOffer = forceOffer)
   }
+
+  fun isDirectP2pOpen(peerVcId: String): Boolean = webRtcP2pManager.isDirectOpen(peerVcId)
 
   fun isRtdbConnected(): Boolean =
-    rtdbTransport.isSignedIn && rtdbTransport.connectionState.value == TransportConnectionState.CONNECTED_E2EE
+    rtdbTransport.isSignedIn && rtdbTransport.isRelayReady.value
+
+  private suspend fun resolvePeerPublicKey(peerVcId: String): String? {
+    val cleanId = peerVcId.trim().uppercase()
+    ecdhKeyManager.getPeerPublicKey(cleanId)?.let { return it }
+    if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) return null
+    return rtdbTransport.fetchPeerDirectory(cleanId).getOrNull()?.let { entry ->
+      ecdhKeyManager.savePeerPublicKey(cleanId, entry.publicKeyB64)
+      if (entry.ownerUid.isNotBlank()) {
+        peerOwnerUids[cleanId] = entry.ownerUid
+      }
+      entry.publicKeyB64
+    }
+  }
+
+  private suspend fun verifySenderOwnerUid(senderId: String, fromUid: String): Boolean {
+    if (fromUid.isBlank()) return false
+    val cached = peerOwnerUids[senderId]
+    if (cached != null) return cached == fromUid
+    if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) return true
+    val entry = rtdbTransport.fetchPeerDirectory(senderId).getOrNull() ?: return false
+    ecdhKeyManager.savePeerPublicKey(senderId, entry.publicKeyB64)
+    if (entry.ownerUid.isNotBlank()) {
+      peerOwnerUids[senderId] = entry.ownerUid
+      return entry.ownerUid == fromUid
+    }
+    return false
+  }
+
+  private suspend fun pushSealedSignal(peerVcId: String, signalJson: String) {
+    val cleanPeer = peerVcId.trim().uppercase()
+    if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) return
+    val peerPub = resolvePeerPublicKey(cleanPeer) ?: return
+    val sealed = ecdhKeyManager.sealEnvelope(cleanPeer, peerPub, signalJson).getOrNull() ?: return
+    if (sealed.length > FirebaseRtdbTransport.MAX_SIGNAL_PAYLOAD_CHARS) return
+    rtdbTransport.pushEncryptedSignal(cleanPeer, UUID.randomUUID().toString(), sealed)
+  }
+
+  suspend fun processIncomingRtdbSignal(sig: IncomingRtdbSignal) = withContext(Dispatchers.IO) {
+    val myId = preferences.ensureVaultIdentity()
+    cachedMyVaultId = myId
+    // Always delete temporary signal immediately after reading so RTDB stays clean
+    val unsealed = ecdhKeyManager.unsealEnvelope(myId, sig.payload).getOrNull()
+    rtdbTransport.removeSignal(myId, sig.signalId)
+    if (unsealed.isNullOrBlank()) return@withContext
+    val json = runCatching { JSONObject(unsealed) }.getOrNull() ?: return@withContext
+    val senderId = json.optString("from", "").trim().uppercase()
+    if (senderId.isBlank() || senderId == myId) return@withContext
+    if (!verifySenderOwnerUid(senderId, sig.fromUid)) return@withContext
+    webRtcP2pManager.handleIncomingSignal(senderId, json)
+  }
 
   suspend fun addContact(
     rawVaultId: String,
@@ -292,7 +377,7 @@ class VaultRepository(
       val existing = vaultDao.getContactById(normalizedId)
       require(existing == null) { "Vault ID already exists" }
 
-      // When live online, look up peer's ECDH public key & presence in users/{peerVcId}
+      // When live online, look up peer's ECDH public key & ownerUid in users/{peerVcId}
       if (isRtdbConnected() && networkMonitor.isCurrentlyOnline()) {
         val myId = preferences.ensureVaultIdentity()
         require(normalizedId != myId) { "Cannot add your own Vault ID" }
@@ -301,6 +386,9 @@ class VaultRepository(
           throw IllegalStateException(ex.message ?: "Vault ID not found in directory", ex)
         }
         ecdhKeyManager.savePeerPublicKey(normalizedId, peer.publicKeyB64)
+        if (peer.ownerUid.isNotBlank()) {
+          peerOwnerUids[normalizedId] = peer.ownerUid
+        }
       }
 
       val cleanAlias = alias.trim().ifEmpty { normalizedId }
@@ -590,12 +678,15 @@ class VaultRepository(
       if (!fresh.isScheduledPending || fresh.isDeleted) return@forEach
       val mode = TransportMode.fromName(fresh.transportMode)
       val msgType = MessageType.fromName(fresh.messageType)
-      val deliveredState = if (msgType == MessageType.TEXT && rtdbTransport.isSignedIn) {
+      val deliveredState = if (msgType == MessageType.TEXT &&
+        (webRtcP2pManager.isDirectOpen(fresh.contactId) || rtdbTransport.isSignedIn)
+      ) {
         val plain = decryptMessageBody(fresh)
         val replyPlain = fresh.replyPreviewEncrypted?.let {
           cryptoEngine.decryptText(it, aadForReply(fresh.id)).getOrNull()
         }
         val contact = vaultDao.getContactById(fresh.contactId)
+        val sentViaP2p = webRtcP2pManager.isDirectOpen(fresh.contactId)
         val pushed = pushTextEnvelope(
           peerVcId = fresh.contactId,
           msgId = fresh.id,
@@ -605,7 +696,11 @@ class VaultRepository(
           ttlSec = contact?.autoDestructSeconds ?: 0L,
           silent = fresh.isSilent
         )
-        if (pushed.isSuccess) DeliveryState.RELAYED_PURGED.name else DeliveryState.QUEUED_OFFLINE.name
+        when {
+          pushed.isSuccess && sentViaP2p -> DeliveryState.P2P_DELIVERED.name
+          pushed.isSuccess -> DeliveryState.RELAYED_PURGED.name
+          else -> DeliveryState.QUEUED_OFFLINE.name
+        }
       } else {
         val outcome = relayRepository.dispatchEncryptedPacket(
           packet = EncryptedPacket(
@@ -634,50 +729,69 @@ class VaultRepository(
     if (!networkMonitor.isCurrentlyOnline()) return@withContext 0
     val queued = vaultDao.getOfflineQueuedMessages()
     if (queued.isEmpty()) return@withContext 0
-    val myVaultId = preferences.ensureVaultIdentity()
     var flushedCount = 0
     queued.forEach { entity ->
-      // Skip if deleted locally ("Delete for Me" / "Delete for Everyone") since snapshot was read
       val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
       if (!fresh.isQueuedOffline || fresh.isDeleted) return@forEach
-      val mode = TransportMode.fromName(fresh.transportMode)
-      val msgType = MessageType.fromName(fresh.messageType)
-      val deliveredState = if (msgType == MessageType.TEXT && rtdbTransport.isSignedIn) {
-        val plain = decryptMessageBody(fresh)
-        val replyPlain = fresh.replyPreviewEncrypted?.let {
-          cryptoEngine.decryptText(it, aadForReply(fresh.id)).getOrNull()
-        }
-        val contact = vaultDao.getContactById(fresh.contactId)
-        val pushed = pushTextEnvelope(
-          peerVcId = fresh.contactId,
-          msgId = fresh.id,
-          plainText = plain,
-          replyToId = fresh.replyToMessageId,
-          replyPreview = replyPlain,
-          ttlSec = contact?.autoDestructSeconds ?: 0L,
-          silent = fresh.isSilent
-        )
-        if (pushed.isFailure) return@forEach // Keep queued for next reconnect retry
-        DeliveryState.RELAYED_PURGED.name
-      } else {
-        val packet = EncryptedPacket(
-          packetId = fresh.id,
-          senderVaultId = myVaultId,
-          recipientVaultId = fresh.contactId,
-          ciphertextEnvelope = fresh.encryptedBody,
-          messageType = msgType,
-          createdAt = fresh.createdAt
-        )
-        relayRepository.dispatchEncryptedPacket(packet = packet, preferredMode = mode).deliveryState.name
+      if (flushSingleQueuedMessage(fresh)) flushedCount++
+    }
+    flushedCount
+  }
+
+  suspend fun flushOfflineOutboxForPeer(peerVcId: String): Int = withContext(Dispatchers.IO) {
+    val cleanPeer = peerVcId.trim().uppercase()
+    val queued = vaultDao.getOfflineQueuedMessages().filter { it.contactId.equals(cleanPeer, ignoreCase = true) }
+    if (queued.isEmpty()) return@withContext 0
+    var flushedCount = 0
+    queued.forEach { entity ->
+      val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
+      if (!fresh.isQueuedOffline || fresh.isDeleted) return@forEach
+      if (flushSingleQueuedMessage(fresh)) flushedCount++
+    }
+    flushedCount
+  }
+
+  private suspend fun flushSingleQueuedMessage(fresh: MessageEntity): Boolean {
+    val msgType = MessageType.fromName(fresh.messageType)
+    val isMedia = isStreamableMediaType(msgType, fresh.mediaBlobName)
+    if (isMedia) {
+      // NEVER upload media/files to Firebase — stream strictly over open WebRTC DataChannel
+      if (!webRtcP2pManager.isDirectOpen(fresh.contactId)) return false
+      val res = streamMediaMessageOverP2p(fresh, startChunkIndex = 0L)
+      if (res.isSuccess && vaultDao.getMessageById(fresh.id) != null) {
+        vaultDao.markOfflineQueuedSent(fresh.id, DeliveryState.P2P_DELIVERED.name)
+        return true
       }
+      return false
+    }
+
+    if (msgType == MessageType.TEXT && (webRtcP2pManager.isDirectOpen(fresh.contactId) || rtdbTransport.isSignedIn)) {
+      val plain = decryptMessageBody(fresh)
+      val replyPlain = fresh.replyPreviewEncrypted?.let {
+        cryptoEngine.decryptText(it, aadForReply(fresh.id)).getOrNull()
+      }
+      val contact = vaultDao.getContactById(fresh.contactId)
+      val sentViaP2p = webRtcP2pManager.isDirectOpen(fresh.contactId)
+      val pushed = pushTextEnvelope(
+        peerVcId = fresh.contactId,
+        msgId = fresh.id,
+        plainText = plain,
+        replyToId = fresh.replyToMessageId,
+        replyPreview = replyPlain,
+        ttlSec = contact?.autoDestructSeconds ?: 0L,
+        silent = fresh.isSilent
+      )
+      if (pushed.isFailure) return false
       if (vaultDao.getMessageById(fresh.id) != null) {
-        vaultDao.markOfflineQueuedSent(fresh.id, deliveredState)
-        flushedCount++
+        val state = if (sentViaP2p) DeliveryState.P2P_DELIVERED.name else DeliveryState.RELAYED_PURGED.name
+        vaultDao.markOfflineQueuedSent(fresh.id, state)
+        return true
       } else {
         vaultDao.deleteRelayBlob(fresh.id)
       }
+      return false
     }
-    flushedCount
+    return false
   }
 
   suspend fun toggleReaction(messageId: String, emoji: String) = withContext(Dispatchers.IO) {
@@ -738,6 +852,7 @@ class VaultRepository(
       runCatching {
         val entity = vaultDao.getMessageById(messageId) ?: return@runCatching
         val blobName = entity.mediaBlobName
+        webRtcP2pManager.cancelTransfer(messageId)
         // Cancel any pending blind relay blob / offline outbox / scheduled dispatch by deleting row + relay blob
         vaultDao.deleteRelayBlob(messageId)
         vaultDao.deleteMessageById(messageId)
@@ -751,6 +866,7 @@ class VaultRepository(
     ids.distinct().forEach { id ->
       val entity = vaultDao.getMessageById(id) ?: return@forEach
       entity.mediaBlobName?.takeIf { it.isNotBlank() }?.let { candidateBlobs.add(it) }
+      webRtcP2pManager.cancelTransfer(id)
       vaultDao.deleteRelayBlob(id)
       vaultDao.deleteMessageById(id)
       removed++
@@ -1323,42 +1439,66 @@ class VaultRepository(
       cryptoEngine.encryptText(it, aadForReply(messageId))
     }
 
+    val isMedia = isStreamableMediaType(messageType, mediaBlobName)
+    val isP2pOpen = webRtcP2pManager.isDirectOpen(contactId)
     val isOnline = networkMonitor.isCurrentlyOnline()
-    vaultDao.insertMessage(
-      MessageEntity(
-        id = messageId,
-        contactId = contactId,
-        isOutgoing = true,
-        messageType = messageType.name,
-        encryptedBody = ciphertext,
-        mediaBlobName = mediaBlobName,
-        mediaMimeType = mediaMimeType,
-        mediaDurationMs = mediaDurationMs,
-        deliveryState = if (isOnline) DeliveryState.SENDING.name else DeliveryState.QUEUED_OFFLINE.name,
-        transportMode = preferredTransport.name,
-        createdAt = now,
-        expiresAt = expiresAt,
-        isUnreadLocal = false,
-        isViewOnce = isViewOnce,
-        isConsumed = false,
-        soundEmojiId = soundEmojiId,
-        stickerId = stickerId,
-        waveformSamples = waveformSamples,
-        replyToMessageId = replyToMessageId,
-        replyPreviewEncrypted = encReply,
-        isQueuedOffline = !isOnline,
-        isSilent = isSilent
-      )
-    )
+    val effectiveMode = if (isP2pOpen) TransportMode.DIRECT_P2P else preferredTransport
+    val initialQueued = when {
+      isMedia -> !isP2pOpen
+      !isOnline && !isP2pOpen -> true
+      else -> false
+    }
 
-    if (!isOnline) {
+    val entity = MessageEntity(
+      id = messageId,
+      contactId = contactId,
+      isOutgoing = true,
+      messageType = messageType.name,
+      encryptedBody = ciphertext,
+      mediaBlobName = mediaBlobName,
+      mediaMimeType = mediaMimeType,
+      mediaDurationMs = mediaDurationMs,
+      deliveryState = if (initialQueued) DeliveryState.QUEUED_OFFLINE.name else DeliveryState.SENDING.name,
+      transportMode = effectiveMode.name,
+      createdAt = now,
+      expiresAt = expiresAt,
+      isUnreadLocal = false,
+      isViewOnce = isViewOnce,
+      isConsumed = false,
+      soundEmojiId = soundEmojiId,
+      stickerId = stickerId,
+      waveformSamples = waveformSamples,
+      replyToMessageId = replyToMessageId,
+      replyPreviewEncrypted = encReply,
+      isQueuedOffline = initialQueued,
+      isSilent = isSilent
+    )
+    vaultDao.insertMessage(entity)
+
+    // Media & files NEVER go to Firebase: stream directly over open WebRTC DataChannel or hold in encrypted outbox
+    if (isMedia) {
+      if (isP2pOpen) {
+        vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
+        val streamed = streamMediaMessageOverP2p(entity, startChunkIndex = 0L)
+        if (streamed.isSuccess) {
+          vaultDao.markOfflineQueuedSent(messageId, DeliveryState.P2P_DELIVERED.name)
+        } else {
+          vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
+        }
+      } else if (isOnline && rtdbTransport.isSignedIn) {
+        // Attempt direct P2P setup automatically so queued media starts streaming when peer answers
+        webRtcP2pManager.connectToPeer(contactId)
+      }
       return
     }
 
-    // Smooth visual morphing: Sending -> Encrypted single tick -> Delivered double tick
+    if (!isOnline && !isP2pOpen) {
+      return
+    }
+
     vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
 
-    if (messageType == MessageType.TEXT && rtdbTransport.isSignedIn) {
+    if (messageType == MessageType.TEXT && (isP2pOpen || rtdbTransport.isSignedIn)) {
       val pushed = pushTextEnvelope(
         peerVcId = contactId,
         msgId = messageId,
@@ -1369,35 +1509,10 @@ class VaultRepository(
         silent = isSilent
       )
       if (pushed.isSuccess) {
-        vaultDao.updateDeliveryState(messageId, DeliveryState.RELAYED_PURGED.name)
+        val state = if (isP2pOpen) DeliveryState.P2P_DELIVERED.name else DeliveryState.RELAYED_PURGED.name
+        vaultDao.updateDeliveryState(messageId, state)
       } else {
-        // Keep queued locally in Room so offline outbox retries automatically when reachable
-        vaultDao.insertMessage(
-          MessageEntity(
-            id = messageId,
-            contactId = contactId,
-            isOutgoing = true,
-            messageType = messageType.name,
-            encryptedBody = ciphertext,
-            mediaBlobName = mediaBlobName,
-            mediaMimeType = mediaMimeType,
-            mediaDurationMs = mediaDurationMs,
-            deliveryState = DeliveryState.QUEUED_OFFLINE.name,
-            transportMode = preferredTransport.name,
-            createdAt = now,
-            expiresAt = expiresAt,
-            isUnreadLocal = false,
-            isViewOnce = isViewOnce,
-            isConsumed = false,
-            soundEmojiId = soundEmojiId,
-            stickerId = stickerId,
-            waveformSamples = waveformSamples,
-            replyToMessageId = replyToMessageId,
-            replyPreviewEncrypted = encReply,
-            isQueuedOffline = true,
-            isSilent = isSilent
-          )
-        )
+        vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
       }
       return
     }
@@ -1411,10 +1526,93 @@ class VaultRepository(
         messageType = messageType,
         createdAt = now
       ),
-      preferredMode = preferredTransport
+      preferredMode = effectiveMode
     )
     vaultDao.updateDeliveryState(messageId, outcome.deliveryState.name)
   }
+
+  private fun isStreamableMediaType(messageType: MessageType, mediaBlobName: String?): Boolean {
+    if (mediaBlobName.isNullOrBlank()) return false
+    return messageType in setOf(
+      MessageType.PHOTO,
+      MessageType.VIDEO,
+      MessageType.AUDIO,
+      MessageType.FILE,
+      MessageType.VOICE,
+      MessageType.STICKER
+    )
+  }
+
+  suspend fun streamMediaMessageOverP2p(
+    entity: MessageEntity,
+    startChunkIndex: Long = 0L
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    val blobName = entity.mediaBlobName
+      ?: return@withContext Result.failure(IllegalStateException("Missing media blob"))
+    val tempOut = File(
+      // Store short-lived plaintext strictly inside app cacheDir and shred in finally
+      cacheDir,
+      "p2p_out_${entity.id}.tmp"
+    )
+    try {
+      val plainSize = mediaStore.decryptBlobToFile(
+        blobName = blobName,
+        associatedId = aadForMessage(entity.id),
+        destFile = tempOut
+      ).getOrThrow()
+      val msgType = MessageType.fromName(entity.messageType)
+      val body = decryptMessageBody(entity)
+      val displayName = when (msgType) {
+        MessageType.AUDIO, MessageType.FILE ->
+          AttachmentFileMeta.fromJsonOrFallback(body, entity.mediaMimeType).name
+        MessageType.PHOTO -> "encrypted_photo.jpg"
+        MessageType.VIDEO -> "encrypted_video.mp4"
+        MessageType.VOICE -> "voice_note.m4a"
+        MessageType.STICKER -> "sticker.png"
+        else -> "attachment.bin"
+      }
+      val totalChunks = ((plainSize + WebRtcP2pManager.CHUNK_BYTES - 1) / WebRtcP2pManager.CHUNK_BYTES)
+        .coerceAtLeast(1L)
+      val contact = vaultDao.getContactById(entity.contactId)
+      val meta = P2pIncomingFileMeta(
+        msgId = entity.id,
+        fileName = displayName,
+        mimeType = entity.mediaMimeType ?: "application/octet-stream",
+        messageType = msgType.name,
+        totalBytes = plainSize,
+        totalChunks = totalChunks,
+        isViewOnce = entity.isViewOnce,
+        durationMs = entity.mediaDurationMs,
+        waveform = entity.waveformSamples,
+        ttlSec = contact?.autoDestructSeconds ?: 0L,
+        silent = entity.isSilent,
+        createdAt = entity.createdAt
+      )
+      webRtcP2pManager.sendFileStream(
+        peerVaultId = entity.contactId,
+        meta = meta,
+        plainTempFile = tempOut,
+        startChunkIndex = startChunkIndex
+      )
+    } finally {
+      if (tempOut.exists()) {
+        runCatching {
+          val len = tempOut.length().coerceAtMost(128 * 1024).toInt()
+          if (len > 0) {
+            tempOut.outputStream().use { it.write(ByteArray(len)) }
+          }
+        }
+        tempOut.delete()
+      }
+    }
+  }
+
+  suspend fun handleP2pResumeRequest(peerVcId: String, msgId: String, nextChunkIndex: Long) =
+    withContext(Dispatchers.IO) {
+      val fresh = vaultDao.getMessageById(msgId) ?: return@withContext
+      if (fresh.isDeleted || fresh.contactId != peerVcId.trim().uppercase()) return@withContext
+      streamMediaMessageOverP2p(fresh, startChunkIndex = nextChunkIndex)
+    }
 
   private suspend fun pushTextEnvelope(
     peerVcId: String,
@@ -1459,97 +1657,223 @@ class VaultRepository(
     ttlSec: Long = 0L,
     silent: Boolean = false
   ): Result<Unit> = runCatching {
+    val cleanPeer = peerVcId.trim().uppercase()
+    val myId = preferences.ensureVaultIdentity()
+    val innerJson = JSONObject()
+      .put("from", myId)
+      .put("msgId", msgId)
+      .put("type", type)
+      .put("ts", System.currentTimeMillis())
+      .put("ttlSec", ttlSec)
+      .put("silent", silent)
+      .put("body", jsonPayload)
+
+    // 1. Prefer direct encrypted WebRTC DataChannel (zero Firebase write)
+    if (webRtcP2pManager.isDirectOpen(cleanPeer)) {
+      val sent = webRtcP2pManager.sendEncryptedJson(cleanPeer, innerJson)
+      if (sent) return@runCatching
+    }
+
+    // 2. Offline fallback via sealed-sender Firebase inbox (`{ fromUid, payload }` ONLY)
     if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) {
       error("Offline or not connected")
     }
-    val myId = preferences.ensureVaultIdentity()
-    val peerPub = ecdhKeyManager.getPeerPublicKey(peerVcId)
-      ?: rtdbTransport.fetchPeerDirectory(peerVcId).getOrThrow().publicKeyB64.also {
-        ecdhKeyManager.savePeerPublicKey(peerVcId, it)
-      }
-    val sharedKey = ecdhKeyManager.deriveSharedAesKey(myId, peerVcId, peerPub)
-      ?: error("Could not derive shared key")
-    val aad = "rtdb:$msgId|$type|$myId->${peerVcId.trim().uppercase()}"
-    val encPayload = ecdhKeyManager.encryptEnvelope(sharedKey, jsonPayload, aad)
-    rtdbTransport.pushEncryptedEnvelope(
-      toVcId = peerVcId,
-      fromVcId = myId,
+    val peerPub = resolvePeerPublicKey(cleanPeer) ?: error("Peer public key unavailable")
+    val sealed = ecdhKeyManager.sealEnvelope(cleanPeer, peerPub, innerJson.toString()).getOrThrow()
+    rtdbTransport.pushSealedInboxEnvelope(
+      toVcId = cleanPeer,
       msgId = msgId,
-      type = type,
-      payloadB64 = encPayload,
-      ttlSec = ttlSec,
-      silent = silent
+      sealedPayloadB64 = sealed
     ).getOrThrow()
+
+    // Try opening direct P2P opportunistically in case peer is online right now
+    webRtcP2pManager.connectToPeer(cleanPeer)
   }
 
   /**
-   * Decrypts an incoming RTDB ciphertext envelope strictly on [Dispatchers.IO],
-   * persists it into Room re-encrypted under the local AndroidKeyStore master key,
-   * and immediately removes the envelope from `inboxes/{myVcId}/messages/{msgId}`.
+   * Unseals a sealed-sender v2 RTDB inbox envelope strictly on [Dispatchers.IO], verifies
+   * `users/{from}.ownerUid == env.fromUid` to prevent spoofing, stores re-encrypted in Room,
+   * and immediately deletes the inbox node from Firebase.
    */
   suspend fun processIncomingRtdbEnvelope(
     env: IncomingRtdbEnvelope
   ): IncomingNotificationEvent? = withContext(Dispatchers.IO) {
     val myId = preferences.ensureVaultIdentity()
-    val senderId = env.from.trim().uppercase()
-    if (senderId.isBlank() || senderId == myId) {
-      rtdbTransport.removeEnvelope(myId, env.msgId)
-      return@withContext null
-    }
+    val unsealedStr = ecdhKeyManager.unsealEnvelope(myId, env.payload).getOrNull()
+    // Immediately remove envelope from RTDB inbox so the cloud database stays empty
+    rtdbTransport.removeEnvelope(myId, env.msgId)
+    if (unsealedStr.isNullOrBlank()) return@withContext null
 
-    val peerPub = ecdhKeyManager.getPeerPublicKey(senderId)
-      ?: rtdbTransport.fetchPeerDirectory(senderId).getOrNull()?.publicKeyB64?.also {
-        ecdhKeyManager.savePeerPublicKey(senderId, it)
+    val outer = runCatching { JSONObject(unsealedStr) }.getOrNull() ?: return@withContext null
+    val senderId = outer.optString("from", "").trim().uppercase()
+    if (senderId.isBlank() || senderId == myId) return@withContext null
+    if (!verifySenderOwnerUid(senderId, env.fromUid)) return@withContext null
+
+    val msgId = outer.optString("msgId", env.msgId).ifBlank { env.msgId }
+    val type = outer.optString("type", "")
+    val ts = outer.optLong("ts", System.currentTimeMillis())
+    val ttlSec = outer.optLong("ttlSec", 0L).coerceAtLeast(0L)
+    val silent = outer.optBoolean("silent", false)
+    val bodyStr = outer.optString("body", "{}")
+    val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return@withContext null
+
+    applyIncomingInnerPacket(
+      senderId = senderId,
+      msgId = msgId,
+      type = type,
+      ts = ts,
+      ttlSec = ttlSec,
+      silent = silent,
+      json = bodyJson,
+      transportMode = TransportMode.BLIND_RELAY
+    )
+  }
+
+  suspend fun processIncomingP2pTextFrame(frame: P2pTextFrame): IncomingNotificationEvent? =
+    withContext(Dispatchers.IO) {
+      val outer = frame.json
+      val senderId = frame.peerVaultId.trim().uppercase()
+      val type = outer.optString("type", "")
+      if (type == WebRtcP2pManager.TYPE_FILE_ACK) {
+        val ackMsgId = outer.optString("msgId", "")
+        if (ackMsgId.isNotBlank() && vaultDao.getMessageById(ackMsgId) != null) {
+          vaultDao.markOfflineQueuedSent(ackMsgId, DeliveryState.P2P_DELIVERED.name)
+        }
+        return@withContext null
       }
-    if (peerPub.isNullOrBlank()) {
-      return@withContext null
-    }
-    val sharedKey = ecdhKeyManager.deriveSharedAesKey(myId, senderId, peerPub)
-      ?: return@withContext null
-    val aad = "rtdb:${env.msgId}|${env.type}|$senderId->$myId"
-    val jsonStr = ecdhKeyManager.decryptEnvelope(sharedKey, env.payload, aad).getOrNull()
-      ?: return@withContext null
-    val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: run {
-      rtdbTransport.removeEnvelope(myId, env.msgId)
-      return@withContext null
-    }
+      val msgId = outer.optString("msgId", UUID.randomUUID().toString())
+      val ts = outer.optLong("ts", System.currentTimeMillis())
+      val ttlSec = outer.optLong("ttlSec", 0L).coerceAtLeast(0L)
+      val silent = outer.optBoolean("silent", false)
+      val bodyStr = outer.optString("body", "{}")
+      val bodyJson = runCatching { JSONObject(bodyStr) }.getOrNull() ?: return@withContext null
 
-    // Ensure sender contact exists locally
-    var contact = vaultDao.getContactById(senderId)
-    if (contact == null) {
-      val prefs = preferences.settingsFlow.first()
-      contact = ContactEntity(
-        vaultId = senderId,
-        encryptedAlias = cryptoEngine.encryptText(senderId, aadForContact(senderId)),
-        fingerprint = cryptoEngine.computeFingerprint(senderId),
-        autoDestructSeconds = prefs.defaultTimer.seconds,
-        transportPreference = prefs.transportMode.name,
-        addedAt = System.currentTimeMillis(),
-        verified = false,
-        isAccepted = false,
-        isMutual = false
+      applyIncomingInnerPacket(
+        senderId = senderId,
+        msgId = msgId,
+        type = type,
+        ts = ts,
+        ttlSec = ttlSec,
+        silent = silent,
+        json = bodyJson,
+        transportMode = TransportMode.DIRECT_P2P
       )
-      vaultDao.upsertContact(contact)
     }
 
+  suspend fun processIncomingP2pFileComplete(
+    complete: P2pIncomingFileComplete
+  ): IncomingNotificationEvent? = withContext(Dispatchers.IO) {
+    val senderId = complete.peerVaultId.trim().uppercase()
+    val meta = complete.meta
+    try {
+      if (vaultDao.getMessageById(meta.msgId) != null) return@withContext null
+      val contact = ensureContactExists(senderId)
+      val imported = mediaStore.importAndEncryptFile(
+        sourceFile = complete.tempFile,
+        associatedId = aadForMessage(meta.msgId),
+        mimeType = meta.mimeType,
+        displayName = meta.fileName
+      ).getOrNull() ?: return@withContext null
+
+      val msgType = runCatching { MessageType.valueOf(meta.messageType) }.getOrDefault(MessageType.FILE)
+      val plainCaption = when (msgType) {
+        MessageType.AUDIO, MessageType.FILE ->
+          AttachmentFileMeta(name = meta.fileName, sizeBytes = imported.sizeBytes, mimeType = meta.mimeType).toJson()
+        MessageType.PHOTO -> if (meta.isViewOnce) "View-once photo attachment" else "Encrypted photo attachment"
+        MessageType.VIDEO -> if (meta.isViewOnce) "View-once video attachment" else "Encrypted video attachment"
+        MessageType.VOICE -> if (meta.isViewOnce) "One-time voice note" else "Encrypted voice note"
+        MessageType.STICKER -> "Custom encrypted sticker"
+        else -> meta.fileName
+      }
+      val now = System.currentTimeMillis()
+      val effectiveTtl = if (meta.ttlSec > 0L) meta.ttlSec else contact.autoDestructSeconds
+      val expiresAt = if (effectiveTtl > 0L) now + effectiveTtl * 1000L else null
+      vaultDao.insertMessage(
+        MessageEntity(
+          id = meta.msgId,
+          contactId = senderId,
+          isOutgoing = false,
+          messageType = msgType.name,
+          encryptedBody = cryptoEngine.encryptText(plainCaption, aadForMessage(meta.msgId)),
+          mediaBlobName = imported.blobName,
+          mediaMimeType = imported.mimeType,
+          mediaDurationMs = meta.durationMs,
+          deliveryState = DeliveryState.P2P_DELIVERED.name,
+          transportMode = TransportMode.DIRECT_P2P.name,
+          createdAt = if (meta.createdAt > 0L) meta.createdAt else now,
+          expiresAt = expiresAt,
+          isUnreadLocal = true,
+          isViewOnce = meta.isViewOnce,
+          isConsumed = false,
+          waveformSamples = meta.waveform,
+          isSilent = meta.silent
+        )
+      )
+      IncomingNotificationEvent(
+        contactId = senderId,
+        vibrationPattern = VibrationPattern.fromId(contact.vibrationPattern),
+        silent = meta.silent
+      )
+    } finally {
+      if (complete.tempFile.exists()) {
+        runCatching {
+          val len = complete.tempFile.length().coerceAtMost(128 * 1024).toInt()
+          if (len > 0) {
+            complete.tempFile.outputStream().use { it.write(ByteArray(len)) }
+          }
+        }
+        complete.tempFile.delete()
+      }
+    }
+  }
+
+  private suspend fun ensureContactExists(senderId: String): ContactEntity {
+    vaultDao.getContactById(senderId)?.let { return it }
+    val prefs = preferences.settingsFlow.first()
+    val created = ContactEntity(
+      vaultId = senderId,
+      encryptedAlias = cryptoEngine.encryptText(senderId, aadForContact(senderId)),
+      fingerprint = cryptoEngine.computeFingerprint(senderId),
+      autoDestructSeconds = prefs.defaultTimer.seconds,
+      transportPreference = prefs.transportMode.name,
+      addedAt = System.currentTimeMillis(),
+      verified = false,
+      isAccepted = false,
+      isMutual = false
+    )
+    vaultDao.upsertContact(created)
+    return created
+  }
+
+  private suspend fun applyIncomingInnerPacket(
+    senderId: String,
+    msgId: String,
+    type: String,
+    ts: Long,
+    ttlSec: Long,
+    silent: Boolean,
+    json: JSONObject,
+    transportMode: TransportMode
+  ): IncomingNotificationEvent? {
+    val contact = ensureContactExists(senderId)
     var notificationEvent: IncomingNotificationEvent? = null
     val now = System.currentTimeMillis()
-    when (env.type) {
+    when (type) {
       FirebaseRtdbTransport.TYPE_TEXT -> {
-        if (vaultDao.getMessageById(env.msgId) == null) {
+        if (vaultDao.getMessageById(msgId) == null) {
           val plainText = json.optString("text", "")
           val replyTo = json.optString("replyTo", "").takeIf { it.isNotBlank() }
           val replyPreview = json.optString("replyPreview", "").takeIf { it.isNotBlank() }
-          val silent = json.optBoolean("silent", env.silent)
-          val ttlSec = if (env.ttlSec > 0L) env.ttlSec else contact.autoDestructSeconds
-          val expiresAt = if (ttlSec > 0L) now + ttlSec * 1000L else null
-          val encBody = cryptoEngine.encryptText(plainText, aadForMessage(env.msgId))
+          val effectiveSilent = json.optBoolean("silent", silent)
+          val effectiveTtl = if (ttlSec > 0L) ttlSec else contact.autoDestructSeconds
+          val expiresAt = if (effectiveTtl > 0L) now + effectiveTtl * 1000L else null
+          val encBody = cryptoEngine.encryptText(plainText, aadForMessage(msgId))
           val encReply = replyPreview?.take(80)?.let {
-            cryptoEngine.encryptText(it, aadForReply(env.msgId))
+            cryptoEngine.encryptText(it, aadForReply(msgId))
           }
           vaultDao.insertMessage(
             MessageEntity(
-              id = env.msgId,
+              id = msgId,
               contactId = senderId,
               isOutgoing = false,
               messageType = MessageType.TEXT.name,
@@ -1557,20 +1881,24 @@ class VaultRepository(
               mediaBlobName = null,
               mediaMimeType = null,
               mediaDurationMs = 0L,
-              deliveryState = DeliveryState.READ_LOCAL.name,
-              transportMode = TransportMode.BLIND_RELAY.name,
-              createdAt = if (env.ts > 0L) env.ts else now,
+              deliveryState = if (transportMode == TransportMode.DIRECT_P2P) {
+                DeliveryState.P2P_DELIVERED.name
+              } else {
+                DeliveryState.READ_LOCAL.name
+              },
+              transportMode = transportMode.name,
+              createdAt = if (ts > 0L) ts else now,
               expiresAt = expiresAt,
               isUnreadLocal = true,
               replyToMessageId = replyTo,
               replyPreviewEncrypted = encReply,
-              isSilent = silent
+              isSilent = effectiveSilent
             )
           )
           notificationEvent = IncomingNotificationEvent(
             contactId = senderId,
             vibrationPattern = VibrationPattern.fromId(contact.vibrationPattern),
-            silent = silent
+            silent = effectiveSilent
           )
         }
       }
@@ -1595,7 +1923,7 @@ class VaultRepository(
         } else {
           "Peer set disappearing timer to ${timer.label}"
         }
-        val eventId = "evt_${env.msgId}"
+        val eventId = "evt_$msgId"
         if (vaultDao.getMessageById(eventId) == null) {
           vaultDao.insertMessage(
             MessageEntity(
@@ -1608,7 +1936,7 @@ class VaultRepository(
               mediaMimeType = null,
               mediaDurationMs = 0L,
               deliveryState = DeliveryState.READ_LOCAL.name,
-              transportMode = TransportMode.BLIND_RELAY.name,
+              transportMode = transportMode.name,
               createdAt = now,
               expiresAt = null,
               isUnreadLocal = false
@@ -1634,10 +1962,7 @@ class VaultRepository(
         vaultDao.saveEncryptedBucketList(senderId, enc)
       }
     }
-
-    // Immediately remove envelope from RTDB inbox so the cloud database stays nearly empty
-    rtdbTransport.removeEnvelope(myId, env.msgId)
-    notificationEvent
+    return notificationEvent
   }
 
   suspend fun postStatusUpdate(
@@ -1888,6 +2213,8 @@ class VaultRepository(
   suspend fun flushRelayQueue() = relayRepository.purgeRelayQueue()
 
   suspend fun executePanicWipe(isDuressTrigger: Boolean) = withContext(Dispatchers.IO) {
+    webRtcP2pManager.resetForWipe()
+    peerOwnerUids.clear()
     rtdbTransport.resetForWipe()
     ecdhKeyManager.clearMemoryCache()
     personalVaultStore.shredAll()

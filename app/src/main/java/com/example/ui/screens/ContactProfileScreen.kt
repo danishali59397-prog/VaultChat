@@ -75,7 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.security.VaultHaptics
-import com.example.data.transport.PeerPresence
+import com.example.data.transport.PeerP2pState
 import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.ChatMessage
@@ -107,7 +107,8 @@ fun ContactProfileScreen(
   chatTheme: ChatThemeConfig,
   playingMessageId: String?,
   connectionState: TransportConnectionState = TransportConnectionState.LOCAL_ONLY,
-  peerPresence: PeerPresence? = null,
+  peerP2pState: PeerP2pState = PeerP2pState.OFFLINE_STANDBY,
+  onConnectP2p: () -> Unit = {},
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   onBack: () -> Unit,
   onUpdateAlias: (String) -> Unit,
@@ -293,33 +294,43 @@ fun ContactProfileScreen(
                 )
               }
             }
-            if (peerPresence != null) {
-              Spacer(modifier = Modifier.height(6.dp))
-              val locale = LocalLocale.current.platformLocale
-              val presenceLabel = when {
-                peerPresence.online -> "Peer online now"
-                peerPresence.lastSeenMs > 0L -> "Last seen ${
-                  SimpleDateFormat("MMM d · HH:mm", locale).format(Date(peerPresence.lastSeenMs))
-                }"
-                else -> "Peer offline"
-              }
-              val pColor = if (peerPresence.online) VaultEmerald else TextTertiary
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.testTag("profile_peer_presence")
-              ) {
-                Box(
-                  modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(pColor)
-                )
-                Text(
-                  text = presenceLabel,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = pColor
-                )
+            Spacer(modifier = Modifier.height(8.dp))
+            val pColor = when (peerP2pState) {
+              PeerP2pState.P2P_DIRECT -> VaultEmerald
+              PeerP2pState.CONNECTING, PeerP2pState.NAT_FAILED -> VaultAmber
+              PeerP2pState.OFFLINE_STANDBY -> TextTertiary
+            }
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              modifier = Modifier.testTag("profile_peer_p2p_state")
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(7.dp)
+                  .clip(CircleShape)
+                  .background(pColor)
+              )
+              Text(
+                text = peerP2pState.label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = pColor
+              )
+              if (!peerP2pState.isDirectOpen && peerP2pState != PeerP2pState.CONNECTING) {
+                Surface(
+                  onClick = onConnectP2p,
+                  shape = CircleShape,
+                  color = palette.accent.copy(alpha = 0.14f),
+                  border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),
+                  modifier = Modifier.testTag("profile_connect_p2p_button")
+                ) {
+                  Text(
+                    text = "Connect P2P",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = palette.accent,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                  )
+                }
               }
             }
             Spacer(modifier = Modifier.height(14.dp))

@@ -101,7 +101,8 @@ fun VaultApp(
     val statusUpdates by viewModel.statusUpdates.collectAsStateWithLifecycle()
     val relayQueueCount by viewModel.relayQueueCount.collectAsStateWithLifecycle()
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
-    val peerPresenceMap by viewModel.peerPresenceMap.collectAsStateWithLifecycle()
+    val peerP2pStates by viewModel.peerP2pStates.collectAsStateWithLifecycle()
+    val p2pTransferProgress by viewModel.p2pTransferProgress.collectAsStateWithLifecycle()
     val voluntaryMood by viewModel.voluntaryMood.collectAsStateWithLifecycle()
     val customStickers by viewModel.customStickers.collectAsStateWithLifecycle()
     val globalChatTheme by viewModel.globalChatTheme.collectAsStateWithLifecycle()
@@ -445,6 +446,14 @@ fun VaultApp(
                     maxMediaLimitLabel = settings.maxMediaLimit.label,
                     onToggleSendOriginalImages = viewModel::setSendOriginalImages,
                     isOnline = isOnline,
+                    peerP2pState = if (isDecoySession) {
+                      com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
+                    } else {
+                      peerP2pStates[contactId.uppercase()]
+                        ?: com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
+                    },
+                    p2pTransferProgress = if (isDecoySession) emptyMap() else p2pTransferProgress,
+                    onConnectP2p = { viewModel.connectPeerP2p(contactId) },
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
                     loadWallpaperBitmap = { blob -> viewModel.loadWallpaperBitmap(contactId, blob) },
                     onLoadOlderMessages = { messageLimit += 60 },
@@ -544,17 +553,11 @@ fun VaultApp(
 
                   val shownProfileContact = if (isDecoySession) null else contact
                   val shownProfileMessages = if (isDecoySession) emptyList() else allMessages
-                  val shownPeerPresence = if (isDecoySession) null else peerPresenceMap[contactId.uppercase()]
-
-                  DisposableEffect(contactId, isDecoySession) {
-                    if (!isDecoySession && contactId.isNotBlank()) {
-                      viewModel.observePeerPresence(contactId)
-                    }
-                    onDispose {
-                      if (contactId.isNotBlank()) {
-                        viewModel.stopObservingPeerPresence(contactId)
-                      }
-                    }
+                  val shownPeerP2pState = if (isDecoySession) {
+                    com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
+                  } else {
+                    peerP2pStates[contactId.uppercase()]
+                      ?: com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
                   }
 
                   ContactProfileScreen(
@@ -563,7 +566,8 @@ fun VaultApp(
                     chatTheme = chatTheme,
                     playingMessageId = playingMessageId,
                     connectionState = connectionState,
-                    peerPresence = shownPeerPresence,
+                    peerP2pState = shownPeerP2pState,
+                    onConnectP2p = { viewModel.connectPeerP2p(contactId) },
                     loadDecryptedBitmap = viewModel::loadDecryptedThumbnail,
                     onBack = { navController.popBackStack() },
                     onUpdateAlias = { alias -> viewModel.updateContactAlias(contactId, alias) },

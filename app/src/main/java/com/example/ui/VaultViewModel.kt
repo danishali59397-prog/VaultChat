@@ -26,8 +26,10 @@ import com.example.data.local.VaultPreferences
 import com.example.data.local.VaultSecuritySettings
 import com.example.data.transport.FirebaseRtdbTransport
 import com.example.data.transport.LocalHybridRelayRepository
-import com.example.data.transport.PeerPresence
+import com.example.data.transport.P2pTransferProgress
+import com.example.data.transport.PeerP2pState
 import com.example.data.transport.TransportConnectionState
+import com.example.data.transport.WebRtcP2pManager
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
@@ -123,6 +125,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val ecdhKeyManager = EcdhKeyManager(cryptoEngine, preferences)
   private val relayRepository = LocalHybridRelayRepository(vaultDao)
   private val rtdbTransport = FirebaseRtdbTransport(application, relayRepository)
+  private val webRtcP2pManager = WebRtcP2pManager(application, ecdhKeyManager)
   private val networkMonitor = NetworkMonitor(application)
   private val backupManager = VaultBackupManager(application, vaultDao, cryptoEngine, preferences)
   private val repository = VaultRepository(
@@ -134,9 +137,11 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     preferences = preferences,
     relayRepository = relayRepository,
     rtdbTransport = rtdbTransport,
+    webRtcP2pManager = webRtcP2pManager,
     realTimeTransport = rtdbTransport,
     networkMonitor = networkMonitor,
-    backupManager = backupManager
+    backupManager = backupManager,
+    cacheDir = application.cacheDir
   )
   private val voiceNoteManager = VoiceNoteManager(application)
   private val soundEmojiEngine = SoundEmojiEngine(application)
@@ -145,7 +150,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VaultSecuritySettings())
 
   val connectionState: StateFlow<TransportConnectionState> = repository.connectionState
-  val peerPresenceMap: StateFlow<Map<String, PeerPresence>> = repository.peerPresenceMap
+  val peerP2pStates: StateFlow<Map<String, PeerP2pState>> = repository.peerP2pStates
+  val p2pTransferProgress: StateFlow<Map<String, P2pTransferProgress>> = repository.p2pTransferProgress
   val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
 
   val conversations: StateFlow<List<ConversationSummary>> = repository.visibleConversations
@@ -247,6 +253,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       }
     }
     observeIncomingRtdbEnvelopes()
+    observeIncomingRtdbSignals()
+    observeWebRtcP2pEvents()
     observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
     viewModelScope.launch {
@@ -262,22 +270,70 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun showIncomingStealthNotification(notif: com.example.data.IncomingNotificationEvent?) {
+    if (notif == null || _isDecoySession.value) return
+    val config = settings.value.stealthNotification
+    if (config.enabled) {
+      StealthNotificationHelper.showStealthNotification(
+        context = getApplication(),
+        config = config,
+        isPreview = false,
+        vibrationPattern = notif.vibrationPattern,
+        silent = notif.silent
+      )
+    }
+  }
+
   private fun observeIncomingRtdbEnvelopes() {
     viewModelScope.launch(Dispatchers.IO) {
       repository.incomingRtdbEnvelopes.collect { env ->
-        val notif = repository.processIncomingRtdbEnvelope(env)
-        if (notif != null && !_isDecoySession.value) {
-          val config = settings.value.stealthNotification
-          if (config.enabled) {
-            StealthNotificationHelper.showStealthNotification(
-              context = getApplication(),
-              config = config,
-              isPreview = false,
-              vibrationPattern = notif.vibrationPattern,
-              silent = notif.silent
-            )
-          }
+        showIncomingStealthNotification(repository.processIncomingRtdbEnvelope(env))
+      }
+    }
+  }
+
+  private fun observeIncomingRtdbSignals() {
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.incomingRtdbSignals.collect { sig ->
+        repository.processIncomingRtdbSignal(sig)
+      }
+    }
+  }
+
+  private fun observeWebRtcP2pEvents() {
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.hasAnyDirectP2pOpen.collect { anyOpen ->
+        repository.setAnyDirectP2pOpen(anyOpen)
+      }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.p2pChannelOpenedEvents.collect { peerVcId ->
+        val flushed = repository.flushOfflineOutboxForPeer(peerVcId)
+        if (flushed > 0) {
+          _toastEvents.tryEmit("P2P Direct open · sent $flushed queued item(s)")
+        } else {
+          _toastEvents.tryEmit("P2P Direct encrypted link established")
         }
+      }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.incomingP2pTextFrames.collect { frame ->
+        showIncomingStealthNotification(repository.processIncomingP2pTextFrame(frame))
+      }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.incomingP2pFileCompleted.collect { complete ->
+        showIncomingStealthNotification(repository.processIncomingP2pFileComplete(complete))
+      }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.incomingP2pResumeRequests.collect { (peerVcId, msgId, nextChunk) ->
+        repository.handleP2pResumeRequest(peerVcId, msgId, nextChunk)
+      }
+    }
+    viewModelScope.launch {
+      repository.natEvents.collect { msg ->
+        _toastEvents.tryEmit(msg)
       }
     }
   }
@@ -303,12 +359,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun observePeerPresence(peerVcId: String) {
-    repository.observePeerPresence(peerVcId)
-  }
-
-  fun stopObservingPeerPresence(peerVcId: String) {
-    repository.stopObservingPeerPresence(peerVcId)
+  fun connectPeerP2p(peerVcId: String, forceOffer: Boolean = false) {
+    repository.connectPeerP2p(peerVcId, forceOffer = forceOffer)
   }
 
   private fun startBackgroundMaintenanceLoop() {
@@ -952,6 +1004,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun emitMediaQueuedOrStreamingToast(contactId: String) {
+    if (repository.isDirectP2pOpen(contactId)) {
+      _toastEvents.tryEmit("Streaming directly over P2P…")
+    } else {
+      _toastEvents.tryEmit("Queued encrypted · auto-streams when peer connects P2P")
+    }
+  }
+
   fun sendMediaUri(contactId: String, uri: Uri, isVideo: Boolean, isViewOnce: Boolean) {
     viewModelScope.launch {
       val result = repository.sendMediaAttachment(contactId, uri, isVideo, isViewOnce)
@@ -960,8 +1020,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           ?: if (isVideo) "Could not encrypt video (${settings.value.maxMediaLimit.label} max)"
           else "Could not encrypt image (50 MB max)"
         _toastEvents.tryEmit(msg)
-      } else if (repository.isRtdbConnected()) {
-        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
+      } else {
+        emitMediaQueuedOrStreamingToast(contactId)
       }
     }
   }
@@ -971,8 +1031,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       val result = repository.sendCameraPhoto(contactId, bitmap, isViewOnce)
       if (result.isFailure) {
         _toastEvents.tryEmit("Could not encrypt captured photo")
-      } else if (repository.isRtdbConnected()) {
-        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
+      } else {
+        emitMediaQueuedOrStreamingToast(contactId)
       }
     }
   }
@@ -984,8 +1044,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
           ?: "Could not encrypt audio (${settings.value.maxMediaLimit.label} max)"
         _toastEvents.tryEmit(msg)
-      } else if (repository.isRtdbConnected()) {
-        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
+      } else {
+        emitMediaQueuedOrStreamingToast(contactId)
       }
     }
   }
@@ -997,8 +1057,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
           ?: "Could not encrypt file (${settings.value.maxMediaLimit.label} max)"
         _toastEvents.tryEmit(msg)
-      } else if (repository.isRtdbConnected()) {
-        _toastEvents.tryEmit("Saved locally · Large file P2P coming in Phase 2")
+      } else {
+        emitMediaQueuedOrStreamingToast(contactId)
       }
     }
   }
@@ -1546,7 +1606,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     stopAmplitudePolling()
     stopPlaybackProgressPolling()
     discardVoicePreview()
-    rtdbTransport.goOfflinePresence()
+    webRtcP2pManager.release()
     rtdbTransport.detachAll()
     networkMonitor.unregister()
     voiceNoteManager.release()

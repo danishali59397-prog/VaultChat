@@ -162,6 +162,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.core.media.rememberSafeMediaPicker
+import com.example.data.transport.P2pTransferProgress
+import com.example.data.transport.PeerP2pState
 import com.example.ui.VoicePreviewState
 import com.example.domain.model.AttachmentFileMeta
 import com.example.domain.model.AutoDestructTimer
@@ -249,6 +251,9 @@ fun ChatDetailScreen(
   maxMediaLimitLabel: String = "500 MB",
   onToggleSendOriginalImages: (Boolean) -> Unit = {},
   isOnline: Boolean = true,
+  peerP2pState: PeerP2pState = PeerP2pState.OFFLINE_STANDBY,
+  p2pTransferProgress: Map<String, P2pTransferProgress> = emptyMap(),
+  onConnectP2p: () -> Unit = {},
   loadDecryptedBitmap: suspend (ChatMessage) -> Bitmap?,
   loadWallpaperBitmap: suspend (String?) -> Bitmap?,
   onLoadOlderMessages: () -> Unit,
@@ -711,13 +716,20 @@ fun ChatDetailScreen(
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                     color = TextSecondary
                   )
+                  val p2pColor = when (peerP2pState) {
+                    PeerP2pState.P2P_DIRECT -> VaultEmerald
+                    PeerP2pState.CONNECTING, PeerP2pState.NAT_FAILED -> VaultAmber
+                    PeerP2pState.OFFLINE_STANDBY -> TextTertiary
+                  }
                   Text(
-                    text = if (contact.transportPreference == TransportMode.DIRECT_P2P) "· P2P" else "· RELAY",
+                    text = "· ${peerP2pState.label}",
                     style = MaterialTheme.typography.labelSmall.copy(
                       fontFamily = JetBrainsMonoFamily,
                       fontWeight = FontWeight.SemiBold
                     ),
-                    color = if (contact.transportPreference == TransportMode.DIRECT_P2P) palette.accent else VaultSlateBlue
+                    color = p2pColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                   )
                 }
               }
@@ -851,6 +863,19 @@ fun ChatDetailScreen(
                 }
               )
               DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = VaultEmerald) },
+                text = {
+                  Text(
+                    if (peerP2pState.isDirectOpen) "P2P Direct Connected" else "Connect / Retry P2P Direct",
+                    color = TextPrimary
+                  )
+                },
+                onClick = {
+                  showOverflowMenu = false
+                  onConnectP2p()
+                }
+              )
+              DropdownMenuItem(
                 leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = palette.accent) },
                 text = {
                   val next = if (contact?.transportPreference == TransportMode.DIRECT_P2P) {
@@ -885,6 +910,46 @@ fun ChatDetailScreen(
             }
           }
         }
+        }
+      }
+
+      // Active direct P2P chunked file transfer banner
+      val activeTransfer = p2pTransferProgress.values.firstOrNull {
+        contact != null && it.peerVaultId.equals(contact.vaultId, ignoreCase = true)
+      }
+      AnimatedVisibility(visible = activeTransfer != null) {
+        activeTransfer?.let { prog ->
+          val pct = (prog.fraction * 100f).roundToInt().coerceIn(0, 100)
+          Surface(
+            color = VaultEmerald.copy(alpha = 0.14f),
+            border = BorderStroke(0.5.dp, VaultEmerald.copy(alpha = 0.45f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("chat_p2p_transfer_banner")
+          ) {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = if (prog.isIncoming) "Receiving via P2P Direct… $pct%" else "Streaming via P2P Direct… $pct%",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = VaultEmerald
+                )
+                Text(
+                  text = "${prog.bytesTransferred / 1024L} / ${(prog.totalBytes / 1024L).coerceAtLeast(1L)} KB",
+                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                  color = TextSecondary
+                )
+              }
+            }
+          }
         }
       }
 

@@ -116,6 +116,8 @@ dependencies {
   // Firebase Auth (Anonymous) and Realtime Database for live E2EE relay (initialized manually via FirebaseConfig.kt)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.database)
+  // Lightweight WebRTC DataChannel for direct phone-to-phone P2P text and chunked video/file streaming
+  implementation(libs.stream.webrtc.android)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)

@@ -16,7 +16,30 @@ import kotlinx.coroutines.flow.emptyFlow
 enum class TransportConnectionState(val badgeLabel: String, val isLive: Boolean) {
   LOCAL_ONLY("Local-Only", false),
   CONNECTING("Connecting…", false),
-  CONNECTED_E2EE("Online", true)
+  RELAY_STANDBY("Relay (Offline Queue)", false),
+  CONNECTED_E2EE("P2P Direct", true)
+}
+
+/**
+ * Per-peer live transport state based STRICTLY on actual WebRTC DataChannel status.
+ * Never derived from Firebase presence / lastSeen.
+ */
+enum class PeerP2pState(val label: String, val isDirectOpen: Boolean) {
+  OFFLINE_STANDBY("Offline / Standby", false),
+  CONNECTING("Connecting P2P…", false),
+  P2P_DIRECT("P2P Direct", true),
+  NAT_FAILED("NAT Blocked · Relay Only", false)
+}
+
+data class P2pTransferProgress(
+  val messageId: String,
+  val peerVaultId: String,
+  val bytesTransferred: Long,
+  val totalBytes: Long,
+  val isIncoming: Boolean
+) {
+  val fraction: Float
+    get() = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
 /**

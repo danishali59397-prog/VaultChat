@@ -11,7 +11,6 @@ import com.google.firebase.database.DataSnapshot
 import com.google.firebase.database.DatabaseError
 import com.google.firebase.database.DatabaseReference
 import com.google.firebase.database.FirebaseDatabase
-import com.google.firebase.database.ServerValue
 import com.google.firebase.database.ValueEventListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -25,34 +24,48 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class PeerPresence(
+/**
+ * Minimal public directory entry matching strict Firebase rules:
+ * `users/{vcId}` -> `{ ownerUid, publicKey }` ONLY.
+ * Zero `online`, `lastSeen`, or `onDisconnect()` metadata is stored or queried.
+ */
+data class PeerDirectoryEntry(
   val vaultId: String,
   val publicKeyB64: String,
-  val ownerUid: String = "",
-  val online: Boolean = false,
-  val lastSeenMs: Long = 0L
-)
-
-data class IncomingRtdbEnvelope(
-  val msgId: String,
-  val from: String,
-  val fromUid: String,
-  val type: String,
-  val payload: String,
-  val ts: Long,
-  val ttlSec: Long,
-  val silent: Boolean
+  val ownerUid: String
 )
 
 /**
- * Live Firebase Realtime Database + Anonymous Auth transport for Phase 1 E2EE messaging.
+ * Sealed-sender inbox envelope matching strict Firebase rules:
+ * `inboxes/{peerVcId}/messages/{msgId}` -> `{ fromUid, payload }` ONLY.
+ * `from`, `type`, `ts`, `ttlSec`, and `silent` live strictly inside the AES-256-GCM payload.
+ */
+data class IncomingRtdbEnvelope(
+  val msgId: String,
+  val fromUid: String,
+  val payload: String
+)
+
+/**
+ * Temporary encrypted WebRTC SDP/ICE signal matching strict Firebase rules:
+ * `signals/{peerVcId}/{signalId}` -> `{ fromUid, payload }` ONLY.
+ */
+data class IncomingRtdbSignal(
+  val signalId: String,
+  val fromUid: String,
+  val payload: String
+)
+
+/**
+ * Firebase Realtime Database + Anonymous Auth adapter strictly scoped to:
+ * 1. Public-key directory (`users/{vcId}`: `{ ownerUid, publicKey }` only — zero presence/lastSeen).
+ * 2. Offline fallback queue for small sealed-sender text/control packets (`inboxes/{peerVcId}/messages/{msgId}`).
+ * 3. Temporary encrypted WebRTC SDP/ICE signaling (`signals/{peerVcId}/{signalId}`).
  *
  * Security invariants:
- * - Zero plaintext leaves this device: callers encrypt payloads with ECDH P-256 + HKDF-SHA256 AES-256-GCM.
- * - Inline payloads > 128 KB are rejected so RTDB stays nearly empty and fast.
- * - Incoming envelopes are deleted from `inboxes/{myVcId}/messages/{msgId}` immediately after
- *   they are decrypted and persisted into Room locally.
- * - Falls back gracefully to [TransportConnectionState.LOCAL_ONLY] if offline or auth fails.
+ * - Zero `online`, `lastSeen`, or `onDisconnect()` writes anywhere.
+ * - Zero large media/video uploads ever touch Firebase.
+ * - Every consumed inbox message and signal node is deleted immediately.
  */
 class FirebaseRtdbTransport(
   context: Context,
@@ -64,13 +77,18 @@ class FirebaseRtdbTransport(
   private val _connectionState = MutableStateFlow(TransportConnectionState.LOCAL_ONLY)
   override val connectionState: StateFlow<TransportConnectionState> = _connectionState.asStateFlow()
 
+  private val _isRelayReady = MutableStateFlow(false)
+  val isRelayReady: StateFlow<Boolean> = _isRelayReady.asStateFlow()
+
+  private val _hasAnyDirectP2p = MutableStateFlow(false)
+
   override val isCloudConfigured: Boolean = true
 
   private val _incomingEnvelopes = MutableSharedFlow<IncomingRtdbEnvelope>(extraBufferCapacity = 64)
   val incomingEnvelopes: SharedFlow<IncomingRtdbEnvelope> = _incomingEnvelopes.asSharedFlow()
 
-  private val _peerPresenceMap = MutableStateFlow<Map<String, PeerPresence>>(emptyMap())
-  val peerPresenceMap: StateFlow<Map<String, PeerPresence>> = _peerPresenceMap.asStateFlow()
+  private val _incomingSignals = MutableSharedFlow<IncomingRtdbSignal>(extraBufferCapacity = 128)
+  val incomingSignals: SharedFlow<IncomingRtdbSignal> = _incomingSignals.asSharedFlow()
 
   @Volatile
   private var activeUid: String? = null
@@ -88,16 +106,37 @@ class FirebaseRtdbTransport(
   private var inboxVaultId: String? = null
   private var inboxChildListener: ChildEventListener? = null
 
-  private val peerListeners = mutableMapOf<String, Pair<DatabaseReference, ValueEventListener>>()
+  private var signalsRef: DatabaseReference? = null
+  private var signalsVaultId: String? = null
+  private var signalsChildListener: ChildEventListener? = null
 
   private val auth: FirebaseAuth? get() = FirebaseConfig.getAuth(appContext)
   private val database: FirebaseDatabase? get() = FirebaseConfig.getDatabase(appContext)
 
   val isSignedIn: Boolean get() = !activeUid.isNullOrBlank()
+  val currentUid: String? get() = activeUid
 
   /**
-   * Signs in silently via Firebase Anonymous Auth, uploads `{ ownerUid, publicKey, online, lastSeen }`
-   * to `users/{myVcId}`, and wires `.info/connected` + `onDisconnect()`.
+   * Reflects whether at least one real WebRTC DataChannel is currently open.
+   * Only when true does the global header badge display "P2P Direct".
+   */
+  fun setAnyDirectP2pOpen(anyOpen: Boolean) {
+    _hasAnyDirectP2p.value = anyOpen
+    refreshConnectionState()
+  }
+
+  private fun refreshConnectionState() {
+    _connectionState.value = when {
+      _hasAnyDirectP2p.value -> TransportConnectionState.CONNECTED_E2EE
+      _isRelayReady.value -> TransportConnectionState.RELAY_STANDBY
+      isSignedIn -> TransportConnectionState.CONNECTING
+      else -> TransportConnectionState.LOCAL_ONLY
+    }
+  }
+
+  /**
+   * Signs in silently via Firebase Anonymous Auth and uploads ONLY `{ ownerUid, publicKey }`
+   * to `users/{myVcId}`. Never writes `online`, `lastSeen`, or `onDisconnect()`.
    */
   suspend fun connectAndRegister(
     myVcId: String,
@@ -105,17 +144,29 @@ class FirebaseRtdbTransport(
   ): Boolean = withContext(Dispatchers.IO) {
     val cleanId = myVcId.trim().uppercase()
     if (cleanId.isBlank() || myPublicKeyB64.isBlank()) {
-      _connectionState.value = TransportConnectionState.LOCAL_ONLY
+      _isRelayReady.value = false
+      refreshConnectionState()
       return@withContext false
     }
+    if (myPublicKeyB64.length > MAX_PUBLIC_KEY_CHARS) {
+      _isRelayReady.value = false
+      refreshConnectionState()
+      return@withContext false
+    }
+
     activeVaultId = cleanId
     activePublicKeyB64 = myPublicKeyB64
-    _connectionState.value = TransportConnectionState.CONNECTING
+    _connectionState.value = if (_hasAnyDirectP2p.value) {
+      TransportConnectionState.CONNECTED_E2EE
+    } else {
+      TransportConnectionState.CONNECTING
+    }
 
     val firebaseAuth = auth
     val db = database
     if (firebaseAuth == null || db == null) {
-      _connectionState.value = TransportConnectionState.LOCAL_ONLY
+      _isRelayReady.value = false
+      refreshConnectionState()
       return@withContext false
     }
 
@@ -132,27 +183,20 @@ class FirebaseRtdbTransport(
     }.getOrNull()
 
     if (uid.isNullOrBlank()) {
-      _connectionState.value = TransportConnectionState.LOCAL_ONLY
+      _isRelayReady.value = false
+      refreshConnectionState()
       return@withContext false
     }
 
     activeUid = uid
-    attachConnectedPresenceListener(db, cleanId, uid, myPublicKeyB64)
+    attachConnectedMonitor(db)
 
-    // Best-effort immediate directory write so peer lookup works quickly after first connect
+    // Strictly write ONLY { ownerUid, publicKey } matching RTDB rules
     val uploaded = runCatching {
       val userRef = db.getReference(PATH_USERS).child(cleanId)
-      userRef.onDisconnect().updateChildren(
-        mapOf(
-          FIELD_ONLINE to false,
-          FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-        )
-      )
       val payload = mapOf(
         FIELD_OWNER_UID to uid,
-        FIELD_PUBLIC_KEY to myPublicKeyB64,
-        FIELD_ONLINE to true,
-        FIELD_LAST_SEEN to ServerValue.TIMESTAMP
+        FIELD_PUBLIC_KEY to myPublicKeyB64
       )
       withTimeoutOrNull(RTDB_TIMEOUT_MS) {
         userRef.setValue(payload).awaitTask()
@@ -161,50 +205,27 @@ class FirebaseRtdbTransport(
     }.getOrDefault(false)
 
     if (uploaded) {
-      _connectionState.value = TransportConnectionState.CONNECTED_E2EE
+      _isRelayReady.value = true
+      startInboxListener(cleanId)
+      startSignalsListener(cleanId)
     }
+    refreshConnectionState()
     uploaded
   }
 
-  private fun attachConnectedPresenceListener(
-    db: FirebaseDatabase,
-    myVcId: String,
-    uid: String,
-    publicKeyB64: String
-  ) {
+  private fun attachConnectedMonitor(db: FirebaseDatabase) {
     detachConnectedListener()
     val infoRef = db.getReference(".info/connected")
     val listener = object : ValueEventListener {
       override fun onDataChange(snapshot: DataSnapshot) {
         val connected = snapshot.getValue(Boolean::class.java) == true
-        if (connected) {
-          _connectionState.value = TransportConnectionState.CONNECTED_E2EE
-          val userRef = db.getReference(PATH_USERS).child(myVcId)
-          userRef.onDisconnect().updateChildren(
-            mapOf(
-              FIELD_ONLINE to false,
-              FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-            )
-          )
-          userRef.updateChildren(
-            mapOf(
-              FIELD_OWNER_UID to uid,
-              FIELD_PUBLIC_KEY to publicKeyB64,
-              FIELD_ONLINE to true,
-              FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-            )
-          )
-        } else {
-          _connectionState.value = if (isSignedIn) {
-            TransportConnectionState.CONNECTING
-          } else {
-            TransportConnectionState.LOCAL_ONLY
-          }
-        }
+        _isRelayReady.value = connected && isSignedIn
+        refreshConnectionState()
       }
 
       override fun onCancelled(error: DatabaseError) {
-        _connectionState.value = TransportConnectionState.LOCAL_ONLY
+        _isRelayReady.value = false
+        refreshConnectionState()
       }
     }
     connectedListenerRef = infoRef
@@ -223,8 +244,7 @@ class FirebaseRtdbTransport(
   }
 
   /**
-   * Starts listening for incoming ciphertext envelopes in `inboxes/{myVcId}/messages`.
-   * Call while the app is foregrounded.
+   * Listens for sealed-sender offline fallback envelopes in `inboxes/{myVcId}/messages`.
    */
   fun startInboxListener(myVcId: String) {
     val cleanId = myVcId.trim().uppercase()
@@ -236,8 +256,15 @@ class FirebaseRtdbTransport(
     stopInboxListener()
     val listener = object : ChildEventListener {
       override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
-        val env = parseEnvelope(snapshot) ?: return
-        _incomingEnvelopes.tryEmit(env)
+        val msgId = snapshot.key?.takeIf { it.isNotBlank() } ?: return
+        val fromUid = snapshot.child(FIELD_FROM_UID).getValue(String::class.java).orEmpty()
+        val payload = snapshot.child(FIELD_PAYLOAD).getValue(String::class.java).orEmpty()
+        if (fromUid.isBlank() || payload.isBlank()) {
+          // Clean up malformed entry defensively
+          runCatching { snapshot.ref.removeValue() }
+          return
+        }
+        _incomingEnvelopes.tryEmit(IncomingRtdbEnvelope(msgId, fromUid, payload))
       }
 
       override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit
@@ -262,31 +289,51 @@ class FirebaseRtdbTransport(
     inboxChildListener = null
   }
 
-  private fun parseEnvelope(snapshot: DataSnapshot): IncomingRtdbEnvelope? = runCatching {
-    val msgId = snapshot.key?.takeIf { it.isNotBlank() } ?: return@runCatching null
-    val from = snapshot.child(FIELD_FROM).getValue(String::class.java)?.trim()?.uppercase().orEmpty()
-    val fromUid = snapshot.child(FIELD_FROM_UID).getValue(String::class.java).orEmpty()
-    val type = snapshot.child(FIELD_TYPE).getValue(String::class.java)?.trim().orEmpty()
-    val payload = snapshot.child(FIELD_PAYLOAD).getValue(String::class.java).orEmpty()
-    val ts = snapshot.child(FIELD_TS).getValue(Long::class.java) ?: System.currentTimeMillis()
-    val ttlSec = snapshot.child(FIELD_TTL_SEC).getValue(Long::class.java) ?: 0L
-    val silent = snapshot.child(FIELD_SILENT).getValue(Boolean::class.java) ?: false
-    if (from.isBlank() || type.isBlank() || payload.isBlank()) return@runCatching null
-    IncomingRtdbEnvelope(
-      msgId = msgId,
-      from = from,
-      fromUid = fromUid,
-      type = type,
-      payload = payload,
-      ts = ts,
-      ttlSec = ttlSec,
-      silent = silent
-    )
-  }.getOrNull()
-
   /**
-   * Removes an envelope immediately after decrypting and persisting it into Room locally.
+   * Listens for temporary encrypted WebRTC SDP/ICE signals at `signals/{myVcId}`.
    */
+  fun startSignalsListener(myVcId: String) {
+    val cleanId = myVcId.trim().uppercase()
+    if (cleanId.isBlank() || !isSignedIn) return
+    val db = database ?: return
+    val targetRef = db.getReference(PATH_SIGNALS).child(cleanId)
+    if (signalsChildListener != null && signalsVaultId == cleanId) return
+
+    stopSignalsListener()
+    val listener = object : ChildEventListener {
+      override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
+        val signalId = snapshot.key?.takeIf { it.isNotBlank() } ?: return
+        val fromUid = snapshot.child(FIELD_FROM_UID).getValue(String::class.java).orEmpty()
+        val payload = snapshot.child(FIELD_PAYLOAD).getValue(String::class.java).orEmpty()
+        if (fromUid.isBlank() || payload.isBlank()) {
+          runCatching { snapshot.ref.removeValue() }
+          return
+        }
+        _incomingSignals.tryEmit(IncomingRtdbSignal(signalId, fromUid, payload))
+      }
+
+      override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) = Unit
+      override fun onChildRemoved(snapshot: DataSnapshot) = Unit
+      override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) = Unit
+      override fun onCancelled(error: DatabaseError) = Unit
+    }
+    signalsRef = targetRef
+    signalsVaultId = cleanId
+    signalsChildListener = listener
+    targetRef.addChildEventListener(listener)
+  }
+
+  fun stopSignalsListener() {
+    val ref = signalsRef
+    val listener = signalsChildListener
+    if (ref != null && listener != null) {
+      runCatching { ref.removeEventListener(listener) }
+    }
+    signalsRef = null
+    signalsVaultId = null
+    signalsChildListener = null
+  }
+
   suspend fun removeEnvelope(myVcId: String, msgId: String) = withContext(Dispatchers.IO) {
     val db = database ?: return@withContext
     val cleanId = myVcId.trim().uppercase()
@@ -303,99 +350,67 @@ class FirebaseRtdbTransport(
     }
   }
 
-  /**
-   * Fetches peer's public key and presence info from `users/{peerVcId}`.
-   */
-  suspend fun fetchPeerDirectory(peerVcId: String): Result<PeerPresence> = withContext(Dispatchers.IO) {
+  suspend fun removeSignal(myVcId: String, signalId: String) = withContext(Dispatchers.IO) {
+    val db = database ?: return@withContext
+    val cleanId = myVcId.trim().uppercase()
+    if (cleanId.isBlank() || signalId.isBlank()) return@withContext
     runCatching {
-      val cleanId = peerVcId.trim().uppercase()
-      val db = database ?: error("Firebase unavailable")
-      if (!isSignedIn) error("Not connected to directory")
-      val snap = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
-        db.getReference(PATH_USERS).child(cleanId).get().awaitTask()
-      } ?: error("Directory lookup timed out")
-      if (!snap.exists()) error("Vault ID not found in directory")
-      val pubKey = snap.child(FIELD_PUBLIC_KEY).getValue(String::class.java)?.trim().orEmpty()
-      if (pubKey.isBlank()) error("Peer public key unavailable")
-      val ownerUid = snap.child(FIELD_OWNER_UID).getValue(String::class.java).orEmpty()
-      val online = snap.child(FIELD_ONLINE).getValue(Boolean::class.java) ?: false
-      val lastSeen = snap.child(FIELD_LAST_SEEN).getValue(Long::class.java) ?: 0L
-      val presence = PeerPresence(
-        vaultId = cleanId,
-        publicKeyB64 = pubKey,
-        ownerUid = ownerUid,
-        online = online,
-        lastSeenMs = lastSeen
-      )
-      _peerPresenceMap.value = _peerPresenceMap.value + (cleanId to presence)
-      presence
+      withTimeoutOrNull(RTDB_TIMEOUT_MS) {
+        db.getReference(PATH_SIGNALS)
+          .child(cleanId)
+          .child(signalId)
+          .removeValue()
+          .awaitTask()
+      }
     }
   }
 
-  fun observePeerPresence(peerVcId: String) {
-    val cleanId = peerVcId.trim().uppercase()
-    if (cleanId.isBlank() || !isSignedIn || peerListeners.containsKey(cleanId)) return
-    val db = database ?: return
-    val ref = db.getReference(PATH_USERS).child(cleanId)
-    val listener = object : ValueEventListener {
-      override fun onDataChange(snapshot: DataSnapshot) {
-        if (!snapshot.exists()) return
-        val pubKey = snapshot.child(FIELD_PUBLIC_KEY).getValue(String::class.java)?.trim().orEmpty()
-        val ownerUid = snapshot.child(FIELD_OWNER_UID).getValue(String::class.java).orEmpty()
-        val online = snapshot.child(FIELD_ONLINE).getValue(Boolean::class.java) ?: false
-        val lastSeen = snapshot.child(FIELD_LAST_SEEN).getValue(Long::class.java) ?: 0L
-        _peerPresenceMap.value = _peerPresenceMap.value + (
-          cleanId to PeerPresence(
-            vaultId = cleanId,
-            publicKeyB64 = pubKey,
-            ownerUid = ownerUid,
-            online = online,
-            lastSeenMs = lastSeen
-          )
+  /**
+   * Fetches peer's public key and auth ownerUid from `users/{peerVcId}` ONLY.
+   * Zero presence / online / lastSeen lookup.
+   */
+  suspend fun fetchPeerDirectory(peerVcId: String): Result<PeerDirectoryEntry> =
+    withContext(Dispatchers.IO) {
+      runCatching {
+        val cleanId = peerVcId.trim().uppercase()
+        val db = database ?: error("Firebase unavailable")
+        if (!isSignedIn) error("Not connected to directory")
+        val snap = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
+          db.getReference(PATH_USERS).child(cleanId).get().awaitTask()
+        } ?: error("Directory lookup timed out")
+        if (!snap.exists()) error("Vault ID not found in directory")
+        val pubKey = snap.child(FIELD_PUBLIC_KEY).getValue(String::class.java)?.trim().orEmpty()
+        if (pubKey.isBlank() || pubKey.length > MAX_PUBLIC_KEY_CHARS) {
+          error("Peer public key unavailable")
+        }
+        val ownerUid = snap.child(FIELD_OWNER_UID).getValue(String::class.java).orEmpty()
+        PeerDirectoryEntry(
+          vaultId = cleanId,
+          publicKeyB64 = pubKey,
+          ownerUid = ownerUid
         )
       }
-
-      override fun onCancelled(error: DatabaseError) = Unit
     }
-    peerListeners[cleanId] = ref to listener
-    ref.addValueEventListener(listener)
-  }
-
-  fun stopObservingPeerPresence(peerVcId: String) {
-    val cleanId = peerVcId.trim().uppercase()
-    val pair = peerListeners.remove(cleanId) ?: return
-    runCatching { pair.first.removeEventListener(pair.second) }
-  }
 
   /**
-   * Pushes an E2EE ciphertext envelope to `inboxes/{toVcId}/messages/{msgId}`.
-   * Enforces a strict ~128 KB cap so large files never enter RTDB.
+   * Pushes a sealed-sender offline fallback envelope strictly matching rules:
+   * `inboxes/{peerVcId}/messages/{msgId}` -> `{ fromUid, payload }` ONLY (`payload` <= 180,000 chars).
    */
-  suspend fun pushEncryptedEnvelope(
+  suspend fun pushSealedInboxEnvelope(
     toVcId: String,
-    fromVcId: String,
     msgId: String,
-    type: String,
-    payloadB64: String,
-    ttlSec: Long = 0L,
-    silent: Boolean = false
+    sealedPayloadB64: String
   ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
       val cleanTo = toVcId.trim().uppercase()
-      val cleanFrom = fromVcId.trim().uppercase()
-      require(payloadB64.length <= MAX_INLINE_PAYLOAD_CHARS) {
-        "Large file P2P coming in Phase 2"
+      require(sealedPayloadB64.length <= MAX_INBOX_PAYLOAD_CHARS) {
+        "Media/files stream directly over P2P when peer connects"
       }
       val uid = activeUid ?: error("Not signed in to Firebase")
       val db = database ?: error("Firebase unavailable")
       val map = mapOf(
-        FIELD_FROM to cleanFrom,
         FIELD_FROM_UID to uid,
-        FIELD_TYPE to type,
-        FIELD_PAYLOAD to payloadB64,
-        FIELD_TS to ServerValue.TIMESTAMP,
-        FIELD_TTL_SEC to ttlSec,
-        FIELD_SILENT to silent
+        FIELD_PAYLOAD to sealedPayloadB64
       )
       val done = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
         db.getReference(PATH_INBOXES)
@@ -411,70 +426,76 @@ class FirebaseRtdbTransport(
   }
 
   /**
-   * Sets user's presence to offline cleanly when the app moves to background.
+   * Pushes a temporary encrypted WebRTC SDP/ICE signal strictly matching rules:
+   * `signals/{peerVcId}/{signalId}` -> `{ fromUid, payload }` ONLY (`payload` <= 32,000 chars).
+   * Never writes directly to `signals/{peerVcId}`.
    */
-  fun goOfflinePresence() {
-    stopInboxListener()
-    val myId = activeVaultId ?: return
-    val db = database ?: return
-    if (!isSignedIn) return
+  suspend fun pushEncryptedSignal(
+    toVcId: String,
+    signalId: String,
+    sealedPayloadB64: String
+  ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
-      db.getReference(PATH_USERS).child(myId).updateChildren(
-        mapOf(
-          FIELD_ONLINE to false,
-          FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-        )
+      val cleanTo = toVcId.trim().uppercase()
+      require(signalId.isNotBlank()) { "Signal ID required" }
+      require(sealedPayloadB64.length <= MAX_SIGNAL_PAYLOAD_CHARS) {
+        "Encrypted signal exceeds 32 KB rule limit"
+      }
+      val uid = activeUid ?: error("Not signed in to Firebase")
+      val db = database ?: error("Firebase unavailable")
+      val map = mapOf(
+        FIELD_FROM_UID to uid,
+        FIELD_PAYLOAD to sealedPayloadB64
       )
+      val done = withTimeoutOrNull(RTDB_TIMEOUT_MS) {
+        db.getReference(PATH_SIGNALS)
+          .child(cleanTo)
+          .child(signalId)
+          .setValue(map)
+          .awaitTask()
+        true
+      } ?: error("Signal push timed out")
+      check(done) { "Signal push failed" }
     }
   }
 
-  fun goOnlinePresence() {
+  fun onAppBackgrounded() {
+    stopInboxListener()
+    stopSignalsListener()
+  }
+
+  fun onAppForegrounded() {
     val myId = activeVaultId ?: return
-    val uid = activeUid ?: return
-    val pubKey = activePublicKeyB64 ?: return
-    val db = database ?: return
+    if (!isSignedIn) return
     startInboxListener(myId)
-    runCatching {
-      val userRef = db.getReference(PATH_USERS).child(myId)
-      userRef.onDisconnect().updateChildren(
-        mapOf(
-          FIELD_ONLINE to false,
-          FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-        )
-      )
-      userRef.updateChildren(
-        mapOf(
-          FIELD_OWNER_UID to uid,
-          FIELD_PUBLIC_KEY to pubKey,
-          FIELD_ONLINE to true,
-          FIELD_LAST_SEEN to ServerValue.TIMESTAMP
-        )
-      )
-    }
+    startSignalsListener(myId)
   }
 
   fun detachAll() {
     stopInboxListener()
+    stopSignalsListener()
     detachConnectedListener()
-    peerListeners.values.forEach { (ref, listener) ->
-      runCatching { ref.removeEventListener(listener) }
-    }
-    peerListeners.clear()
   }
 
   fun resetForWipe() {
-    goOfflinePresence()
     detachAll()
     activeUid = null
     activeVaultId = null
     activePublicKeyB64 = null
-    _peerPresenceMap.value = emptyMap()
+    _isRelayReady.value = false
+    _hasAnyDirectP2p.value = false
     _connectionState.value = TransportConnectionState.LOCAL_ONLY
   }
 
-  // Legacy interface bridge (used only if code invokes RealTimeTransport directly)
+  // Legacy interface bridge
   override suspend fun sendEnvelope(packet: EncryptedPacket): DeliveryOutcome {
-    return if (isSignedIn && _connectionState.value == TransportConnectionState.CONNECTED_E2EE) {
+    return if (_hasAnyDirectP2p.value) {
+      DeliveryOutcome(
+        transportUsed = TransportMode.DIRECT_P2P,
+        deliveryState = DeliveryState.P2P_DELIVERED,
+        relayBlobPurged = true
+      )
+    } else if (_isRelayReady.value) {
       DeliveryOutcome(
         transportUsed = TransportMode.BLIND_RELAY,
         deliveryState = DeliveryState.RELAYED_PURGED,
@@ -492,7 +513,10 @@ class FirebaseRtdbTransport(
   override suspend fun publishEncryptedStatus(envelope: EncryptedStatusEnvelope) = Unit
 
   companion object {
-    const val MAX_INLINE_PAYLOAD_CHARS = 128 * 1024 // ~128 KB max inline Base64 payload
+    // Strictly below RTDB rule ceilings: publicKey <= 1024, inbox payload <= 180000, signal payload <= 32000
+    const val MAX_PUBLIC_KEY_CHARS = 1024
+    const val MAX_INBOX_PAYLOAD_CHARS = 160_000
+    const val MAX_SIGNAL_PAYLOAD_CHARS = 30_000
 
     const val TYPE_TEXT = "text"
     const val TYPE_DELETE_FOR_EVERYONE = "delete_for_everyone"
@@ -503,19 +527,12 @@ class FirebaseRtdbTransport(
     private const val PATH_USERS = "users"
     private const val PATH_INBOXES = "inboxes"
     private const val PATH_MESSAGES = "messages"
+    private const val PATH_SIGNALS = "signals"
 
     private const val FIELD_OWNER_UID = "ownerUid"
     private const val FIELD_PUBLIC_KEY = "publicKey"
-    private const val FIELD_ONLINE = "online"
-    private const val FIELD_LAST_SEEN = "lastSeen"
-
-    private const val FIELD_FROM = "from"
     private const val FIELD_FROM_UID = "fromUid"
-    private const val FIELD_TYPE = "type"
     private const val FIELD_PAYLOAD = "payload"
-    private const val FIELD_TS = "ts"
-    private const val FIELD_TTL_SEC = "ttlSec"
-    private const val FIELD_SILENT = "silent"
 
     private const val AUTH_TIMEOUT_MS = 10_000L
     private const val RTDB_TIMEOUT_MS = 8_000L

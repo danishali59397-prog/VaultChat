@@ -348,6 +348,48 @@ class EncryptedMediaStore(
   }
 
   /**
+   * Stream-encrypts a local temporary file (e.g., a reassembled WebRTC P2P `.part` file) directly
+   * into an opaque `.vcb` "VCCH" blob on `Dispatchers.IO` with only a single chunk buffer in RAM.
+   */
+  suspend fun importAndEncryptFile(
+    sourceFile: File,
+    associatedId: String,
+    mimeType: String,
+    displayName: String,
+    minFreeBytes: Long = CHAT_MIN_FREE_BYTES
+  ): Result<EncryptedMediaImport> = withContext(Dispatchers.IO) {
+    val fileName = "${UUID.randomUUID()}$BLOB_EXT"
+    val targetFile = resolveSafeFile(fileName)
+    val tempFile = File(mediaDir, "$fileName.tmp")
+    runCatching {
+      require(sourceFile.exists() && sourceFile.isFile) { "Received P2P file missing" }
+      ensureFreeSpace(sourceFile.length(), minFreeBytes)
+      val totalPlaintext = BufferedInputStream(FileInputStream(sourceFile), IO_BUFFER_BYTES).use { input ->
+        BufferedOutputStream(FileOutputStream(tempFile), IO_BUFFER_BYTES).use { out ->
+          cryptoEngine.encryptChunkedStream(
+            input = input,
+            output = out,
+            associatedContext = associatedId
+          )
+        }
+      }
+      if (!tempFile.renameTo(targetFile)) {
+        tempFile.copyTo(targetFile, overwrite = true)
+        overwriteAndDelete(tempFile)
+      }
+      EncryptedMediaImport(
+        blobName = fileName,
+        mimeType = mimeType,
+        displayName = displayName,
+        sizeBytes = totalPlaintext
+      )
+    }.onFailure {
+      overwriteAndDelete(tempFile)
+      if (targetFile.exists()) overwriteAndDelete(targetFile)
+    }
+  }
+
+  /**
    * Stream-copies and re-encrypts a blob under a new AAD context without holding the entire file
    * in a single ByteArray — safe for forwarding 100 MB–1 GB videos/files on 2GB–3GB RAM phones.
    */
