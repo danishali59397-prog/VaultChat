@@ -40,10 +40,12 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.core.media.LocalSafeMediaPicker
 import com.example.core.media.rememberRootSafeMediaPickerHost
+import com.example.core.update.AppUpdateDialogState
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.ChatThemeConfig
 import com.example.domain.model.PersonalVaultState
 import com.example.domain.model.VaultContact
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.components.ObsidianBackdrop
 import com.example.ui.components.SafetyNumberDialog
@@ -123,6 +125,8 @@ fun VaultApp(
     val voiceSpeed by viewModel.voiceSpeed.collectAsStateWithLifecycle()
     val bubbleVoicePresetOverrides by viewModel.bubbleVoicePresetOverrides.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val updateDialogState by viewModel.updateDialogState.collectAsStateWithLifecycle()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
 
     val shownConversations = if (isDecoySession) emptyList() else conversations
     val shownHiddenConversations = if (isDecoySession) emptyList() else hiddenConversations
@@ -381,6 +385,8 @@ fun VaultApp(
                         onPreviewStealthNotif = viewModel::previewStealthNotification,
                         onOpenPersonalVault = { navController.navigate(VaultRoutes.PERSONAL_VAULT) },
                         onOpenStorageData = { navController.navigate(VaultRoutes.STORAGE_DATA) },
+                        isCheckingUpdate = isCheckingUpdate,
+                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                         isDecoySession = isDecoySession,
                         onFlushRelayQueue = viewModel::flushRelayQueue,
                         onLockNow = viewModel::lockVaultNow,
@@ -754,6 +760,15 @@ fun VaultApp(
             }
           }
         }
+      )
+    }
+
+    if (!effectiveLocked && updateDialogState !is AppUpdateDialogState.Hidden) {
+      AppUpdateDialog(
+        state = updateDialogState,
+        onLater = viewModel::dismissUpdateDialog,
+        onUpdateNow = viewModel::startUpdateDownload,
+        onInstallReady = viewModel::triggerReadyUpdateInstall
       )
     }
   }

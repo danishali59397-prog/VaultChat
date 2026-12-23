@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.vaultchat.vxkpmq"
     minSdk = 24
     targetSdk = 37
-    versionCode = System.getenv("BUILD_NUMBER")?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-    versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
+    versionCode = 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

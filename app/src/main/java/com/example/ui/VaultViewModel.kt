@@ -7,6 +7,7 @@ import android.net.Uri
 import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.core.backup.VaultBackupManager
 import com.example.core.crypto.CryptoEngine
 import com.example.core.crypto.EcdhKeyManager
@@ -21,7 +22,12 @@ import com.example.core.security.LockGatePrefs
 import com.example.core.security.LockGateSnapshot
 import com.example.core.security.ShakeSensitivity
 import com.example.core.security.StealthNotificationHelper
+import com.example.core.update.AppUpdateDialogState
+import com.example.core.update.AppUpdateInfo
+import com.example.core.update.AppUpdateManager
+import com.example.core.update.UpdateCheckResult
 import com.example.data.VaultRepository
+import java.io.File
 import com.example.data.local.PersonalVaultStore
 import com.example.data.local.PinCheckResult
 import com.example.data.local.VaultDatabase
@@ -290,6 +296,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _optimisticTextMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
 
+  private val _updateDialogState = MutableStateFlow<AppUpdateDialogState>(AppUpdateDialogState.Hidden)
+  val updateDialogState: StateFlow<AppUpdateDialogState> = _updateDialogState.asStateFlow()
+
+  private val _isCheckingUpdate = MutableStateFlow(false)
+  val isCheckingUpdate: StateFlow<Boolean> = _isCheckingUpdate.asStateFlow()
+
+  private var updateDownloadJob: Job? = null
+  @Volatile
+  private var pendingInstallApk: File? = null
+  @Volatile
+  private var awaitingUnknownSourcesPermission = false
+
   // Byte-sized LRU cache scaled to device RAM (3 MB on <4GB phones, 8 MB otherwise)
   private val decryptedBitmapCache = object : LruCache<String, Bitmap>(devicePerf.bitmapCacheMaxBytes) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -301,6 +319,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     observeWebRtcP2pEvents()
     observeConnectivityForOutbox()
     startBackgroundMaintenanceLoop()
+    viewModelScope.launch(Dispatchers.IO) {
+      AppUpdateManager.cleanupOldApks(getApplication())
+      checkForUpdates(manual = false)
+    }
     viewModelScope.launch(Dispatchers.IO) {
       repository.initializeIdentity()
       identityReady = true
@@ -594,6 +616,143 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val elapsed = System.currentTimeMillis() - bgAt
     if (elapsed >= settings.value.autoLockTimeout.millis) {
       lockVaultNow()
+    }
+    if (awaitingUnknownSourcesPermission) {
+      val apk = pendingInstallApk
+      val currentUpdate = _updateDialogState.value
+      if (apk != null && apk.exists() &&
+        currentUpdate is AppUpdateDialogState.ReadyToInstall &&
+        AppUpdateManager.canInstallPackages(getApplication())
+      ) {
+        awaitingUnknownSourcesPermission = false
+        triggerApkInstallOrPermission(currentUpdate.info, apk)
+      }
+    }
+  }
+
+  fun checkForUpdates(manual: Boolean) {
+    if (_isCheckingUpdate.value) return
+    val currentState = _updateDialogState.value
+    if (currentState is AppUpdateDialogState.Downloading) return
+    _isCheckingUpdate.value = true
+    viewModelScope.launch(Dispatchers.IO) {
+      try {
+        when (val result = AppUpdateManager.checkForUpdate()) {
+          is UpdateCheckResult.UpdateAvailable -> {
+            _updateDialogState.value = AppUpdateDialogState.Available(result.info)
+          }
+          UpdateCheckResult.UpToDate -> {
+            if (manual) {
+              _toastEvents.tryEmit("You're on the latest version (v${BuildConfig.VERSION_NAME})")
+            }
+          }
+          UpdateCheckResult.Failed -> {
+            if (manual) {
+              _toastEvents.tryEmit("Could not check for updates")
+            }
+          }
+        }
+      } finally {
+        _isCheckingUpdate.value = false
+      }
+    }
+  }
+
+  fun dismissUpdateDialog() {
+    updateDownloadJob?.cancel()
+    updateDownloadJob = null
+    awaitingUnknownSourcesPermission = false
+    _updateDialogState.value = AppUpdateDialogState.Hidden
+  }
+
+  fun startUpdateDownload() {
+    val info = when (val s = _updateDialogState.value) {
+      is AppUpdateDialogState.Available -> s.info
+      is AppUpdateDialogState.Error -> s.info
+      else -> return
+    }
+    updateDownloadJob?.cancel()
+    _updateDialogState.value = AppUpdateDialogState.Downloading(
+      info = info,
+      progressPercent = 0,
+      downloadedBytes = 0L,
+      totalBytes = -1L
+    )
+    updateDownloadJob = viewModelScope.launch(Dispatchers.IO) {
+      val result = AppUpdateManager.downloadApk(
+        context = getApplication(),
+        apkUrl = info.apkUrl
+      ) { percent, downloaded, total ->
+        _updateDialogState.value = AppUpdateDialogState.Downloading(
+          info = info,
+          progressPercent = percent,
+          downloadedBytes = downloaded,
+          totalBytes = total
+        )
+      }
+      result.fold(
+        onSuccess = { apkFile ->
+          pendingInstallApk = apkFile
+          withContext(Dispatchers.Main) {
+            triggerApkInstallOrPermission(info, apkFile)
+          }
+        },
+        onFailure = { error ->
+          if (error is kotlinx.coroutines.CancellationException) {
+            throw error
+          }
+          _updateDialogState.value = AppUpdateDialogState.Error(
+            info = info,
+            message = "Download failed. Check your connection and try again."
+          )
+        }
+      )
+    }
+  }
+
+  fun triggerReadyUpdateInstall() {
+    val state = _updateDialogState.value as? AppUpdateDialogState.ReadyToInstall ?: return
+    if (!state.apkFile.exists()) {
+      _updateDialogState.value = AppUpdateDialogState.Available(state.info)
+      return
+    }
+    triggerApkInstallOrPermission(state.info, state.apkFile)
+  }
+
+  private fun triggerApkInstallOrPermission(info: AppUpdateInfo, apkFile: File) {
+    val app = getApplication<Application>()
+    suppressAutoLockForSystemPicker()
+    if (!AppUpdateManager.canInstallPackages(app)) {
+      awaitingUnknownSourcesPermission = true
+      _updateDialogState.value = AppUpdateDialogState.ReadyToInstall(
+        info = info,
+        apkFile = apkFile,
+        awaitingPermission = true
+      )
+      runCatching {
+        app.startActivity(AppUpdateManager.buildUnknownSourcesIntent(app))
+      }.onFailure {
+        awaitingUnknownSourcesPermission = false
+        _updateDialogState.value = AppUpdateDialogState.Error(
+          info = info,
+          message = "Open Settings and allow installing unknown apps for VaultChat."
+        )
+      }
+      return
+    }
+    awaitingUnknownSourcesPermission = false
+    _updateDialogState.value = AppUpdateDialogState.ReadyToInstall(
+      info = info,
+      apkFile = apkFile,
+      awaitingPermission = false
+    )
+    runCatching {
+      app.startActivity(AppUpdateManager.buildInstallApkIntent(app, apkFile))
+    }.onFailure {
+      _updateDialogState.value = AppUpdateDialogState.Error(
+        info = info,
+        message = "Could not open the Android installer for this APK."
+      )
     }
   }
 
@@ -2313,6 +2472,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   override fun onCleared() {
     super.onCleared()
+    updateDownloadJob?.cancel()
     stopBackgroundMaintenanceLoop()
     stopActiveChatPolling()
     stopAmplitudePolling()

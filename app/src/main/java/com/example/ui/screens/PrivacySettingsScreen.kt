@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -67,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import android.Manifest
 import android.net.Uri
@@ -74,6 +76,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
 import com.example.R
 import com.example.core.media.rememberSafeMediaPicker
 import com.example.core.perf.LocalDevicePerf
@@ -143,6 +146,8 @@ fun PrivacySettingsScreen(
   onPreviewStealthNotif: (StealthNotificationConfig) -> Unit = {},
   onOpenPersonalVault: () -> Unit = {},
   onOpenStorageData: () -> Unit = {},
+  isCheckingUpdate: Boolean = false,
+  onCheckForUpdates: () -> Unit = {},
   isDecoySession: Boolean = false,
   onFlushRelayQueue: () -> Unit,
   onLockNow: () -> Unit,
@@ -1219,6 +1224,34 @@ fun PrivacySettingsScreen(
         Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Text(stringResource(R.string.settings_panic_wipe), style = MaterialTheme.typography.labelLarge)
+      }
+    }
+
+    // Updates & Version Footer
+    item(key = "app_updates_footer") {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        SettingsActionRow(
+          icon = Icons.Rounded.SystemUpdate,
+          title = if (isCheckingUpdate) "Checking for Updates…" else "Check for Updates",
+          subtitle = "Download and install newer VaultChat builds directly",
+          tint = palette.accent,
+          onClick = { if (!isCheckingUpdate) onCheckForUpdates() },
+          modifier = Modifier.testTag("check_updates_row")
+        )
+        Text(
+          text = "Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+          style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFamily),
+          color = TextTertiary,
+          textAlign = TextAlign.Center,
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 4.dp)
+            .testTag("app_version_text")
+        )
       }
     }
   }
