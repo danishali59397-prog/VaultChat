@@ -90,6 +90,12 @@ interface VaultDao {
   @Query("SELECT * FROM messages WHERE isQueuedOffline = 1 ORDER BY createdAt ASC")
   suspend fun getOfflineQueuedMessages(): List<MessageEntity>
 
+  @Query("SELECT * FROM messages WHERE (isQueuedOffline = 1 OR deliveryState = 'SENDING') AND isDeleted = 0 AND isScheduledPending = 0 ORDER BY createdAt ASC")
+  suspend fun getUnsentOrQueuedMessages(): List<MessageEntity>
+
+  @Query("SELECT MAX(createdAt) FROM messages WHERE contactId = :contactId")
+  suspend fun getMaxCreatedAtForContact(contactId: String): Long?
+
   @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
   suspend fun getMessageById(id: String): MessageEntity?
 
@@ -122,6 +128,12 @@ interface VaultDao {
 
   @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id")
   suspend fun markOfflineQueuedSent(id: String, deliveryState: String)
+
+  @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id AND deliveryState NOT IN ('P2P_DELIVERED', 'RELAYED_PURGED', 'READ_LOCAL')")
+  suspend fun promoteDeliveryStateIfNotDelivered(id: String, deliveryState: String)
+
+  @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id AND isOutgoing = 1 AND deliveryState != 'READ_LOCAL'")
+  suspend fun markDeliveredIfOutgoing(id: String, deliveryState: String)
 
   @Query("UPDATE messages SET isScheduledPending = 0, createdAt = :sentAt, deliveryState = :deliveryState WHERE id = :id")
   suspend fun markScheduledSent(id: String, sentAt: Long, deliveryState: String)

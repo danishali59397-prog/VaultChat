@@ -401,13 +401,15 @@ class VaultRepository(
 
   private suspend fun verifySenderOwnerUid(senderId: String, fromUid: String): Boolean {
     if (fromUid.isBlank()) return false
-    val cached = peerOwnerUids[senderId]
-    if (cached != null) return cached == fromUid
+    val cleanId = senderId.trim().uppercase()
+    val cached = peerOwnerUids[cleanId]
+    if (cached != null && cached == fromUid) return true
     if (!rtdbTransport.isSignedIn || !networkMonitor.isCurrentlyOnline()) return true
-    val entry = rtdbTransport.fetchPeerDirectory(senderId).getOrNull() ?: return false
-    ecdhKeyManager.savePeerPublicKey(senderId, entry.publicKeyB64)
+    // Refresh directory once when missing OR when cached UID mismatches (e.g. peer reinstalled/re-authed)
+    val entry = rtdbTransport.fetchPeerDirectory(cleanId).getOrNull() ?: return false
+    ecdhKeyManager.savePeerPublicKey(cleanId, entry.publicKeyB64)
     if (entry.ownerUid.isNotBlank()) {
-      peerOwnerUids[senderId] = entry.ownerUid
+      peerOwnerUids[cleanId] = entry.ownerUid
       return entry.ownerUid == fromUid
     }
     return false
@@ -835,12 +837,13 @@ class VaultRepository(
 
   suspend fun flushOfflineOutbox(): Int = withContext(Dispatchers.IO) {
     if (!networkMonitor.isCurrentlyOnline()) return@withContext 0
-    val queued = vaultDao.getOfflineQueuedMessages()
+    val queued = vaultDao.getUnsentOrQueuedMessages()
     if (queued.isEmpty()) return@withContext 0
     var flushedCount = 0
     queued.forEach { entity ->
       val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
-      if (!fresh.isQueuedOffline || fresh.isDeleted) return@forEach
+      val stillNeedsSend = fresh.isQueuedOffline || fresh.deliveryState == DeliveryState.SENDING.name
+      if (!stillNeedsSend || fresh.isDeleted) return@forEach
       if (flushSingleQueuedMessage(fresh)) flushedCount++
     }
     flushedCount
@@ -848,12 +851,13 @@ class VaultRepository(
 
   suspend fun flushOfflineOutboxForPeer(peerVcId: String): Int = withContext(Dispatchers.IO) {
     val cleanPeer = peerVcId.trim().uppercase()
-    val queued = vaultDao.getOfflineQueuedMessages().filter { it.contactId.equals(cleanPeer, ignoreCase = true) }
+    val queued = vaultDao.getUnsentOrQueuedMessages().filter { it.contactId.equals(cleanPeer, ignoreCase = true) }
     if (queued.isEmpty()) return@withContext 0
     var flushedCount = 0
     queued.forEach { entity ->
       val fresh = vaultDao.getMessageById(entity.id) ?: return@forEach
-      if (!fresh.isQueuedOffline || fresh.isDeleted) return@forEach
+      val stillNeedsSend = fresh.isQueuedOffline || fresh.deliveryState == DeliveryState.SENDING.name
+      if (!stillNeedsSend || fresh.isDeleted) return@forEach
       if (flushSingleQueuedMessage(fresh)) flushedCount++
     }
     flushedCount
@@ -868,7 +872,7 @@ class VaultRepository(
       val res = streamMediaMessageOverP2p(fresh, startChunkIndex = 0L)
       if (res.isSuccess && vaultDao.getMessageById(fresh.id) != null) {
         // Chunked file stays Encrypted (single tick) until receiver returns TYPE_FILE_ACK
-        vaultDao.markOfflineQueuedSent(fresh.id, DeliveryState.SEALED_LOCAL.name)
+        vaultDao.promoteDeliveryStateIfNotDelivered(fresh.id, DeliveryState.SEALED_LOCAL.name)
         return true
       }
     }
@@ -877,6 +881,7 @@ class VaultRepository(
       connectRtdbAndRegister()
     }
     if (!sentViaP2p && !rtdbTransport.isSignedIn) {
+      Log.w("VaultRepo", "flushSingleQueuedMessage(${fresh.id}) deferred: offline/not signed in")
       return false
     }
 
@@ -893,14 +898,15 @@ class VaultRepository(
       contactId = cleanPeer
     )
     if (pushed.isFailure) {
+      Log.w("VaultRepo", "flushSingleQueuedMessage(${fresh.id}) failed: ${pushed.exceptionOrNull()?.message}")
       if (isMedia) {
         webRtcP2pManager.connectToPeer(cleanPeer)
       }
       return false
     }
     if (vaultDao.getMessageById(fresh.id) != null) {
-      // Never mark Delivered until explicit encrypted ACK arrives from receiver
-      vaultDao.markOfflineQueuedSent(fresh.id, DeliveryState.SEALED_LOCAL.name)
+      // Never mark Delivered until explicit encrypted ACK arrives, and never downgrade Delivered/Read
+      vaultDao.promoteDeliveryStateIfNotDelivered(fresh.id, DeliveryState.SEALED_LOCAL.name)
       return true
     } else {
       vaultDao.deleteRelayBlob(fresh.id)
@@ -1565,9 +1571,10 @@ class VaultRepository(
   ) {
     val cleanContactId = contactId.trim().uppercase()
     val contact = vaultDao.getContactById(cleanContactId) ?: error("Peer not found")
-    val myVaultId = preferences.ensureVaultIdentity().trim().uppercase()
     val messageId = preAssignedId ?: UUID.randomUUID().toString()
-    val now = preAssignedCreatedAt ?: System.currentTimeMillis()
+    val lastMaxTs = vaultDao.getMaxCreatedAtForContact(cleanContactId) ?: 0L
+    // Keep preAssignedCreatedAt exact when provided so optimistic -> Room transition never jumps/re-sorts
+    val now = preAssignedCreatedAt ?: maxOf(System.currentTimeMillis(), lastMaxTs + 1L)
     val expiresAt = if (contact.autoDestructSeconds > 0L) {
       now + contact.autoDestructSeconds * 1000L
     } else null
@@ -1637,16 +1644,17 @@ class VaultRepository(
           contactId = cleanContactId
         )
         if (pushed.isSuccess) {
-          vaultDao.markOfflineQueuedSent(messageId, DeliveryState.SEALED_LOCAL.name)
+          vaultDao.promoteDeliveryStateIfNotDelivered(messageId, DeliveryState.SEALED_LOCAL.name)
           return
         }
+        Log.w("VaultRepo", "Inline RTDB media send failed for $messageId: ${pushed.exceptionOrNull()?.message}")
       }
       if (isP2pResponsive) {
-        vaultDao.updateDeliveryState(messageId, DeliveryState.SEALED_LOCAL.name)
+        vaultDao.promoteDeliveryStateIfNotDelivered(messageId, DeliveryState.SEALED_LOCAL.name)
         val streamed = streamMediaMessageOverP2p(entity, startChunkIndex = 0L)
         if (streamed.isSuccess) {
           // Promote to Delivered only when receiver replies with TYPE_FILE_ACK
-          vaultDao.markOfflineQueuedSent(messageId, DeliveryState.SEALED_LOCAL.name)
+          vaultDao.promoteDeliveryStateIfNotDelivered(messageId, DeliveryState.SEALED_LOCAL.name)
         } else {
           vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
         }
@@ -1674,8 +1682,9 @@ class VaultRepository(
       )
       if (pushed.isSuccess) {
         // SENDING -> SEALED_LOCAL ("Encrypted"); promoted to Delivered only when receiver ACK arrives!
-        vaultDao.markOfflineQueuedSent(messageId, DeliveryState.SEALED_LOCAL.name)
+        vaultDao.promoteDeliveryStateIfNotDelivered(messageId, DeliveryState.SEALED_LOCAL.name)
       } else {
+        Log.w("VaultRepo", "RTDB/P2P dispatch failed for $messageId: ${pushed.exceptionOrNull()?.message}")
         vaultDao.insertMessage(entity.copy(deliveryState = DeliveryState.QUEUED_OFFLINE.name, isQueuedOffline = true))
       }
       return
@@ -1925,17 +1934,29 @@ class VaultRepository(
     val canRelayNow = rtdbTransport.isSignedIn && networkMonitor.isCurrentlyOnline()
     if (canRelayNow) {
       val peerPub = resolvePeerPublicKey(cleanPeer)
-      if (peerPub != null) {
+      if (peerPub == null) {
+        Log.w("VaultRepo", "pushControlEvent($type/$msgId) to $cleanPeer: peer public key not found")
+      } else {
         val sealed = ecdhKeyManager.sealEnvelope(cleanPeer, peerPub, innerJson.toString()).getOrNull()
-        if (sealed != null && sealed.length <= FirebaseRtdbTransport.MAX_INBOX_PAYLOAD_CHARS) {
+        if (sealed == null) {
+          Log.w("VaultRepo", "pushControlEvent($type/$msgId) to $cleanPeer: sealEnvelope returned null")
+        } else if (sealed.length > FirebaseRtdbTransport.MAX_INBOX_PAYLOAD_CHARS) {
+          Log.w("VaultRepo", "pushControlEvent($type/$msgId) to $cleanPeer: payload oversize (${sealed.length})")
+        } else {
           val pushed = rtdbTransport.pushSealedInboxEnvelope(
             toVcId = cleanPeer,
             msgId = msgId,
             sealedPayloadB64 = sealed
           )
-          relaySucceeded = pushed.isSuccess
+          if (pushed.isSuccess) {
+            relaySucceeded = true
+          } else {
+            Log.e("VaultRepo", "pushControlEvent($type/$msgId) RTDB write failed: ${pushed.exceptionOrNull()?.message}")
+          }
         }
       }
+    } else {
+      Log.w("VaultRepo", "pushControlEvent($type/$msgId) relay unavailable: signedIn=${rtdbTransport.isSignedIn} online=${networkMonitor.isCurrentlyOnline()}")
     }
 
     // 2. Send over responsive P2P DataChannel when relay failed OR during post-resume dual-route window
@@ -1975,8 +1996,8 @@ class VaultRepository(
         .put("body", ackBody)
       if (webRtcP2pManager.sendEncryptedJson(cleanPeer, directJson)) return
     }
-    // Encrypted relay ACK with unique node key `ack_<msgId>` so it never collides with seenEnvelopeIds[msgId]
-    pushControlEvent(
+    // Encrypted relay ACK with unique node key `ack_<msgId>` and 1 quick retry so sender doesn't stay stuck on Encrypted
+    val first = pushControlEvent(
       peerVcId = cleanPeer,
       msgId = "ack_$ackedMessageId",
       type = FirebaseRtdbTransport.TYPE_DELIVERY_ACK,
@@ -1984,6 +2005,20 @@ class VaultRepository(
       ttlSec = 0L,
       silent = true
     )
+    if (first.isFailure) {
+      kotlinx.coroutines.delay(600L)
+      val second = pushControlEvent(
+        peerVcId = cleanPeer,
+        msgId = "ack_$ackedMessageId",
+        type = FirebaseRtdbTransport.TYPE_DELIVERY_ACK,
+        jsonPayload = ackBody,
+        ttlSec = 0L,
+        silent = true
+      )
+      if (second.isFailure) {
+        Log.w("VaultRepo", "Encrypted delivery ACK failed for $ackedMessageId -> $cleanPeer: ${second.exceptionOrNull()?.message}")
+      }
+    }
   }
 
   /**
@@ -2118,6 +2153,8 @@ class VaultRepository(
         else -> meta.fileName
       }
       val now = System.currentTimeMillis()
+      val lastMaxTs = vaultDao.getMaxCreatedAtForContact(senderId) ?: 0L
+      val monotonicFileTs = maxOf(now, lastMaxTs + 1L)
       val effectiveTtl = if (meta.ttlSec > 0L) meta.ttlSec else contact.autoDestructSeconds
       val expiresAt = if (effectiveTtl > 0L) now + effectiveTtl * 1000L else null
       val insertedFile = MessageEntity(
@@ -2131,7 +2168,7 @@ class VaultRepository(
           mediaDurationMs = meta.durationMs,
           deliveryState = DeliveryState.P2P_DELIVERED.name,
           transportMode = TransportMode.DIRECT_P2P.name,
-          createdAt = if (meta.createdAt > 0L) meta.createdAt else now,
+          createdAt = monotonicFileTs,
           expiresAt = expiresAt,
           isUnreadLocal = true,
           isViewOnce = meta.isViewOnce,
@@ -2203,7 +2240,7 @@ class VaultRepository(
           } else {
             DeliveryState.RELAYED_PURGED.name
           }
-          vaultDao.markOfflineQueuedSent(ackMsgId, deliveredState)
+          vaultDao.markDeliveredIfOutgoing(ackMsgId, deliveredState)
         }
       }
       return null
@@ -2247,7 +2284,9 @@ class VaultRepository(
           val replyTo = json.optString("replyTo", "").takeIf { it.isNotBlank() }
           val replyPreview = json.optString("replyPreview", "").takeIf { it.isNotBlank() }
           val effectiveSilent = json.optBoolean("silent", silent)
-          val incomingTs = json.optLong("timestamp", ts).let { if (it > 0L) it else now }
+          // Monotonic local receive timestamp prevents cross-device clock drift from reordering or jumping live replies
+          val lastMaxTs = vaultDao.getMaxCreatedAtForContact(cleanSenderId) ?: 0L
+          val incomingTs = maxOf(now, lastMaxTs + 1L)
           val incomingExpiry = json.optLong("expiresAt", 0L)
           val effectiveTtl = if (ttlSec > 0L) ttlSec else contact.autoDestructSeconds
           val expiresAt = when {

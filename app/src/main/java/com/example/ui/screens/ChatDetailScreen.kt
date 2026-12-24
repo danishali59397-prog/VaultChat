@@ -624,35 +624,35 @@ fun ChatDetailScreen(
       listState.firstVisibleItemIndex <= 1
     }
   }
+  val isPinnedAtBottom by remember {
+    derivedStateOf {
+      listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+    }
+  }
   var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(messages.size) }
   var lastSeenNewestId by remember(chatKey) { mutableStateOf(messages.lastOrNull()?.id) }
   var showNewMessagePill by remember(chatKey) { mutableStateOf(false) }
   var unreadSinceScrollUp by remember(chatKey) { mutableIntStateOf(0) }
+  var pendingScrollToUserSend by remember(chatKey) { mutableStateOf(false) }
+  var prevPendingUploadsSize by remember(chatKey) { mutableIntStateOf(pendingUploads.size) }
   // Captures (anchorRowKey, firstVisibleItemScrollOffset) before prepending older pages so the viewport stays frozen
   var pendingScrollAnchor by remember(chatKey) { mutableStateOf<Pair<String, Int>?>(null) }
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
 
-  // Always land rigidly on the newest message (index 0) when opening a chat
-  LaunchedEffect(chatKey) {
-    showNewMessagePill = false
-    unreadSinceScrollUp = 0
-    listState.scrollToItem(0)
-  }
-
-  // Keep index 0 anchored above the composer/reply strip when Reply opens or closes
+  // Keep index 0 anchored above the composer/reply strip ONLY when literally pinned at bottom
   LaunchedEffect(replyTarget?.id) {
-    if (isNearBottom) {
+    if (isPinnedAtBottom) {
       listState.scrollToItem(0)
       showNewMessagePill = false
       unreadSinceScrollUp = 0
     }
   }
 
-  // Keep newest sent/received message anchored cleanly during keyboard open/close transitions
+  // Keep newest message anchored on IME open/close ONLY when literally pinned at bottom
   LaunchedEffect(imeBottomPx > 0) {
     val imeOpen = imeBottomPx > 0
-    if (wasImeOpen != imeOpen && isNearBottom) {
+    if (wasImeOpen != imeOpen && isPinnedAtBottom) {
       listState.scrollToItem(0)
       showNewMessagePill = false
       unreadSinceScrollUp = 0
@@ -660,11 +660,11 @@ fun ChatDetailScreen(
     wasImeOpen = imeOpen
   }
 
-  LaunchedEffect(messages.size, messages.lastOrNull()?.id, reversedRows) {
+  // Never include reversedRows in keys so status transitions (Sending -> Encrypted -> Delivered) never trigger scrolls
+  LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
     val newest = messages.lastOrNull()
     val delta = (messages.size - lastSeenMessageCount).coerceAtLeast(0)
     val anchor = pendingScrollAnchor
-    val newestChanged = newest != null && lastSeenNewestId != null && newest.id != lastSeenNewestId
 
     if (anchor != null && delta > 0) {
       val (anchorKey, anchorOffset) = anchor
@@ -683,14 +683,21 @@ fun ChatDetailScreen(
       return@LaunchedEffect
     }
 
-    val isPrependOnly = delta > 0 && !newestChanged && lastSeenNewestId != null
-    if (!isPrependOnly && (newestChanged || (delta > 0 && lastSeenNewestId == null))) {
-      if (isNearBottom || newest?.isOutgoing == true) {
-        if (pendingScrollAnchor == null) {
-          listState.scrollToItem(0)
-          showNewMessagePill = false
-          unreadSinceScrollUp = 0
-        }
+    val newestIsNew = newest != null && (
+      lastSeenNewestId == null ||
+        (newest.id != lastSeenNewestId && messages.any { it.id == lastSeenNewestId })
+      )
+    val isPrependOnly = delta > 0 && !newestIsNew
+    if (!isPrependOnly && newestIsNew) {
+      if (pendingScrollToUserSend) {
+        pendingScrollToUserSend = false
+        listState.scrollToItem(0)
+        showNewMessagePill = false
+        unreadSinceScrollUp = 0
+      } else if (isNearBottom) {
+        listState.scrollToItem(0)
+        showNewMessagePill = false
+        unreadSinceScrollUp = 0
       } else {
         unreadSinceScrollUp += 1
         showNewMessagePill = true
@@ -701,11 +708,12 @@ fun ChatDetailScreen(
   }
 
   LaunchedEffect(pendingUploads.size) {
-    if (pendingUploads.isNotEmpty()) {
+    if (pendingUploads.size > prevPendingUploadsSize) {
       listState.scrollToItem(0)
       showNewMessagePill = false
       unreadSinceScrollUp = 0
     }
+    prevPendingUploadsSize = pendingUploads.size
   }
 
   LaunchedEffect(isNearBottom) {
@@ -1519,6 +1527,7 @@ fun ChatDetailScreen(
                       }
                     },
                     onShuffleMastiNext = { cat ->
+                      pendingScrollToUserSend = true
                       onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
                     },
                     onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
@@ -2105,6 +2114,7 @@ fun ChatDetailScreen(
                         draftField = TextFieldValue("")
                         replyTarget = null
                         onSaveDraft("")
+                        pendingScrollToUserSend = true
                         onSendText(payload, rId, rText, false)
                         detectBurstStyle(payload)?.let(triggerBurst)
                       },
@@ -2134,6 +2144,7 @@ fun ChatDetailScreen(
                       draftField = TextFieldValue("")
                       replyTarget = null
                       onSaveDraft("")
+                      pendingScrollToUserSend = true
                       onSendText(payload, rId, rText, true)
                     },
                     modifier = Modifier.testTag("send_silently_option")
@@ -3778,7 +3789,7 @@ private fun MessageBubble(
           if (message.isOutgoing && !message.isScheduledPending) {
             AnimatedContent(
               targetState = message.deliveryState,
-              transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+              transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(100))) using null },
               label = "delivery_state_morph"
             ) { state ->
               val (icon, tint, caption) = when {
@@ -3802,7 +3813,9 @@ private fun MessageBubble(
                 Text(
                   text = caption,
                   style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                  color = tint
+                  color = tint,
+                  maxLines = 1,
+                  softWrap = false
                 )
               }
             }

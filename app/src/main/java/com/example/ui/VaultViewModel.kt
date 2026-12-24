@@ -1001,16 +1001,13 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         byId[resolved.id] = resolved
       }
     }
-    val pendingOptIds = if (optimistic.isEmpty()) emptySet() else HashSet<String>(optimistic.size)
     for (msg in optimistic) {
       if (!byId.containsKey(msg.id)) {
         byId[msg.id] = msg
-        (pendingOptIds as MutableSet<String>).add(msg.id)
       }
     }
     return byId.values.sortedWith(
-      compareBy<ChatMessage> { it.id in pendingOptIds }
-        .thenBy { it.createdAt }
+      compareBy<ChatMessage> { it.createdAt }
         .thenBy { it.sequence }
         .thenBy { it.id }
     )
@@ -1097,10 +1094,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     draftJob?.cancel()
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return
-    val key = contactId.uppercase()
+    val key = contactId.trim().uppercase()
     val messageId = UUID.randomUUID().toString()
-    val sentAt = System.currentTimeMillis()
-    val preferredMode = getCachedContact(contactId)?.transportPreference ?: TransportMode.DIRECT_P2P
+    val tailTs = maxOf(
+      cachedMessages[key]?.lastOrNull()?.createdAt ?: 0L,
+      _optimisticTextMessages.value[key]?.lastOrNull()?.createdAt ?: 0L
+    )
+    // Monotonic timestamp guarantees optimistic -> Room -> Delivered never changes sort order or key
+    val sentAt = maxOf(System.currentTimeMillis(), tailTs + 1L)
+    val preferredMode = getCachedContact(key)?.transportPreference ?: TransportMode.DIRECT_P2P
     // Insert optimistic bubble synchronously on main thread at tap time — zero delay waiting for AES/Firebase
     val optimistic = ChatMessage(
       id = messageId,
