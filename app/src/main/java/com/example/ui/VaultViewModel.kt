@@ -200,6 +200,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _hasUnlockedRealSession = MutableStateFlow(!_lockGate.value.mustStartLocked)
   val hasUnlockedRealSession: StateFlow<Boolean> = _hasUnlockedRealSession.asStateFlow()
 
+  private val _hasSeenWelcomeGuide = MutableStateFlow(LockGatePrefs.hasSeenWelcomeGuide(application))
+  val hasSeenWelcomeGuide: StateFlow<Boolean> = _hasSeenWelcomeGuide.asStateFlow()
+
+  fun markWelcomeGuideSeen() {
+    if (!_hasSeenWelcomeGuide.value) {
+      LockGatePrefs.setHasSeenWelcomeGuide(getApplication(), true)
+      _hasSeenWelcomeGuide.value = true
+    }
+  }
+
   @Volatile
   private var isVerifyingPin: Boolean = false
 
@@ -1057,10 +1067,27 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun prunePersistedOptimistic(peerKey: String, dbMessages: List<ChatMessage>) {
+    val existingOpt = _optimisticTextMessages.value[peerKey] ?: return
+    if (existingOpt.isEmpty() || dbMessages.isEmpty()) return
+    val dbIds = dbMessages.asSequence().map { it.id }.toHashSet()
+    val remaining = existingOpt.filterNot { it.id in dbIds }
+    if (remaining.size != existingOpt.size) {
+      _optimisticTextMessages.value = if (remaining.isEmpty()) {
+        _optimisticTextMessages.value - peerKey
+      } else {
+        _optimisticTextMessages.value + (peerKey to remaining)
+      }
+    }
+  }
+
   fun observeMessages(contactId: String): Flow<List<ChatMessage>> {
     val key = contactId.trim().uppercase()
     return combine(
-      repository.observeMessages(key).onEach { prunePersistedLiveIncoming(key, it) },
+      repository.observeMessages(key).onEach {
+        prunePersistedLiveIncoming(key, it)
+        prunePersistedOptimistic(key, it)
+      },
       _liveIncomingByPeer,
       _optimisticTextMessages,
       myVaultId
@@ -1078,7 +1105,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> {
     val key = contactId.trim().uppercase()
     return combine(
-      repository.observeRecentMessages(key, limit).onEach { prunePersistedLiveIncoming(key, it) },
+      repository.observeRecentMessages(key, limit).onEach {
+        prunePersistedLiveIncoming(key, it)
+        prunePersistedOptimistic(key, it)
+      },
       _liveIncomingByPeer,
       _optimisticTextMessages,
       myVaultId
@@ -1165,14 +1195,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         preAssignedId = messageId,
         preAssignedCreatedAt = sentAt
       )
-      // Once persisted in Room, drop the optimistic copy (Room emits the exact same ID & timestamp in place)
-      val remaining = _optimisticTextMessages.value[key].orEmpty().filterNot { it.id == messageId }
-      _optimisticTextMessages.value = if (remaining.isEmpty()) {
-        _optimisticTextMessages.value - key
-      } else {
-        _optimisticTextMessages.value + (key to remaining)
-      }
+      // Only prune immediately on failure; on success let Room's Flow emit swap it atomically
+      // with zero 1–2 frame disappear/reappear gap.
       if (result.isFailure) {
+        val remaining = _optimisticTextMessages.value[key].orEmpty().filterNot { it.id == messageId }
+        _optimisticTextMessages.value = if (remaining.isEmpty()) {
+          _optimisticTextMessages.value - key
+        } else {
+          _optimisticTextMessages.value + (key to remaining)
+        }
         _toastEvents.tryEmit("Could not send message")
       } else {
         triggerImmediateInboxPoll()

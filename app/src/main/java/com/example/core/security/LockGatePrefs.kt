@@ -54,6 +54,7 @@ object LockGatePrefs {
   private const val KEY_THEME_PRESET_ID = "theme_preset_id"
   private const val KEY_BUBBLE_ACCENT_ID = "bubble_accent_id"
   private const val KEY_CANONICAL_VAULT_ID = "canonical_vault_id"
+  private const val KEY_HAS_SEEN_WELCOME_GUIDE = "has_seen_welcome_guide"
 
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -136,6 +137,13 @@ object LockGatePrefs {
     } else {
       prefs(context).edit().remove(KEY_CANONICAL_VAULT_ID).commit()
     }
+  }
+
+  fun hasSeenWelcomeGuide(context: Context): Boolean =
+    prefs(context).getBoolean(KEY_HAS_SEEN_WELCOME_GUIDE, false)
+
+  fun setHasSeenWelcomeGuide(context: Context, seen: Boolean) {
+    prefs(context).edit().putBoolean(KEY_HAS_SEEN_WELCOME_GUIDE, seen).apply()
   }
 
   fun syncAll(

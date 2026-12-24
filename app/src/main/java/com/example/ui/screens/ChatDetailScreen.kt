@@ -143,6 +143,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -488,7 +489,50 @@ fun ChatDetailScreen(
   var pendingStickerUri by remember { mutableStateOf<Uri?>(null) }
   var activeViewOnceMessage by remember { mutableStateOf<ChatMessage?>(null) }
   var activeMediaViewerMessage by remember { mutableStateOf<ChatMessage?>(null) }
-  val showLoadOlder = hasOlderMessages && messages.isNotEmpty()
+  var pendingScrollToUserSend by remember(chatKey) { mutableStateOf(false) }
+  // Captures (anchorRowKey, firstVisibleItemScrollOffset) before prepending older pages so the viewport stays frozen
+  var pendingScrollAnchor by remember(chatKey) { mutableStateOf<Pair<String, Int>?>(null) }
+
+  // Buffer non-urgent background emissions (ACKs, polls) while the user is actively scrolling/flinging
+  // so LazyColumn never freezes or swaps rows mid-gesture.
+  var displayedMessages by remember(chatKey) { mutableStateOf(messages) }
+  var pendingBufferedMessages by remember(chatKey) { mutableStateOf<List<ChatMessage>?>(null) }
+
+  LaunchedEffect(messages, pendingScrollToUserSend, pendingScrollAnchor) {
+    val isScrolling = listState.isScrollInProgress
+    val prevLast = displayedMessages.lastOrNull()
+    val nextLast = messages.lastOrNull()
+    val isUserSendAppend = nextLast != null &&
+      nextLast.isOutgoing &&
+      nextLast.id != prevLast?.id &&
+      nextLast.createdAt >= (prevLast?.createdAt ?: 0L)
+    val mustApplyImmediately = !isScrolling ||
+      displayedMessages.isEmpty() ||
+      pendingScrollToUserSend ||
+      pendingScrollAnchor != null ||
+      isUserSendAppend
+    if (mustApplyImmediately) {
+      pendingBufferedMessages = null
+      displayedMessages = messages
+    } else {
+      pendingBufferedMessages = messages
+    }
+  }
+
+  LaunchedEffect(listState, chatKey) {
+    snapshotFlow { listState.isScrollInProgress }
+      .collect { scrolling ->
+        if (!scrolling) {
+          val buffered = pendingBufferedMessages
+          if (buffered != null) {
+            pendingBufferedMessages = null
+            displayedMessages = buffered
+          }
+        }
+      }
+  }
+
+  val showLoadOlder = hasOlderMessages && displayedMessages.isNotEmpty()
 
   // In-chat encrypted search state (filtered strictly on Dispatchers.Default)
   var showSearchBar by remember { mutableStateOf(false) }
@@ -502,14 +546,14 @@ fun ChatDetailScreen(
   val lockSlideThresholdPx = with(density) { 64.dp.toPx() }
   var pendingMicDragHint by remember { mutableStateOf(false) }
 
-  val searchMatches by produceState<List<Int>>(initialValue = emptyList(), searchQuery, messages) {
+  val searchMatches by produceState<List<Int>>(initialValue = emptyList(), searchQuery, displayedMessages) {
     val q = searchQuery.trim()
     if (q.isEmpty()) {
       value = emptyList()
       searchMatchIndex = 0
     } else {
       val computed = withContext(Dispatchers.Default) {
-        messages.mapIndexedNotNull { idx, msg ->
+        displayedMessages.mapIndexedNotNull { idx, msg ->
           if (!msg.isDeleted && msg.type == MessageType.TEXT &&
             msg.decryptedBody.contains(q, ignoreCase = true)
           ) idx else null
@@ -520,12 +564,23 @@ fun ChatDetailScreen(
     }
   }
 
-  val activeSearchMessageId = remember(searchMatches, searchMatchIndex, messages) {
+  val activeSearchMessageId = remember(searchMatches, searchMatchIndex, displayedMessages) {
     val listIdx = searchMatches.getOrNull(searchMatchIndex) ?: return@remember null
-    messages.getOrNull(listIdx)?.id
+    displayedMessages.getOrNull(listIdx)?.id
   }
 
-  val reversedRows = remember(messages) { buildReversedChatRows(messages) }
+  // Seed initial rows synchronously on Frame 1 when cached messages exist (zero blank flash),
+  // then offload every subsequent rebuild off the Main thread onto Dispatchers.Default.
+  val initialRowsPair = remember(chatKey) { displayedMessages to buildReversedChatRows(displayedMessages) }
+  val rowsState by produceState(initialValue = initialRowsPair, key1 = displayedMessages) {
+    if (displayedMessages === value.first) return@produceState
+    val target = displayedMessages
+    val built = withContext(Dispatchers.Default) {
+      buildReversedChatRows(target)
+    }
+    value = target to built
+  }
+  val reversedRows = rowsState.second
   val msgIdToRowIndex = remember(reversedRows) {
     val map = HashMap<String, Int>(reversedRows.size)
     reversedRows.forEachIndexed { idx, row ->
@@ -535,9 +590,9 @@ fun ChatDetailScreen(
   }
   val reversedPendingUploads = remember(pendingUploads) { pendingUploads.asReversed() }
   val reversedIndexForMsg: (Int) -> Int = { msgIdx ->
-    val targetId = messages.getOrNull(msgIdx)?.id
+    val targetId = displayedMessages.getOrNull(msgIdx)?.id
     val rowIdx = if (targetId != null) msgIdToRowIndex[targetId] else null
-    ((rowIdx ?: (messages.lastIndex - msgIdx)) + pendingUploads.size).coerceAtLeast(0)
+    ((rowIdx ?: (displayedMessages.lastIndex - msgIdx)) + pendingUploads.size).coerceAtLeast(0)
   }
 
   val jumpToSearchMatch: (Int) -> Unit = { targetMatchPos ->
@@ -558,8 +613,19 @@ fun ChatDetailScreen(
     }
   }
 
-  LaunchedEffect(messages) {
-    val activeIds = messages.mapTo(mutableSetOf()) { it.id }
+  LaunchedEffect(displayedMessages) {
+    val hasActiveTarget = selectedMessageIds.isNotEmpty() ||
+      replyTarget != null ||
+      actionTarget != null ||
+      editingTarget != null ||
+      activeViewOnceMessage != null ||
+      activeMediaViewerMessage != null
+    if (!hasActiveTarget) return@LaunchedEffect
+
+    val snapshot = displayedMessages
+    val activeIds = withContext(Dispatchers.Default) {
+      snapshot.mapTo(mutableSetOf()) { it.id }
+    }
     if (selectedMessageIds.isNotEmpty()) {
       val pruned = selectedMessageIds.intersect(activeIds)
       if (pruned.size != selectedMessageIds.size) {
@@ -613,11 +679,11 @@ fun ChatDetailScreen(
     }
   }
 
-  val pinnedMessage by remember(messages) {
-    derivedStateOf { messages.lastOrNull { it.isPinned } }
+  val pinnedMessage by remember(displayedMessages) {
+    derivedStateOf { displayedMessages.lastOrNull { it.isPinned } }
   }
-  val starredMessages by remember(messages) {
-    derivedStateOf { messages.filter { it.isStarred } }
+  val starredMessages by remember(displayedMessages) {
+    derivedStateOf { displayedMessages.filter { it.isStarred } }
   }
 
   val isNearBottom by remember {
@@ -630,14 +696,11 @@ fun ChatDetailScreen(
       listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
     }
   }
-  var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(messages.size) }
-  var lastSeenNewestId by remember(chatKey) { mutableStateOf(messages.lastOrNull()?.id) }
+  var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(displayedMessages.size) }
+  var lastSeenNewestId by remember(chatKey) { mutableStateOf(displayedMessages.lastOrNull()?.id) }
   var showNewMessagePill by remember(chatKey) { mutableStateOf(false) }
   var unreadSinceScrollUp by remember(chatKey) { mutableIntStateOf(0) }
-  var pendingScrollToUserSend by remember(chatKey) { mutableStateOf(false) }
   var prevPendingUploadsSize by remember(chatKey) { mutableIntStateOf(pendingUploads.size) }
-  // Captures (anchorRowKey, firstVisibleItemScrollOffset) before prepending older pages so the viewport stays frozen
-  var pendingScrollAnchor by remember(chatKey) { mutableStateOf<Pair<String, Int>?>(null) }
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
 
@@ -662,15 +725,20 @@ fun ChatDetailScreen(
   }
 
   // Never include reversedRows in keys so status transitions (Sending -> Encrypted -> Delivered) never trigger scrolls
-  LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
-    val newest = messages.lastOrNull()
-    val delta = (messages.size - lastSeenMessageCount).coerceAtLeast(0)
+  LaunchedEffect(displayedMessages.size, displayedMessages.lastOrNull()?.id) {
+    val newest = displayedMessages.lastOrNull()
+    val delta = (displayedMessages.size - lastSeenMessageCount).coerceAtLeast(0)
     val anchor = pendingScrollAnchor
 
     if (anchor != null && delta > 0) {
       val (anchorKey, anchorOffset) = anchor
       if (anchorKey.isNotBlank()) {
-        val rowIdx = reversedRows.indexOfFirst { it.key == anchorKey }
+        val matchingRows = if (rowsState.first === displayedMessages) {
+          rowsState.second
+        } else {
+          withContext(Dispatchers.Default) { buildReversedChatRows(displayedMessages) }
+        }
+        val rowIdx = matchingRows.indexOfFirst { it.key == anchorKey }
         if (rowIdx >= 0) {
           listState.scrollToItem(
             index = (rowIdx + pendingUploads.size).coerceAtLeast(0),
@@ -679,14 +747,14 @@ fun ChatDetailScreen(
         }
       }
       pendingScrollAnchor = null
-      lastSeenMessageCount = messages.size
+      lastSeenMessageCount = displayedMessages.size
       lastSeenNewestId = newest?.id
       return@LaunchedEffect
     }
 
     val newestIsNew = newest != null && (
       lastSeenNewestId == null ||
-        (newest.id != lastSeenNewestId && messages.any { it.id == lastSeenNewestId })
+        (newest.id != lastSeenNewestId && displayedMessages.any { it.id == lastSeenNewestId })
       )
     val isPrependOnly = delta > 0 && !newestIsNew
     if (!isPrependOnly && newestIsNew) {
@@ -704,7 +772,7 @@ fun ChatDetailScreen(
         showNewMessagePill = true
       }
     }
-    lastSeenMessageCount = messages.size
+    lastSeenMessageCount = displayedMessages.size
     lastSeenNewestId = newest?.id
   }
 
@@ -790,8 +858,8 @@ fun ChatDetailScreen(
     if (granted) onToggleVoiceRecord(viewOnceArmed) else onShowToast(micDeniedMessage)
   }
 
-  val hasTimedMessages by remember(messages) {
-    derivedStateOf { messages.any { it.expiresAt != null } }
+  val hasTimedMessages by remember(displayedMessages) {
+    derivedStateOf { displayedMessages.any { it.expiresAt != null } }
   }
   val nowTick by produceState(initialValue = System.currentTimeMillis(), hasTimedMessages) {
     while (hasTimedMessages) {
@@ -842,7 +910,7 @@ fun ChatDetailScreen(
             )
             IconButton(
               onClick = {
-                val chosen = messages.filter { it.id in selectedMessageIds }
+                val chosen = displayedMessages.filter { it.id in selectedMessageIds }
                   .sortedBy { it.createdAt }
                   .joinToString("\n") { it.decryptedBody }
                 runCatching {
@@ -859,7 +927,7 @@ fun ChatDetailScreen(
             IconButton(
               onClick = {
                 val ids = selectedMessageIds.toList()
-                val allStarred = messages.filter { it.id in selectedMessageIds }.all { it.isStarred }
+                val allStarred = displayedMessages.filter { it.id in selectedMessageIds }.all { it.isStarred }
                 onBatchStarMessages(ids, !allStarred)
                 selectedMessageIds = emptySet()
               },
@@ -1401,7 +1469,7 @@ fun ChatDetailScreen(
           modifier = Modifier
             .fillMaxWidth()
             .clickable {
-              val idx = messages.indexOfFirst { it.id == pinned.id }
+              val idx = displayedMessages.indexOfFirst { it.id == pinned.id }
               if (idx >= 0) {
                 scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
               }
@@ -1433,7 +1501,7 @@ fun ChatDetailScreen(
 
       // Messages Area
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-        if (messages.isEmpty() && pendingUploads.isEmpty() && isLoadingMessages) {
+        if (displayedMessages.isEmpty() && pendingUploads.isEmpty() && isLoadingMessages) {
           Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -1533,7 +1601,7 @@ fun ChatDetailScreen(
                       triggerBurst(ParticleBurstStyle.HEARTS)
                     },
                     onQuoteTap = { targetId ->
-                      val idx = messages.indexOfFirst { it.id == targetId }
+                      val idx = displayedMessages.indexOfFirst { it.id == targetId }
                       if (idx >= 0) {
                         highlightedMessageId = targetId
                         scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
@@ -2425,7 +2493,7 @@ fun ChatDetailScreen(
 
   // Multi-select Batch Delete Dialog ("Delete for Me" always; "Delete for Everyone" only if all selected are outgoing)
   if (showBatchDeleteDialog && selectedMessageIds.isNotEmpty()) {
-    val selectedMessages = messages.filter { it.id in selectedMessageIds }
+    val selectedMessages = displayedMessages.filter { it.id in selectedMessageIds }
     val canDeleteAllForEveryone = selectedMessages.isNotEmpty() && selectedMessages.all { it.isOutgoing && !it.isDeleted }
     AlertDialog(
       onDismissRequest = { showBatchDeleteDialog = false },
@@ -2942,7 +3010,7 @@ fun ChatDetailScreen(
             candidates.forEach { target ->
               Surface(
                 onClick = {
-                  val toForward = messages.filter { it.id in selectedMessageIds }
+                  val toForward = displayedMessages.filter { it.id in selectedMessageIds }
                   showForwardDialog = false
                   selectedMessageIds = emptySet()
                   onForwardMessages(target.vaultId, target.alias, toForward)
@@ -3201,63 +3269,72 @@ private fun MessageBubble(
   }
 
   val isGradientLuxeOut = !message.isDeleted && message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE
-  val bg = when {
-    message.isDeleted -> palette.surface.copy(alpha = 0.45f)
-    !message.isOutgoing -> when (chatTheme.bubbleStyle) {
-      ChatBubbleStyle.BOLD_CARD -> Color(0xFF141C2B)
-      ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF13201C).copy(alpha = 0.94f)
-      ChatBubbleStyle.ORGANIC_CLOUD -> Color(0xFF182236).copy(alpha = 0.93f)
-      ChatBubbleStyle.RIBBON_TAG -> Color(0xFF1B192B).copy(alpha = 0.94f)
-      ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF121622)
-      ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.13f)
-      ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF161E31).copy(alpha = 0.94f)
-      ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF121824).copy(alpha = 0.88f)
-      ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F1E).copy(alpha = 0.95f)
+  val gradientBrush = remember(isGradientLuxeOut, chatTheme.bubbleAccentHex) {
+    if (isGradientLuxeOut) gradientLuxeBrush(chatTheme.bubbleAccentHex) else null
+  }
+  val bg = remember(message.isDeleted, message.isOutgoing, chatTheme.bubbleStyle, accentColor, palette.surface) {
+    when {
+      message.isDeleted -> palette.surface.copy(alpha = 0.45f)
+      !message.isOutgoing -> when (chatTheme.bubbleStyle) {
+        ChatBubbleStyle.BOLD_CARD -> Color(0xFF141C2B)
+        ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF13201C).copy(alpha = 0.94f)
+        ChatBubbleStyle.ORGANIC_CLOUD -> Color(0xFF182236).copy(alpha = 0.93f)
+        ChatBubbleStyle.RIBBON_TAG -> Color(0xFF1B192B).copy(alpha = 0.94f)
+        ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF121622)
+        ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.13f)
+        ChatBubbleStyle.GRADIENT_LUXE -> Color(0xFF161E31).copy(alpha = 0.94f)
+        ChatBubbleStyle.MINIMAL_PILL -> Color(0xFF121824).copy(alpha = 0.88f)
+        ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A0F1E).copy(alpha = 0.95f)
+      }
+      chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.34f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF211526).copy(alpha = 0.94f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.30f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.28f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF0E1420)
+      chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.22f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.Transparent
+      chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.26f)
+      chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A1020).copy(alpha = 0.96f)
+      else -> accentColor.copy(alpha = 0.28f)
     }
-    chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.34f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF211526).copy(alpha = 0.94f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.30f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.28f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color(0xFF0E1420)
-    chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> accentColor.copy(alpha = 0.22f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.Transparent
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.26f)
-    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF0A1020).copy(alpha = 0.96f)
-    else -> accentColor.copy(alpha = 0.28f)
   }
-  val border = when {
-    isSelected -> palette.accent
-    isHighlighted -> VaultAmber
-    message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.9f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFFF9A8D4).copy(alpha = 0.58f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.56f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> Color.White.copy(alpha = 0.32f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> accentColor.copy(alpha = 0.98f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.36f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.26f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.45f)
-    message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> accentColor
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> Color.White.copy(alpha = 0.28f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF86EFAC).copy(alpha = 0.45f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> Color.White.copy(alpha = 0.22f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.44f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color.White.copy(alpha = 0.85f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.30f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.18f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.White.copy(alpha = 0.16f)
-    !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF38BDF8).copy(alpha = 0.72f)
-    else -> Color.White.copy(alpha = 0.14f)
+  val border = remember(isSelected, isHighlighted, message.isDeleted, message.isOutgoing, chatTheme.bubbleStyle, accentColor, palette.accent, palette.glassBorder) {
+    when {
+      isSelected -> palette.accent
+      isHighlighted -> VaultAmber
+      message.isDeleted -> palette.glassBorder.copy(alpha = 0.4f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> accentColor.copy(alpha = 0.9f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFFF9A8D4).copy(alpha = 0.58f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> accentColor.copy(alpha = 0.56f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> Color.White.copy(alpha = 0.32f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> accentColor.copy(alpha = 0.98f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.36f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.26f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> accentColor.copy(alpha = 0.45f)
+      message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> accentColor
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> Color.White.copy(alpha = 0.28f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> Color(0xFF86EFAC).copy(alpha = 0.45f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> Color.White.copy(alpha = 0.22f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.RIBBON_TAG -> accentColor.copy(alpha = 0.44f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> Color.White.copy(alpha = 0.85f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GLASSMORPHIC -> Color.White.copy(alpha = 0.30f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.GRADIENT_LUXE -> Color.White.copy(alpha = 0.18f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> Color.White.copy(alpha = 0.16f)
+      !message.isOutgoing && chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> Color(0xFF38BDF8).copy(alpha = 0.72f)
+      else -> Color.White.copy(alpha = 0.14f)
+    }
   }
-  val borderWidth = when {
-    isSelected || isHighlighted -> 2.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> 2.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> 1.5.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> 1.6.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> 1.15.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> 1.1.dp
-    chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.75.dp
-    else -> 1.dp
+  val borderWidth = remember(isSelected, isHighlighted, chatTheme.bubbleStyle) {
+    when {
+      isSelected || isHighlighted -> 2.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH -> 2.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD -> 1.5.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.NEON_EDGE -> 1.6.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.FLORAL_ACCENT -> 1.15.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.ORGANIC_CLOUD -> 1.1.dp
+      chatTheme.bubbleStyle == ChatBubbleStyle.MINIMAL_PILL -> 0.75.dp
+      else -> 1.dp
+    }
   }
   val bubbleMetaColor = TextTertiary
   val bubbleShadow = if (
@@ -3328,7 +3405,7 @@ private fun MessageBubble(
           .then(if (bubbleShadow > 0.dp) Modifier.shadow(bubbleShadow, shape) else Modifier)
           .clip(shape)
           .then(
-            if (isGradientLuxeOut) Modifier.background(gradientLuxeBrush(chatTheme.bubbleAccentHex))
+            if (gradientBrush != null) Modifier.background(gradientBrush)
             else Modifier.background(bg)
           )
           .then(borderModifier)
@@ -3687,13 +3764,16 @@ private fun MessageBubble(
                 }
               }
             }
-            val isBoldCard = chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD
-            val isComicSketch = chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH
-            val msgTextStyle = MaterialTheme.typography.bodyLarge.copy(
-              lineHeight = 22.sp,
-              fontWeight = if (isBoldCard || isComicSketch) FontWeight.Medium else FontWeight.Normal,
-              fontSize = if (isBoldCard) 15.5.sp else 16.sp
-            )
+            val baseBodyLarge = MaterialTheme.typography.bodyLarge
+            val msgTextStyle = remember(baseBodyLarge, chatTheme.bubbleStyle) {
+              val isBoldCard = chatTheme.bubbleStyle == ChatBubbleStyle.BOLD_CARD
+              val isComicSketch = chatTheme.bubbleStyle == ChatBubbleStyle.COMIC_SKETCH
+              baseBodyLarge.copy(
+                lineHeight = 22.sp,
+                fontWeight = if (isBoldCard || isComicSketch) FontWeight.Medium else FontWeight.Normal,
+                fontSize = if (isBoldCard) 15.5.sp else 16.sp
+              )
+            }
             val msgTextColor = Color(0xFFFFFFFF)
             if (highlightedText != null) {
               Text(

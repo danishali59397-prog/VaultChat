@@ -56,6 +56,7 @@ import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.FloatingPillNavBar
 import com.example.ui.components.ObsidianBackdrop
 import com.example.ui.components.SafetyNumberDialog
+import com.example.ui.components.WelcomeGuideDialog
 import com.example.ui.screens.CalculatorLockScreen
 import com.example.ui.screens.ChatDetailScreen
 import com.example.ui.screens.ChatVaultPinDialog
@@ -162,6 +163,7 @@ fun VaultApp(
 
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
     val hasUnlockedRealSession by viewModel.hasUnlockedRealSession.collectAsStateWithLifecycle()
+    val hasSeenWelcomeGuide by viewModel.hasSeenWelcomeGuide.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
     val pendingNotificationChatId by viewModel.pendingNotificationChatId.collectAsStateWithLifecycle()
     val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
@@ -825,6 +827,12 @@ fun VaultApp(
         onLater = viewModel::dismissUpdateDialog,
         onUpdateNow = viewModel::startUpdateDownload,
         onInstallReady = viewModel::triggerReadyUpdateInstall
+      )
+    }
+
+    if (!effectiveLocked && !isDecoySession && !hasSeenWelcomeGuide) {
+      WelcomeGuideDialog(
+        onDismiss = viewModel::markWelcomeGuideSeen
       )
     }
   }

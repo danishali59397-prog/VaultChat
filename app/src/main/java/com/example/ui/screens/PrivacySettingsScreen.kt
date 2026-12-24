@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CloudOff
@@ -45,6 +46,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -166,6 +168,7 @@ fun PrivacySettingsScreen(
   var showStatusPrivacyDialog by remember { mutableStateOf(false) }
   var showWipeConfirmDialog by remember { mutableStateOf(false) }
   var showChatCustomizationDialog by remember { mutableStateOf(false) }
+  var activeInfoDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
   var pendingGlobalWallpaperUri by remember { mutableStateOf<Uri?>(null) }
   var turnUrlDraft by remember(settings.turnUrl) { mutableStateOf(settings.turnUrl) }
   var turnUserDraft by remember(settings.turnUsername) { mutableStateOf(settings.turnUsername) }
@@ -360,7 +363,13 @@ fun PrivacySettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
               Icon(Icons.Rounded.Calculate, contentDescription = null, tint = VaultEmerald, modifier = Modifier.size(20.dp))
               Spacer(modifier = Modifier.width(8.dp))
-              Text("App Disguise & Stealth Icons", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+              Text("App Disguise & Stealth Icons", style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+              InfoHintButton(
+                title = "App Disguise & Stealth Icons",
+                message = "Turns VaultChat's app icon and lock screen into a working Calculator, Clock, or Notes app so no one knows you use a private messenger.",
+                tag = "info_app_disguise",
+                onShow = { t, m -> activeInfoDialog = t to m }
+              )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -505,6 +514,9 @@ fun PrivacySettingsScreen(
               subtitle = if (settings.hasDecoyPin) "Armed — opens empty decoy session without deleting data" else "Optional separate code that shows an empty vault",
               tint = if (settings.hasDecoyPin) VaultAmber else TextSecondary,
               onClick = { showDecoyPinDialog = true },
+              onInfoClick = {
+                activeInfoDialog = "Decoy PIN (Fake PIN)" to "If you enter this separate PIN, VaultChat opens an empty fake chat screen without deleting any of your real chats."
+              },
               modifier = Modifier.testTag("decoy_pin_row")
             )
 
@@ -514,10 +526,16 @@ fun PrivacySettingsScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween
             ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                 Text("5-Tap Emergency Panic Wipe", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 Text("Tap lock screen header 5× fast to shred vault & rotate keys", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
               }
+              InfoHintButton(
+                title = "5-Tap Emergency Panic Wipe",
+                message = "When ON, tapping the lock screen title 5 times quickly erases all chats and media on this phone right away.",
+                tag = "info_panic_wipe",
+                onShow = { t, m -> activeInfoDialog = t to m }
+              )
               Switch(
                 checked = settings.panicWipeEnabled,
                 onCheckedChange = onTogglePanicWipeEnabled,
@@ -533,6 +551,9 @@ fun PrivacySettingsScreen(
               subtitle = if (settings.hasPanicCode) "Armed — wipes immediately when entered" else "Optional 4–8 digit emergency shred code",
               tint = if (settings.hasPanicCode) VaultCrimson else TextSecondary,
               onClick = { showPanicCodeDialog = true },
+              onInfoClick = {
+                activeInfoDialog = "Custom Panic Code" to "Typing this secret emergency code on your Calculator or Lock screen instantly deletes all local VaultChat data."
+              },
               modifier = Modifier.testTag("panic_code_row")
             )
 
@@ -542,7 +563,7 @@ fun PrivacySettingsScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween
             ) {
-              Row(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+              Row(modifier = Modifier.weight(1f).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
@@ -550,6 +571,12 @@ fun PrivacySettingsScreen(
                   Text("Hide app name, sender, and previews behind neutral text", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
                 }
               }
+              InfoHintButton(
+                title = "Stealth Disguise Notifications",
+                message = "When ON, new message alerts show a boring neutral message instead of sender names or chat text.",
+                tag = "info_stealth_notifications",
+                onShow = { t, m -> activeInfoDialog = t to m }
+              )
               Switch(
                 checked = settings.stealthNotification.enabled,
                 onCheckedChange = { enabled ->
@@ -673,7 +700,16 @@ fun PrivacySettingsScreen(
         Column(modifier = Modifier.padding(16.dp)) {
           Text(stringResource(R.string.settings_hardening_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
           Spacer(modifier = Modifier.height(12.dp))
-          HardeningRow(Icons.Rounded.PhonelinkLock, stringResource(R.string.settings_flag_secure_title), stringResource(R.string.settings_flag_secure_desc), "PAUSED", VaultAmber)
+          HardeningRow(
+            icon = Icons.Rounded.PhonelinkLock,
+            title = stringResource(R.string.settings_flag_secure_title),
+            subtitle = stringResource(R.string.settings_flag_secure_desc),
+            badge = "PAUSED",
+            badgeTint = VaultAmber,
+            onInfoClick = {
+              activeInfoDialog = "Screenshot Protection" to "Blocks screenshots and hides your chats in the recent-apps preview when active. Currently paused for easier testing."
+            }
+          )
           Spacer(modifier = Modifier.height(12.dp))
           HardeningRow(Icons.Rounded.CloudOff, stringResource(R.string.settings_backup_title), stringResource(R.string.settings_backup_desc), "LOCKED", VaultEmerald)
           Spacer(modifier = Modifier.height(12.dp))
@@ -691,7 +727,13 @@ fun PrivacySettingsScreen(
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Timer, contentDescription = null, tint = VaultAmber, modifier = Modifier.size(19.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(stringResource(R.string.settings_timers_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+            Text(stringResource(R.string.settings_timers_section), style = MaterialTheme.typography.titleMedium, color = TextPrimary, modifier = Modifier.weight(1f))
+            InfoHintButton(
+              title = "Disappearing Messages",
+              message = "Automatically deletes new messages after the time you pick so old chats do not stay on either phone.",
+              tag = "info_disappearing_messages",
+              onShow = { t, m -> activeInfoDialog = t to m }
+            )
           }
           Spacer(modifier = Modifier.height(4.dp))
           Text(stringResource(R.string.settings_timers_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
@@ -947,10 +989,16 @@ fun PrivacySettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
               Text("App Lock (PIN / Biometric)", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
               Text("Lock VaultChat on launch & when returning from background", style = MaterialTheme.typography.bodySmall, color = TextTertiary)
             }
+            InfoHintButton(
+              title = "App Lock",
+              message = "When ON, VaultChat asks for your PIN or fingerprint every time you open the app.",
+              tag = "info_app_lock",
+              onShow = { t, m -> activeInfoDialog = t to m }
+            )
             Switch(
               checked = settings.appLockEnabled,
               onCheckedChange = onToggleAppLock,
@@ -966,10 +1014,16 @@ fun PrivacySettingsScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween
             ) {
-              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+              Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
                 Text(stringResource(R.string.settings_auto_lock_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                 Text(stringResource(R.string.settings_auto_lock_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
               }
+              InfoHintButton(
+                title = "Auto-Lock in Background",
+                message = "When ON, the app locks automatically after you switch away or turn off your screen.",
+                tag = "info_auto_lock",
+                onShow = { t, m -> activeInfoDialog = t to m }
+              )
               Switch(
                 checked = settings.autoLockOnBackground,
                 onCheckedChange = onToggleAutoLock,
@@ -1027,7 +1081,7 @@ fun PrivacySettingsScreen(
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
             Row(
-              modifier = Modifier.weight(1f).padding(end = 12.dp),
+              modifier = Modifier.weight(1f).padding(end = 4.dp),
               verticalAlignment = Alignment.CenterVertically
             ) {
               Icon(
@@ -1054,6 +1108,12 @@ fun PrivacySettingsScreen(
                 )
               }
             }
+            InfoHintButton(
+              title = "Biometric Unlock",
+              message = "When ON, you can unlock VaultChat faster using your fingerprint or face instead of typing your PIN.",
+              tag = "info_biometric_unlock",
+              onShow = { t, m -> activeInfoDialog = t to m }
+            )
             Switch(
               checked = settings.biometricEnabled && canUseBiometrics,
               enabled = canUseBiometrics,
@@ -1070,7 +1130,7 @@ fun PrivacySettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
               Text(
                 text = "Shake-to-Panic Lock",
                 style = MaterialTheme.typography.titleSmall,
@@ -1082,6 +1142,12 @@ fun PrivacySettingsScreen(
                 color = TextTertiary
               )
             }
+            InfoHintButton(
+              title = "Shake to Close",
+              message = "When ON, shaking your phone quickly locks and closes VaultChat right away — even if someone walks up behind you.",
+              tag = "info_shake_lock",
+              onShow = { t, m -> activeInfoDialog = t to m }
+            )
             Switch(
               checked = settings.shakeToPanicEnabled,
               onCheckedChange = onToggleShakeToPanic,
@@ -1141,10 +1207,16 @@ fun PrivacySettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
           ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
               Text(stringResource(R.string.settings_silent_emoji_title), style = MaterialTheme.typography.titleSmall, color = TextPrimary)
               Text(stringResource(R.string.settings_silent_emoji_desc), style = MaterialTheme.typography.bodySmall, color = TextTertiary)
             }
+            InfoHintButton(
+              title = "Silent Sound Emojis",
+              message = "When ON, sound emojis play silently without making audio around you.",
+              tag = "info_silent_sound_emojis",
+              onShow = { t, m -> activeInfoDialog = t to m }
+            )
             Switch(
               checked = settings.silentSoundEmojis,
               onCheckedChange = onToggleSilentSoundEmojis,
@@ -1161,7 +1233,10 @@ fun PrivacySettingsScreen(
             "${settings.statusPrivacyMode.label} · Per-status AES-256-GCM · 24h TTL",
             VaultEmerald,
             { showStatusPrivacyDialog = true },
-            Modifier.testTag("status_privacy_row")
+            Modifier.testTag("status_privacy_row"),
+            onInfoClick = {
+              activeInfoDialog = "Status Privacy" to "Controls which friends are allowed to see your encrypted 24-hour status updates."
+            }
           )
           Spacer(modifier = Modifier.height(6.dp))
           SettingsActionRow(
@@ -1170,7 +1245,10 @@ fun PrivacySettingsScreen(
             if (settings.hasChatVaultPin) "Armed · long-press VaultChat header to enter" else "Set separate PIN for hidden chats",
             palette.accent,
             { showChatVaultPinDialog = true },
-            Modifier.testTag("chat_vault_pin_row")
+            Modifier.testTag("chat_vault_pin_row"),
+            onInfoClick = {
+              activeInfoDialog = "Chat Vault PIN" to "Sets a separate PIN to unlock chats you have hidden. Long-press the VaultChat title to open them."
+            }
           )
           Spacer(modifier = Modifier.height(6.dp))
           SettingsActionRow(
@@ -1188,7 +1266,10 @@ fun PrivacySettingsScreen(
             if (settings.hasDuressPin) stringResource(R.string.settings_duress_set) else stringResource(R.string.settings_duress_unset),
             if (settings.hasDuressPin) VaultAmber else TextSecondary,
             { showDuressPinDialog = true },
-            Modifier.testTag("duress_pin_row")
+            Modifier.testTag("duress_pin_row"),
+            onInfoClick = {
+              activeInfoDialog = "Duress PIN" to "A special emergency PIN that permanently wipes your local chats if you are forced to unlock the app."
+            }
           )
           Spacer(modifier = Modifier.height(6.dp))
           SettingsActionRow(
@@ -1423,10 +1504,66 @@ fun PrivacySettingsScreen(
       }
     )
   }
+  activeInfoDialog?.let { (infoTitle, infoMessage) ->
+    AlertDialog(
+      onDismissRequest = { activeInfoDialog = null },
+      containerColor = palette.surfaceElevated,
+      icon = {
+        Icon(
+          imageVector = Icons.Outlined.Info,
+          contentDescription = null,
+          tint = palette.accent
+        )
+      },
+      title = { Text(infoTitle, color = TextPrimary) },
+      text = {
+        Text(
+          text = infoMessage,
+          style = MaterialTheme.typography.bodyMedium,
+          color = TextSecondary
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = { activeInfoDialog = null },
+          modifier = Modifier.testTag("info_dialog_got_it_button")
+        ) {
+          Text("Got it", color = palette.accent)
+        }
+      }
+    )
+  }
 }
 
 @Composable
-private fun HardeningRow(icon: ImageVector, title: String, subtitle: String, badge: String, badgeTint: Color) {
+private fun InfoHintButton(
+  title: String,
+  message: String,
+  tag: String,
+  onShow: (String, String) -> Unit
+) {
+  IconButton(
+    onClick = { onShow(title, message) },
+    modifier = Modifier.testTag(tag)
+  ) {
+    Icon(
+      imageVector = Icons.Outlined.Info,
+      contentDescription = "About $title",
+      tint = TextTertiary,
+      modifier = Modifier.size(18.dp)
+    )
+  }
+}
+
+@Composable
+private fun HardeningRow(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  badge: String,
+  badgeTint: Color,
+  onInfoClick: (() -> Unit)? = null
+) {
   Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
     Icon(icon, contentDescription = null, tint = badgeTint, modifier = Modifier.size(20.dp))
     Spacer(modifier = Modifier.width(12.dp))
@@ -1434,7 +1571,21 @@ private fun HardeningRow(icon: ImageVector, title: String, subtitle: String, bad
       Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
       Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
     }
-    Spacer(modifier = Modifier.width(8.dp))
+    if (onInfoClick != null) {
+      IconButton(
+        onClick = onInfoClick,
+        modifier = Modifier.testTag("info_${title.lowercase().replace(' ', '_')}")
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Info,
+          contentDescription = "About $title",
+          tint = TextTertiary,
+          modifier = Modifier.size(18.dp)
+        )
+      }
+    } else {
+      Spacer(modifier = Modifier.width(8.dp))
+    }
     VaultBadge(label = badge, tint = badgeTint)
   }
 }
@@ -1475,7 +1626,8 @@ private fun SettingsActionRow(
   subtitle: String,
   tint: Color,
   onClick: () -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  onInfoClick: (() -> Unit)? = null
 ) {
   val palette = VaultTheme.palette
   Surface(
@@ -1484,12 +1636,30 @@ private fun SettingsActionRow(
     color = palette.voidBg.copy(alpha = 0.35f),
     border = BorderStroke(0.75.dp, palette.glassBorder)
   ) {
-    Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+      modifier = Modifier.padding(
+        start = 12.dp,
+        end = if (onInfoClick != null) 4.dp else 12.dp,
+        top = 12.dp,
+        bottom = 12.dp
+      ),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
       Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
       Spacer(modifier = Modifier.width(12.dp))
       Column(modifier = Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = TextPrimary)
         Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextTertiary)
+      }
+      if (onInfoClick != null) {
+        IconButton(onClick = onInfoClick) {
+          Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = "About $title",
+            tint = TextTertiary,
+            modifier = Modifier.size(18.dp)
+          )
+        }
       }
     }
   }

@@ -69,16 +69,16 @@ interface VaultDao {
   suspend fun deleteContact(vaultId: String)
 
   // Messages (windowed pagination keeps memory tiny on <4GB RAM phones)
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC LIMIT :limit")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC, id DESC LIMIT :limit")
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<MessageEntity>>
 
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC LIMIT :limit")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC, id DESC LIMIT :limit")
   suspend fun getRecentMessagesSnapshot(contactId: String, limit: Int): List<MessageEntity>
 
   @Query("SELECT COUNT(*) FROM messages WHERE contactId = :contactId")
   fun observeMessageCount(contactId: String): Flow<Int>
 
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt ASC")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt ASC, id ASC")
   fun observeMessages(contactId: String): Flow<List<MessageEntity>>
 
   @Query("SELECT * FROM messages ORDER BY createdAt DESC")
