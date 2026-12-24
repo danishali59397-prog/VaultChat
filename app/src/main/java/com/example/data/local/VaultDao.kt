@@ -132,6 +132,12 @@ interface VaultDao {
   @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id AND deliveryState NOT IN ('P2P_DELIVERED', 'RELAYED_PURGED', 'READ_LOCAL')")
   suspend fun promoteDeliveryStateIfNotDelivered(id: String, deliveryState: String)
 
+  @Query("UPDATE messages SET isQueuedOffline = 1, deliveryState = 'QUEUED_OFFLINE' WHERE id = :id AND deliveryState NOT IN ('P2P_DELIVERED', 'RELAYED_PURGED', 'READ_LOCAL')")
+  suspend fun markQueuedIfNotDelivered(id: String)
+
+  @Query("SELECT * FROM messages WHERE isOutgoing = 1 AND isDeleted = 0 AND isScheduledPending = 0 AND isQueuedOffline = 0 AND deliveryState = 'SEALED_LOCAL' AND createdAt >= :sinceMs ORDER BY createdAt ASC LIMIT :limit")
+  suspend fun getRecentSealedLocalOutgoing(sinceMs: Long, limit: Int = 20): List<MessageEntity>
+
   @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = :deliveryState WHERE id = :id AND isOutgoing = 1 AND deliveryState != 'READ_LOCAL'")
   suspend fun markDeliveredIfOutgoing(id: String, deliveryState: String)
 

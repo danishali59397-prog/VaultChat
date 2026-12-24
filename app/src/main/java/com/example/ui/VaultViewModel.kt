@@ -78,9 +78,7 @@ import kotlinx.coroutines.flow.stateIn
 import java.util.UUID
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 data class VoicePreviewState(
   val contactId: String,
@@ -196,6 +194,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _isLocked = MutableStateFlow(_lockGate.value.mustStartLocked)
   val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+  // Tracks whether the user has unlocked the real vault at least once in this process so NavHost
+  // stays mounted behind the opaque lock overlay across app switches (zero teardown/black flash).
+  private val _hasUnlockedRealSession = MutableStateFlow(!_lockGate.value.mustStartLocked)
+  val hasUnlockedRealSession: StateFlow<Boolean> = _hasUnlockedRealSession.asStateFlow()
+
+  @Volatile
+  private var isVerifyingPin: Boolean = false
 
   private val _lockState = MutableStateFlow<LockUiState>(
     when {
@@ -347,6 +353,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       if (_lockState.value is LockUiState.Initializing) {
         if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled && resolvedModeId == AppDisguiseMode.VAULTCHAT.id) {
           transportHub.isVaultLocked = false
+          _hasUnlockedRealSession.value = true
           _isLocked.value = false
           _lockState.value = LockUiState.Unlocked
           prewarmActiveChats()
@@ -719,6 +726,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       transportHub.isDecoySession = false
       transportHub.isVaultLocked = false
       _isDecoySession.value = false
+      _hasUnlockedRealSession.value = true
       _lockState.value = LockUiState.Unlocked
       _isLocked.value = false
       prewarmActiveChats()
@@ -727,8 +735,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   /**
    * Flips isLocked=true synchronously on the calling (main) thread FIRST so the very next
-   * frame covers every screen instantly with zero delay. All heavy teardown (audio stop,
-   * cache eviction, temp file shredding) executes asynchronously behind the lock screen.
+   * frame covers every screen instantly with zero delay. Keeps the NavHost & in-memory chat
+   * snapshot intact behind the opaque lock overlay so unlock/resume is 1-frame instant without
+   * flashing an empty screen or recreating the navigation graph. Sensitive caches are still
+   * completely shredded on Decoy unlock and Panic/Duress wipe.
    */
   fun lockVaultNow() {
     val gate = _lockGate.value
@@ -744,13 +754,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     _isRecordingPaused.value = false
     _playingMessageId.value = null
     _playbackProgress.value = 0f
-    // Clear decrypted in-memory caches immediately on lock so plaintext never lingers in RAM
     prewarmJob?.cancel()
     prewarmJob = null
-    cachedContacts.clear()
-    cachedMessages.clear()
-    cachedChatThemes.clear()
-    _liveIncomingByPeer.value = emptyMap()
 
     // 2. Async non-blocking teardown behind the already-visible Calculator / Lock screen
     viewModelScope.launch(Dispatchers.IO) {
@@ -776,12 +781,19 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
           if (current.firstPin == null) {
             _lockState.value = LockUiState.SetupPin(entered = "", firstPin = updated, error = null)
           } else if (current.firstPin == updated) {
-            viewModelScope.launch {
-              repository.setVaultPin(updated)
-              LockGatePrefs.setHasVaultPin(getApplication(), true)
-              _lockGate.value = _lockGate.value.copy(hasVaultPin = true)
-              _lockState.value = LockUiState.Unlocked
-              _isLocked.value = false
+            if (isVerifyingPin) return
+            isVerifyingPin = true
+            viewModelScope.launch(Dispatchers.Default) {
+              try {
+                repository.setVaultPin(updated)
+                LockGatePrefs.setHasVaultPin(getApplication(), true)
+                _lockGate.value = _lockGate.value.copy(hasVaultPin = true)
+                _hasUnlockedRealSession.value = true
+                _lockState.value = LockUiState.Unlocked
+                _isLocked.value = false
+              } finally {
+                isVerifyingPin = false
+              }
             }
           } else {
             _lockState.value = LockUiState.SetupPin(
@@ -793,35 +805,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         }
       }
       is LockUiState.Locked -> {
-        if (current.entered.length >= 4) return
+        if (current.entered.length >= 4 || isVerifyingPin) return
         val updated = current.entered + digit
         if (updated.length < 4) {
           _lockState.value = current.copy(entered = updated, error = null)
         } else {
-          viewModelScope.launch {
-            when (repository.checkPin(updated)) {
-              PinCheckResult.UNLOCKED -> {
-                _isDecoySession.value = false
-                _lockState.value = LockUiState.Unlocked
-                _isLocked.value = false
-                prewarmActiveChats()
+          isVerifyingPin = true
+          viewModelScope.launch(Dispatchers.Default) {
+            try {
+              when (repository.checkPin(updated)) {
+                PinCheckResult.UNLOCKED -> {
+                  backgroundedAtMs = 0L
+                  _isDecoySession.value = false
+                  _hasUnlockedRealSession.value = true
+                  _lockState.value = LockUiState.Unlocked
+                  _isLocked.value = false
+                  prewarmActiveChats()
+                }
+                PinCheckResult.DECOY_UNLOCK -> {
+                  cachedContacts.clear()
+                  cachedMessages.clear()
+                  cachedChatThemes.clear()
+                  _liveIncomingByPeer.value = emptyMap()
+                  _hasUnlockedRealSession.value = false
+                  _isDecoySession.value = true
+                  _lockState.value = LockUiState.Unlocked
+                  _isLocked.value = false
+                }
+                PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
+                  performEmergencyWipeInternal(isDuressTrigger = true)
+                }
+                PinCheckResult.INVALID -> {
+                  val attempts = current.failedAttempts + 1
+                  _lockState.value = LockUiState.Locked(
+                    entered = "",
+                    failedAttempts = attempts,
+                    error = "Incorrect PIN"
+                  )
+                }
               }
-              PinCheckResult.DECOY_UNLOCK -> {
-                _isDecoySession.value = true
-                _lockState.value = LockUiState.Unlocked
-                _isLocked.value = false
-              }
-              PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
-                performEmergencyWipeInternal(isDuressTrigger = true)
-              }
-              PinCheckResult.INVALID -> {
-                val attempts = current.failedAttempts + 1
-                _lockState.value = LockUiState.Locked(
-                  entered = "",
-                  failedAttempts = attempts,
-                  error = "Incorrect PIN"
-                )
-              }
+            } finally {
+              isVerifyingPin = false
             }
           }
         }
@@ -839,26 +863,39 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       onNotSecret()
       return
     }
-    viewModelScope.launch {
-      when (repository.checkPin(rawDigits)) {
-        PinCheckResult.UNLOCKED -> {
-          onMatched()
-          _isDecoySession.value = false
-          _lockState.value = LockUiState.Unlocked
-          _isLocked.value = false
-          prewarmActiveChats()
+    if (isVerifyingPin) return
+    isVerifyingPin = true
+    viewModelScope.launch(Dispatchers.Default) {
+      try {
+        when (repository.checkPin(rawDigits)) {
+          PinCheckResult.UNLOCKED -> {
+            withContext(Dispatchers.Main.immediate) { onMatched() }
+            backgroundedAtMs = 0L
+            _isDecoySession.value = false
+            _hasUnlockedRealSession.value = true
+            _lockState.value = LockUiState.Unlocked
+            _isLocked.value = false
+            prewarmActiveChats()
+          }
+          PinCheckResult.DECOY_UNLOCK -> {
+            withContext(Dispatchers.Main.immediate) { onMatched() }
+            cachedContacts.clear()
+            cachedMessages.clear()
+            cachedChatThemes.clear()
+            _liveIncomingByPeer.value = emptyMap()
+            _hasUnlockedRealSession.value = false
+            _isDecoySession.value = true
+            _lockState.value = LockUiState.Unlocked
+            _isLocked.value = false
+          }
+          PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
+            withContext(Dispatchers.Main.immediate) { onMatched() }
+            performEmergencyWipeInternal(isDuressTrigger = true)
+          }
+          PinCheckResult.INVALID -> withContext(Dispatchers.Main.immediate) { onNotSecret() }
         }
-        PinCheckResult.DECOY_UNLOCK -> {
-          onMatched()
-          _isDecoySession.value = true
-          _lockState.value = LockUiState.Unlocked
-          _isLocked.value = false
-        }
-        PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
-          onMatched()
-          performEmergencyWipeInternal(isDuressTrigger = true)
-        }
-        PinCheckResult.INVALID -> onNotSecret()
+      } finally {
+        isVerifyingPin = false
       }
     }
   }
@@ -890,12 +927,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     repository.executePanicWipe(isDuressTrigger = isDuressTrigger)
     _wipeUnlockedSignal.tryEmit(Unit)
     if (isDuressTrigger) {
+      _hasUnlockedRealSession.value = true
       _lockState.value = LockUiState.Unlocked
       _isLocked.value = false
     } else if (settings.value.hasVaultPin) {
+      _hasUnlockedRealSession.value = false
       _lockState.value = LockUiState.Locked()
       _isLocked.value = true
     } else {
+      _hasUnlockedRealSession.value = false
       _lockState.value = LockUiState.SetupPin()
       _isLocked.value = true
     }
@@ -949,24 +989,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /**
-   * Synchronously preloads up to [limit] latest messages from Room when entering a chat with a
-   * cold cache so Frame 1 never flashes an empty E2EE banner when local history exists.
+   * Non-blocking Frame-1 cache lookup so Compose never blocks the main thread on Room/crypto.
+   * When the cache is cold, Room's async Flow populates the thread on Dispatchers.IO while
+   * ChatDetailScreen avoids flashing the empty E2EE banner.
    */
   fun preloadMessagesSync(contactId: String, limit: Int = 40): List<ChatMessage> {
     val key = contactId.trim().uppercase()
-    if (key.isBlank() || _isLocked.value || _isDecoySession.value) return emptyList()
-    cachedMessages[key]?.takeIf { it.isNotEmpty() }?.let { return it }
-    val loaded = runCatching {
-      runBlocking(Dispatchers.IO) {
-        withTimeoutOrNull(450L) {
-          repository.getRecentMessagesSnapshot(key, limit)
-        }
-      }
-    }.getOrNull().orEmpty()
-    if (loaded.isNotEmpty()) {
-      cachedMessages[key] = loaded
-    }
-    return loaded
+    if (key.isBlank() || _isDecoySession.value) return emptyList()
+    return cachedMessages[key].orEmpty()
   }
 
   fun observeContact(vaultId: String): Flow<VaultContact?> {

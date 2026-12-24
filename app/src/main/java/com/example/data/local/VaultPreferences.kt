@@ -21,11 +21,13 @@ import com.example.domain.model.TransportMode
 import com.example.domain.model.VoluntaryMoodVibe
 import com.example.ui.theme.BubbleAccentPreset
 import com.example.ui.theme.VaultThemePreset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private val Context.vaultDataStore by preferencesDataStore(name = "vaultchat_prefs")
 
@@ -387,32 +389,32 @@ class VaultPreferences(
     context.vaultDataStore.edit { it[Keys.STEALTH_NOTIF_ENC] = enc }
   }
 
-  suspend fun checkPin(inputPin: String): PinCheckResult {
+  suspend fun checkPin(inputPin: String): PinCheckResult = withContext(Dispatchers.Default) {
     val prefs = context.vaultDataStore.data.first()
     val panicEnabled = prefs[Keys.PANIC_WIPE_ENABLED] ?: false
     if (panicEnabled) {
       val panicSalt = prefs[Keys.PANIC_SALT].orEmpty()
       val panicHash = prefs[Keys.PANIC_HASH].orEmpty()
       if (panicHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, panicSalt, panicHash)) {
-        return PinCheckResult.PANIC_WIPE
+        return@withContext PinCheckResult.PANIC_WIPE
       }
     }
     val duressSalt = prefs[Keys.DURESS_SALT].orEmpty()
     val duressHash = prefs[Keys.DURESS_HASH].orEmpty()
     if (duressHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, duressSalt, duressHash)) {
-      return PinCheckResult.DURESS_WIPE
+      return@withContext PinCheckResult.DURESS_WIPE
     }
     val decoySalt = prefs[Keys.DECOY_SALT].orEmpty()
     val decoyHash = prefs[Keys.DECOY_HASH].orEmpty()
     if (decoyHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, decoySalt, decoyHash)) {
-      return PinCheckResult.DECOY_UNLOCK
+      return@withContext PinCheckResult.DECOY_UNLOCK
     }
     val pinSalt = prefs[Keys.PIN_SALT].orEmpty()
     val pinHash = prefs[Keys.PIN_HASH].orEmpty()
     if (pinHash.isNotBlank() && cryptoEngine.verifyPin(inputPin, pinSalt, pinHash)) {
-      return PinCheckResult.UNLOCKED
+      return@withContext PinCheckResult.UNLOCKED
     }
-    return PinCheckResult.INVALID
+    PinCheckResult.INVALID
   }
 
   suspend fun setDefaultTimer(timer: AutoDestructTimer) {

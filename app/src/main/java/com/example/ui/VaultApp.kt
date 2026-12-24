@@ -6,14 +6,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -27,10 +30,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -62,6 +69,7 @@ import com.example.ui.screens.NotepadDisguiseScreen
 import com.example.ui.screens.PersonalVaultScreen
 import com.example.ui.screens.PrivacySettingsScreen
 import com.example.ui.screens.StorageDataScreen
+import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.VaultChatTheme
 import com.example.ui.theme.VaultTheme
@@ -153,6 +161,7 @@ fun VaultApp(
     }
 
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
+    val hasUnlockedRealSession by viewModel.hasUnlockedRealSession.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
     val pendingNotificationChatId by viewModel.pendingNotificationChatId.collectAsStateWithLifecycle()
     val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
@@ -186,52 +195,19 @@ fun VaultApp(
         AppDisguiseMode.VAULTCHAT
     }
     val panicArmed = lockGate.panicWipeEnabled || settings.panicWipeEnabled
+    val keepAppMounted = !effectiveLocked || (hasUnlockedRealSession && !isDecoySession)
 
-    // Hard top-level switch above Scaffold/NavHost/bottom bar with ZERO fade/crossfade/slide.
+    // Keep NavHost mounted behind an opaque lock overlay after the first real unlock so
+    // switching apps and unlocking is instant (1 frame, zero black teardown/recreation).
+    // Cold start remains strictly fail-closed because hasUnlockedRealSession starts false.
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
-      if (effectiveLocked) {
-        when (activeDisguiseMode) {
-          AppDisguiseMode.CALCULATOR -> CalculatorLockScreen(
-            panicWipeEnabled = panicArmed,
-            onSubmitSecretCode = { digits, onNotSecret ->
-              viewModel.submitCalculatorSecretCode(digits, onNotSecret = onNotSecret)
-            },
-            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-          )
-
-          AppDisguiseMode.CLOCK -> ClockDisguiseScreen(
-            panicWipeEnabled = panicArmed,
-            biometricEnabled = lockGate.biometricEnabled || settings.biometricEnabled,
-            canUseBiometrics = canUseBiometrics,
-            onRequestBiometricUnlock = onRequestBiometricUnlock,
-            onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
-            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-          )
-
-          AppDisguiseMode.NOTES -> NotepadDisguiseScreen(
-            panicWipeEnabled = panicArmed,
-            onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
-            onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-          )
-
-          AppDisguiseMode.VAULTCHAT -> if (lockState is LockUiState.Initializing) {
-            Box(modifier = Modifier.fillMaxSize())
-          } else {
-            LockScreen(
-              state = lockState,
-              vaultId = settings.vaultId,
-              hasDuressPin = settings.hasDuressPin,
-              panicWipeEnabled = panicArmed,
-              biometricEnabled = settings.biometricEnabled,
-              canUseBiometrics = canUseBiometrics,
-              onRequestBiometricUnlock = onRequestBiometricUnlock,
-              onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader,
-              onDigit = viewModel::onPinDigit,
-              onBackspace = viewModel::onPinBackspace
-            )
-          }
-        }
-      } else {
+      Box(modifier = Modifier.fillMaxSize()) {
+        if (keepAppMounted) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .then(if (effectiveLocked) Modifier.clearAndSetSemantics {} else Modifier)
+          ) {
           val backStackEntry by navController.currentBackStackEntryAsState()
           val currentRoute = backStackEntry?.destination?.route
           val showBottomBar = currentRoute == VaultRoutes.HOME || currentRoute == null
@@ -515,7 +491,7 @@ fun VaultApp(
                   val contact = emittedContact ?: initialContact
                   var messageLimit by remember(contactId) { mutableIntStateOf(60) }
                   val initialMessages = remember(contactId) {
-                    if (isDecoySession) emptyList() else viewModel.preloadMessagesSync(contactId, 40)
+                    if (isDecoySession) emptyList() else viewModel.getCachedMessages(contactId)
                   }
                   val messagesFlow = remember(contactId, messageLimit) {
                     viewModel.observeRecentMessages(contactId, messageLimit)
@@ -532,6 +508,7 @@ fun VaultApp(
                     emittedMessages != null && (emittedMessages!!.isNotEmpty() || retainedMessages.isEmpty()) -> emittedMessages!!
                     else -> retainedMessages
                   }
+                  val isLoadingMessages = !isDecoySession && emittedMessages == null && retainedMessages.isEmpty()
                   val pendingUploadsMap by viewModel.pendingMediaUploads.collectAsStateWithLifecycle()
                   val pendingUploads = pendingUploadsMap[contactId].orEmpty()
                   val totalCountFlow = remember(contactId) { viewModel.observeMessageCount(contactId) }
@@ -545,11 +522,11 @@ fun VaultApp(
                   val shownPendingUploads = if (isDecoySession) emptyList() else pendingUploads
                   val shownTotalCount = if (isDecoySession) 0 else totalCount
 
-                  LaunchedEffect(contactId, shownChatMessages.size, isDecoySession) {
-                    if (!isDecoySession) viewModel.markThreadReadLocally(contactId)
+                  LaunchedEffect(contactId, shownChatMessages.size, isDecoySession, effectiveLocked) {
+                    if (!isDecoySession && !effectiveLocked) viewModel.markThreadReadLocally(contactId)
                   }
-                  androidx.compose.runtime.DisposableEffect(contactId, isDecoySession) {
-                    viewModel.setActiveChatPeer(if (isDecoySession) null else contactId)
+                  androidx.compose.runtime.DisposableEffect(contactId, isDecoySession, effectiveLocked) {
+                    viewModel.setActiveChatPeer(if (isDecoySession || effectiveLocked) null else contactId)
                     onDispose {
                       viewModel.setActiveChatPeer(null)
                     }
@@ -560,6 +537,7 @@ fun VaultApp(
                     fallbackPeerId = if (isDecoySession) "" else contactId,
                     allContacts = shownContacts,
                     messages = shownChatMessages,
+                    isLoadingMessages = isLoadingMessages,
                     pendingUploads = shownPendingUploads,
                     hasOlderMessages = !isDecoySession &&
                       shownChatMessages.isNotEmpty() &&
@@ -733,8 +711,72 @@ fun VaultApp(
               }
             }
           }
+          }
+        }
+
+        if (effectiveLocked) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(ObsidianVoid)
+              .pointerInput(Unit) {}
+          ) {
+            ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
+              when (activeDisguiseMode) {
+                AppDisguiseMode.CALCULATOR -> CalculatorLockScreen(
+                  panicWipeEnabled = panicArmed,
+                  onSubmitSecretCode = { digits, onNotSecret ->
+                    viewModel.submitCalculatorSecretCode(digits, onNotSecret = onNotSecret)
+                  },
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.CLOCK -> ClockDisguiseScreen(
+                  panicWipeEnabled = panicArmed,
+                  biometricEnabled = lockGate.biometricEnabled || settings.biometricEnabled,
+                  canUseBiometrics = canUseBiometrics,
+                  onRequestBiometricUnlock = onRequestBiometricUnlock,
+                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.NOTES -> NotepadDisguiseScreen(
+                  panicWipeEnabled = panicArmed,
+                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.VAULTCHAT -> if (lockState is LockUiState.Initializing) {
+                  Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    CircularProgressIndicator(
+                      color = palette.accent,
+                      strokeWidth = 2.dp,
+                      modifier = Modifier.size(28.dp)
+                    )
+                  }
+                } else {
+                  LockScreen(
+                    state = lockState,
+                    vaultId = settings.vaultId,
+                    hasDuressPin = settings.hasDuressPin,
+                    panicWipeEnabled = panicArmed,
+                    biometricEnabled = settings.biometricEnabled,
+                    canUseBiometrics = canUseBiometrics,
+                    onRequestBiometricUnlock = onRequestBiometricUnlock,
+                    onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader,
+                    onDigit = viewModel::onPinDigit,
+                    onBackspace = viewModel::onPinBackspace
+                  )
+                }
+              }
+            }
+          }
         }
       }
+    }
 
     val verifiedPeer: VaultContact? = if (!effectiveLocked) {
       safetyNumberPeerId?.let { id -> contacts.firstOrNull { it.vaultId == id } }

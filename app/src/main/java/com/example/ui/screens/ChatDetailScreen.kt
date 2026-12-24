@@ -350,6 +350,7 @@ fun ChatDetailScreen(
   fallbackPeerId: String = "",
   allContacts: List<VaultContact> = emptyList(),
   messages: List<ChatMessage>,
+  isLoadingMessages: Boolean = false,
   pendingUploads: List<PendingMediaUpload> = emptyList(),
   hasOlderMessages: Boolean,
   chatTheme: ChatThemeConfig,
@@ -1432,6 +1433,18 @@ fun ChatDetailScreen(
 
       // Messages Area
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        if (messages.isEmpty() && pendingUploads.isEmpty() && isLoadingMessages) {
+          Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+          ) {
+            CircularProgressIndicator(
+              color = palette.accent,
+              strokeWidth = 2.dp,
+              modifier = Modifier.size(24.dp)
+            )
+          }
+        } else {
         val pendingAccentColor = remember(chatTheme.bubbleAccentHex) { Color(chatTheme.bubbleAccentHex) }
         val pendingCorner = remember(chatTheme.bubbleStyle) { chatTheme.bubbleStyle.cornerDp.dp }
         LazyColumn(
@@ -1579,8 +1592,12 @@ fun ChatDetailScreen(
                     val firstIdx = listState.firstVisibleItemIndex
                     val firstOffset = listState.firstVisibleItemScrollOffset
                     val rowIdx = firstIdx - pendingUploads.size
-                    val anchorKey = reversedRows.getOrNull(rowIdx)?.key.orEmpty()
-                    pendingScrollAnchor = anchorKey to firstOffset
+                    val anchorPair = if (rowIdx >= 0) {
+                      reversedRows.getOrNull(rowIdx)?.key.orEmpty() to firstOffset
+                    } else {
+                      reversedRows.firstOrNull()?.key.orEmpty() to 0
+                    }
+                    pendingScrollAnchor = anchorPair
                     onLoadOlderMessages()
                   },
                   shape = CircleShape,
@@ -1627,6 +1644,7 @@ fun ChatDetailScreen(
               }
             }
           }
+        }
         }
 
         androidx.compose.animation.AnimatedVisibility(
