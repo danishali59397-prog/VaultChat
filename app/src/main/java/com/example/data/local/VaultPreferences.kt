@@ -204,18 +204,37 @@ class VaultPreferences(
     }
   }
 
-  suspend fun ensureVaultIdentity(): String {
+  fun getCanonicalVaultIdSync(): String {
     cachedVaultId?.takeIf { it.isNotBlank() }?.let { return it }
+    val persisted = LockGatePrefs.getCanonicalVaultId(context)
+    if (persisted.isNotBlank()) {
+      cachedVaultId = persisted
+      return persisted
+    }
+    return ""
+  }
+
+  suspend fun ensureVaultIdentity(): String {
+    cachedVaultId?.takeIf { it.isNotBlank() }?.let {
+      LockGatePrefs.setCanonicalVaultId(context, it)
+      return it
+    }
     return identityMutex.withLock {
-      cachedVaultId?.takeIf { it.isNotBlank() }?.let { return@withLock it }
+      cachedVaultId?.takeIf { it.isNotBlank() }?.let {
+        LockGatePrefs.setCanonicalVaultId(context, it)
+        return@withLock it
+      }
       val existing = context.vaultDataStore.data.first()[Keys.VAULT_ID]
       if (!existing.isNullOrBlank()) {
-        cachedVaultId = existing
-        return@withLock existing
+        val normalized = existing.trim().uppercase()
+        cachedVaultId = normalized
+        LockGatePrefs.setCanonicalVaultId(context, normalized)
+        return@withLock normalized
       }
-      val fresh = cryptoEngine.generateVaultId()
+      val fresh = cryptoEngine.generateVaultId().trim().uppercase()
       context.vaultDataStore.edit { it[Keys.VAULT_ID] = fresh }
       cachedVaultId = fresh
+      LockGatePrefs.setCanonicalVaultId(context, fresh)
       fresh
     }
   }

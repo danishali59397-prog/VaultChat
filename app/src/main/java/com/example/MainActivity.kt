@@ -1,17 +1,23 @@
 package com.example
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 // TODO: Re-enable FLAG_SECURE only at final release
 // import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -19,6 +25,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.security.BiometricHelper
 import com.example.core.security.LockGatePrefs
 import com.example.core.security.ShakePanicDetector
+import com.example.core.security.StealthNotificationHelper
 import com.example.ui.VaultApp
 import com.example.ui.VaultViewModel
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +38,9 @@ class MainActivity : FragmentActivity() {
   private val viewModel: VaultViewModel by viewModels()
   private var shakeDetector: ShakePanicDetector? = null
   private var isResumedForShake: Boolean = false
+  private val notificationPermissionLauncher = registerForActivityResult(
+    ActivityResultContracts.RequestPermission()
+  ) { /* handled gracefully without UI changes */ }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     // TODO: Re-enable FLAG_SECURE only at final release
@@ -43,6 +53,8 @@ class MainActivity : FragmentActivity() {
     // Fail closed synchronously BEFORE the first Compose frame so no real screen can flash.
     val initialGate = LockGatePrefs.read(this)
     viewModel.primeLockGate(initialGate)
+    handleNotificationIntent(intent)
+    requestPostNotificationsIfNeeded()
 
     shakeDetector = ShakePanicDetector(
       context = this,
@@ -91,6 +103,33 @@ class MainActivity : FragmentActivity() {
           )
         }
       )
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleNotificationIntent(intent)
+  }
+
+  private fun handleNotificationIntent(intent: Intent?) {
+    val chatId = intent?.getStringExtra(StealthNotificationHelper.EXTRA_OPEN_CHAT_ID)
+    if (!chatId.isNullOrBlank()) {
+      viewModel.onNotificationChatRequested(chatId)
+      intent.removeExtra(StealthNotificationHelper.EXTRA_OPEN_CHAT_ID)
+    }
+  }
+
+  private fun requestPostNotificationsIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val granted = ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.POST_NOTIFICATIONS
+      ) == PackageManager.PERMISSION_GRANTED
+      if (!granted) {
+        viewModel.suppressAutoLockForSystemPicker()
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
     }
   }
 

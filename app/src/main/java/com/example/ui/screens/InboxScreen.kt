@@ -129,6 +129,7 @@ fun InboxScreen(
   onOpenPersonalVault: () -> Unit = {},
   isDecoySession: Boolean = false,
   onLockNow: () -> Unit,
+  onRetryP2p: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val palette = VaultTheme.palette
@@ -215,7 +216,12 @@ fun InboxScreen(
               color = badgeTint.copy(alpha = 0.12f),
               border = BorderStroke(0.75.dp, badgeTint.copy(alpha = 0.42f)),
               modifier = Modifier
-                .clickable { showBackendInfoDialog = true }
+                .clickable {
+                  if (!connectionState.isLive) {
+                    onRetryP2p()
+                  }
+                  showBackendInfoDialog = true
+                }
                 .testTag("inbox_connection_badge")
             ) {
               Row(

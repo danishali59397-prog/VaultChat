@@ -154,6 +154,7 @@ fun VaultApp(
 
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
+    val pendingNotificationChatId by viewModel.pendingNotificationChatId.collectAsStateWithLifecycle()
     val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -164,6 +165,15 @@ fun VaultApp(
         focusManager.clearFocus(force = true)
       }
       wasLocked = effectiveLocked
+    }
+    LaunchedEffect(effectiveLocked, pendingNotificationChatId) {
+      val target = pendingNotificationChatId
+      if (!effectiveLocked && !target.isNullOrBlank()) {
+        navController.navigate(VaultRoutes.chatDetail(target)) {
+          launchSingleTop = true
+        }
+        viewModel.consumePendingNotificationChat()
+      }
     }
     val activeDisguiseMode = when {
       lockGate.selectedDisguiseModeId != AppDisguiseMode.VAULTCHAT.id ->
@@ -320,6 +330,7 @@ fun VaultApp(
                         onOpenPersonalVault = { navController.navigate(VaultRoutes.PERSONAL_VAULT) },
                         isDecoySession = isDecoySession,
                         onLockNow = viewModel::lockVaultNow,
+                        onRetryP2p = viewModel::retryAllDisconnectedP2p,
                         modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)
                       )
 

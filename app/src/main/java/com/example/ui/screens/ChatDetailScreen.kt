@@ -131,6 +131,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -247,6 +248,100 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+@Immutable
+private sealed interface ChatListRow {
+  val key: String
+  val contentType: String
+
+  @Immutable
+  data class MessageRow(
+    val message: ChatMessage,
+    val isFirstInGroup: Boolean,
+    val isLastInGroup: Boolean,
+    val formattedTime: String
+  ) : ChatListRow {
+    override val key: String get() = message.id
+    override val contentType: String get() = message.type.name
+  }
+
+  @Immutable
+  data class DateHeaderRow(
+    override val key: String,
+    val label: String
+  ) : ChatListRow {
+    override val contentType: String get() = "date_header"
+  }
+}
+
+private const val GROUP_MAX_GAP_MS = 5L * 60L * 1000L
+
+private fun dayBucketKey(timestampMs: Long, cal: Calendar): Int {
+  cal.timeInMillis = timestampMs
+  return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+}
+
+private fun formatDateDividerLabel(timestampMs: Long, dayKey: Int, todayKey: Int, yesterdayKey: Int): String =
+  when (dayKey) {
+    todayKey -> "Today"
+    yesterdayKey -> "Yesterday"
+    else -> TimeFormatCache.formatFullDate(timestampMs)
+  }
+
+private fun buildReversedChatRows(messages: List<ChatMessage>): List<ChatListRow> {
+  if (messages.isEmpty()) return emptyList()
+  val cal = Calendar.getInstance()
+  val nowMs = System.currentTimeMillis()
+  val todayKey = dayBucketKey(nowMs, cal)
+  cal.timeInMillis = nowMs
+  cal.add(Calendar.DAY_OF_YEAR, -1)
+  val yesterdayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
+
+  val chronological = ArrayList<ChatListRow>(messages.size + 8)
+  var prevDayKey = Int.MIN_VALUE
+  var prevMsg: ChatMessage? = null
+
+  for (i in messages.indices) {
+    val msg = messages[i]
+    val dayKey = dayBucketKey(msg.createdAt, cal)
+    if (dayKey != prevDayKey) {
+      chronological.add(
+        ChatListRow.DateHeaderRow(
+          key = "date_$dayKey",
+          label = formatDateDividerLabel(msg.createdAt, dayKey, todayKey, yesterdayKey)
+        )
+      )
+      prevDayKey = dayKey
+      prevMsg = null
+    }
+    val nextMsg = messages.getOrNull(i + 1)
+    val nextDayKey = if (nextMsg != null) dayBucketKey(nextMsg.createdAt, cal) else Int.MIN_VALUE
+
+    val isSystem = msg.type == MessageType.THEME_EVENT
+    val prevSameGroup = prevMsg != null &&
+      !isSystem &&
+      prevMsg.type != MessageType.THEME_EVENT &&
+      prevMsg.isOutgoing == msg.isOutgoing &&
+      (msg.createdAt - prevMsg.createdAt) in 0L..GROUP_MAX_GAP_MS
+    val nextSameGroup = nextMsg != null &&
+      !isSystem &&
+      nextDayKey == dayKey &&
+      nextMsg.type != MessageType.THEME_EVENT &&
+      nextMsg.isOutgoing == msg.isOutgoing &&
+      (nextMsg.createdAt - msg.createdAt) in 0L..GROUP_MAX_GAP_MS
+
+    chronological.add(
+      ChatListRow.MessageRow(
+        message = msg,
+        isFirstInGroup = !prevSameGroup,
+        isLastInGroup = !nextSameGroup,
+        formattedTime = TimeFormatCache.formatShortTime(msg.createdAt)
+      )
+    )
+    prevMsg = msg
+  }
+  return chronological.asReversed()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -429,10 +524,19 @@ fun ChatDetailScreen(
     messages.getOrNull(listIdx)?.id
   }
 
-  val reversedMessages = remember(messages) { messages.asReversed() }
+  val reversedRows = remember(messages) { buildReversedChatRows(messages) }
+  val msgIdToRowIndex = remember(reversedRows) {
+    val map = HashMap<String, Int>(reversedRows.size)
+    reversedRows.forEachIndexed { idx, row ->
+      if (row is ChatListRow.MessageRow) map[row.message.id] = idx
+    }
+    map
+  }
   val reversedPendingUploads = remember(pendingUploads) { pendingUploads.asReversed() }
   val reversedIndexForMsg: (Int) -> Int = { msgIdx ->
-    (pendingUploads.size + (messages.lastIndex - msgIdx)).coerceAtLeast(0)
+    val targetId = messages.getOrNull(msgIdx)?.id
+    val rowIdx = if (targetId != null) msgIdToRowIndex[targetId] else null
+    ((rowIdx ?: (messages.lastIndex - msgIdx)) + pendingUploads.size).coerceAtLeast(0)
   }
 
   val jumpToSearchMatch: (Int) -> Unit = { targetMatchPos ->
@@ -523,12 +627,14 @@ fun ChatDetailScreen(
   var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(messages.size) }
   var lastSeenNewestId by remember(chatKey) { mutableStateOf(messages.lastOrNull()?.id) }
   var showNewMessagePill by remember(chatKey) { mutableStateOf(false) }
+  var unreadSinceScrollUp by remember(chatKey) { mutableIntStateOf(0) }
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
 
   // Always land rigidly on the newest message (index 0) when opening a chat
   LaunchedEffect(chatKey) {
     showNewMessagePill = false
+    unreadSinceScrollUp = 0
     listState.scrollToItem(0)
   }
 
@@ -537,6 +643,7 @@ fun ChatDetailScreen(
     if (isNearBottom) {
       listState.scrollToItem(0)
       showNewMessagePill = false
+      unreadSinceScrollUp = 0
     }
   }
 
@@ -546,19 +653,23 @@ fun ChatDetailScreen(
     if (wasImeOpen != imeOpen && isNearBottom) {
       listState.scrollToItem(0)
       showNewMessagePill = false
+      unreadSinceScrollUp = 0
     }
     wasImeOpen = imeOpen
   }
 
   LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
     val newest = messages.lastOrNull()
-    val hasNew = messages.size > lastSeenMessageCount ||
+    val delta = (messages.size - lastSeenMessageCount).coerceAtLeast(0)
+    val hasNew = delta > 0 ||
       (newest != null && newest.id != lastSeenNewestId && lastSeenNewestId != null)
     if (hasNew) {
       if (isNearBottom || newest?.isOutgoing == true) {
         listState.scrollToItem(0)
         showNewMessagePill = false
+        unreadSinceScrollUp = 0
       } else {
+        unreadSinceScrollUp += if (delta > 0) delta else 1
         showNewMessagePill = true
       }
     }
@@ -570,11 +681,15 @@ fun ChatDetailScreen(
     if (pendingUploads.isNotEmpty()) {
       listState.scrollToItem(0)
       showNewMessagePill = false
+      unreadSinceScrollUp = 0
     }
   }
 
   LaunchedEffect(isNearBottom) {
-    if (isNearBottom) showNewMessagePill = false
+    if (isNearBottom) {
+      showNewMessagePill = false
+      unreadSinceScrollUp = 0
+    }
   }
 
   val mediaPicker = rememberSafeMediaPicker(
@@ -798,7 +913,10 @@ fun ChatDetailScreen(
                     ),
                     color = p2pColor,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable(enabled = !peerP2pState.isDirectOpen) {
+                      onConnectP2p()
+                    }
                   )
                 }
               }
@@ -835,7 +953,10 @@ fun ChatDetailScreen(
                   ),
                   color = p2pColor,
                   maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.clickable(enabled = !peerP2pState.isDirectOpen) {
+                    onConnectP2p()
+                  }
                 )
               }
             }
@@ -1289,7 +1410,7 @@ fun ChatDetailScreen(
             .fillMaxSize()
             .testTag("chat_messages_list"),
           contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
+          verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
           // Index 0..pendingUploads.size-1: newest pending media bubbles directly above input bar & keyboard
           items(
@@ -1297,92 +1418,119 @@ fun ChatDetailScreen(
             key = { it.id },
             contentType = { "pending_media" }
           ) { upload ->
-            PendingMediaUploadBubble(
-              upload = upload,
-              accentColor = pendingAccentColor,
-              corner = pendingCorner
-            )
+            Box(modifier = Modifier.padding(top = 8.dp)) {
+              PendingMediaUploadBubble(
+                upload = upload,
+                accentColor = pendingAccentColor,
+                corner = pendingCorner
+              )
+            }
           }
 
           items(
-            items = reversedMessages,
-            key = { it.id },
-            contentType = { it.type.name }
-          ) { message ->
-            Box(
-              modifier = Modifier.animateItem(
-                fadeInSpec = tween(durationMillis = 120),
-                placementSpec = null,
-                fadeOutSpec = tween(durationMillis = 120)
-              )
-            ) {
-              MessageBubble(
-                message = message,
-                chatTheme = chatTheme,
-                isHighlighted = highlightedMessageId == message.id || activeSearchMessageId == message.id,
-                isSelected = message.id in selectedMessageIds,
-                isMultiSelectActive = selectedMessageIds.isNotEmpty(),
-                searchQuery = if (showSearchBar) searchQuery.trim() else "",
-                showCiphertext = inspectCiphertext,
-                isPlayingVoice = playingMessageId == message.id,
-                playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
-                voiceSpeed = voiceSpeed,
-                voicePreset = bubbleVoicePresetOverrides[message.id] ?: message.voiceChangerPreset,
-                nowMs = nowTick,
-                loadDecryptedBitmap = loadDecryptedBitmap,
-                onToggleSelect = {
-                  selectedMessageIds = if (message.id in selectedMessageIds) {
-                    selectedMessageIds - message.id
-                  } else {
-                    selectedMessageIds + message.id
+            items = reversedRows,
+            key = { it.key },
+            contentType = { it.contentType }
+          ) { row ->
+            when (row) {
+              is ChatListRow.DateHeaderRow -> {
+                Box(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 4.dp),
+                  contentAlignment = Alignment.Center
+                ) {
+                  Surface(
+                    shape = CircleShape,
+                    color = palette.surfaceElevated.copy(alpha = 0.84f),
+                    border = BorderStroke(0.5.dp, palette.glassBorder)
+                  ) {
+                    Text(
+                      text = row.label,
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = TextSecondary,
+                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
                   }
-                },
-                onSwipeReply = { replyTarget = message },
-                onDoubleTapHeart = {
-                  onToggleReaction(message.id, "❤️")
-                  triggerBurst(ParticleBurstStyle.HEARTS)
-                },
-                onQuoteTap = { targetId ->
-                  val idx = messages.indexOfFirst { it.id == targetId }
-                  if (idx >= 0) {
-                    highlightedMessageId = targetId
-                    scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
-                  }
-                },
-                onShuffleMastiNext = { cat ->
-                  onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
-                },
-                onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
-                onRevealSecret = {
-                  onRevealSecretNote(message.id)
-                  triggerBurst(ParticleBurstStyle.SPARKLES)
-                },
-                onLongPress = {
-                  if (selectedMessageIds.isNotEmpty()) {
-                    selectedMessageIds = selectedMessageIds + message.id
-                  } else if (!message.isDeleted) {
-                    actionTarget = message
-                  }
-                },
-                onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
-                onReplaySoundEmoji = onReplaySoundEmoji,
-                onOpenViewOnce = { activeViewOnceMessage = message },
-                onOpenMedia = {
-                  if (selectedMessageIds.isNotEmpty()) {
-                    selectedMessageIds = if (message.id in selectedMessageIds) {
-                      selectedMessageIds - message.id
-                    } else {
-                      selectedMessageIds + message.id
-                    }
-                  } else if (!message.isDeleted && !message.isConsumed && !message.isViewOnce) {
-                    activeMediaViewerMessage = message
-                  }
-                },
-                onToggleVoicePlay = { onToggleVoicePlay(message) },
-                onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
-                onCycleVoiceSpeed = onCycleVoiceSpeed,
-                onCycleVoicePreset = { onCycleBubbleVoicePreset(message) }
-              )
+                }
+              }
+
+              is ChatListRow.MessageRow -> {
+                val message = row.message
+                Box(
+                  modifier = Modifier.padding(
+                    top = if (row.isFirstInGroup) 8.dp else 2.5.dp
+                  )
+                ) {
+                  MessageBubble(
+                    message = message,
+                    chatTheme = chatTheme,
+                    isHighlighted = highlightedMessageId == message.id || activeSearchMessageId == message.id,
+                    isSelected = message.id in selectedMessageIds,
+                    isMultiSelectActive = selectedMessageIds.isNotEmpty(),
+                    searchQuery = if (showSearchBar) searchQuery.trim() else "",
+                    showCiphertext = inspectCiphertext,
+                    isPlayingVoice = playingMessageId == message.id,
+                    playbackProgress = if (playingMessageId == message.id) playbackProgress else 0f,
+                    voiceSpeed = voiceSpeed,
+                    voicePreset = bubbleVoicePresetOverrides[message.id] ?: message.voiceChangerPreset,
+                    nowMs = nowTick,
+                    loadDecryptedBitmap = loadDecryptedBitmap,
+                    onToggleSelect = {
+                      selectedMessageIds = if (message.id in selectedMessageIds) {
+                        selectedMessageIds - message.id
+                      } else {
+                        selectedMessageIds + message.id
+                      }
+                    },
+                    onSwipeReply = { replyTarget = message },
+                    onDoubleTapHeart = {
+                      onToggleReaction(message.id, "❤️")
+                      triggerBurst(ParticleBurstStyle.HEARTS)
+                    },
+                    onQuoteTap = { targetId ->
+                      val idx = messages.indexOfFirst { it.id == targetId }
+                      if (idx >= 0) {
+                        highlightedMessageId = targetId
+                        scope.launch { listState.animateScrollToItem(reversedIndexForMsg(idx)) }
+                      }
+                    },
+                    onShuffleMastiNext = { cat ->
+                      onSendMastiCard(MastiDeckCatalog.randomFrom(cat))
+                    },
+                    onVotePoll = { opt -> onVoteRapidFirePoll(message.id, opt) },
+                    onRevealSecret = {
+                      onRevealSecretNote(message.id)
+                      triggerBurst(ParticleBurstStyle.SPARKLES)
+                    },
+                    onLongPress = {
+                      if (selectedMessageIds.isNotEmpty()) {
+                        selectedMessageIds = selectedMessageIds + message.id
+                      } else if (!message.isDeleted) {
+                        actionTarget = message
+                      }
+                    },
+                    onReactionTap = { emoji -> onToggleReaction(message.id, emoji) },
+                    onReplaySoundEmoji = onReplaySoundEmoji,
+                    onOpenViewOnce = { activeViewOnceMessage = message },
+                    onOpenMedia = {
+                      if (selectedMessageIds.isNotEmpty()) {
+                        selectedMessageIds = if (message.id in selectedMessageIds) {
+                          selectedMessageIds - message.id
+                        } else {
+                          selectedMessageIds + message.id
+                        }
+                      } else if (!message.isDeleted && !message.isConsumed && !message.isViewOnce) {
+                        activeMediaViewerMessage = message
+                      }
+                    },
+                    onToggleVoicePlay = { onToggleVoicePlay(message) },
+                    onSeekVoice = { frac -> onSeekVoiceMessage(message.id, frac) },
+                    onCycleVoiceSpeed = onCycleVoiceSpeed,
+                    onCycleVoicePreset = { onCycleBubbleVoicePreset(message) }
+                  )
+                }
+              }
             }
           }
 
@@ -1443,32 +1591,53 @@ fun ChatDetailScreen(
         }
 
         androidx.compose.animation.AnimatedVisibility(
-          visible = showNewMessagePill,
-          enter = fadeIn() + slideInVertically(spring()) { it / 2 },
-          exit = fadeOut() + slideOutVertically { it / 2 },
+          visible = !isNearBottom || showNewMessagePill,
+          enter = fadeIn(tween(150)),
+          exit = fadeOut(tween(150)),
           modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .padding(bottom = 14.dp)
+            .align(Alignment.BottomEnd)
+            .padding(end = 14.dp, bottom = 14.dp)
         ) {
-          Surface(
-            onClick = {
-              scope.launch {
-                listState.animateScrollToItem(0)
-                showNewMessagePill = false
+          Box(contentAlignment = Alignment.TopEnd) {
+            Surface(
+              onClick = {
+                scope.launch {
+                  listState.animateScrollToItem(0)
+                  showNewMessagePill = false
+                  unreadSinceScrollUp = 0
+                }
+              },
+              shape = CircleShape,
+              color = palette.surfaceElevated.copy(alpha = 0.96f),
+              border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.55f)),
+              shadowElevation = 6.dp,
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("chat_new_message_pill")
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.Rounded.KeyboardArrowDown,
+                  contentDescription = stringResource(R.string.chat_new_message_pill),
+                  tint = palette.accent,
+                  modifier = Modifier.size(22.dp)
+                )
               }
-            },
-            shape = CircleShape,
-            color = palette.surfaceElevated,
-            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
-            shadowElevation = 6.dp,
-            modifier = Modifier.testTag("chat_new_message_pill")
-          ) {
-            Text(
-              text = stringResource(R.string.chat_new_message_pill),
-              style = MaterialTheme.typography.labelLarge,
-              color = palette.accent,
-              modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-            )
+            }
+            if (unreadSinceScrollUp > 0) {
+              Surface(
+                shape = CircleShape,
+                color = palette.accent,
+                shadowElevation = 2.dp
+              ) {
+                Text(
+                  text = if (unreadSinceScrollUp > 99) "99+" else unreadSinceScrollUp.toString(),
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = ObsidianVoid,
+                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                )
+              }
+            }
           }
         }
       }

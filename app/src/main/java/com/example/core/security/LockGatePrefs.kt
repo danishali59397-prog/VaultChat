@@ -8,9 +8,9 @@ enum class ShakeSensitivity(
   val label: String,
   val thresholdG: Float
 ) {
-  LIGHT("light", "Light", 1.5f),
-  MEDIUM("medium", "Medium", 2.0f),
-  HARD("hard", "Hard", 2.7f);
+  LIGHT("light", "Light", 1.25f),
+  MEDIUM("medium", "Medium", 1.45f),
+  HARD("hard", "Hard", 1.80f);
 
   companion object {
     fun fromId(id: String?): ShakeSensitivity =
@@ -53,6 +53,7 @@ object LockGatePrefs {
   private const val KEY_BIOMETRIC_ENABLED = "biometric_enabled"
   private const val KEY_THEME_PRESET_ID = "theme_preset_id"
   private const val KEY_BUBBLE_ACCENT_ID = "bubble_accent_id"
+  private const val KEY_CANONICAL_VAULT_ID = "canonical_vault_id"
 
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -123,6 +124,18 @@ object LockGatePrefs {
 
   fun setBubbleAccentId(context: Context, accentId: String) {
     prefs(context).edit().putString(KEY_BUBBLE_ACCENT_ID, accentId).apply()
+  }
+
+  fun getCanonicalVaultId(context: Context): String =
+    prefs(context).getString(KEY_CANONICAL_VAULT_ID, null)?.trim()?.uppercase().orEmpty()
+
+  fun setCanonicalVaultId(context: Context, vaultId: String) {
+    val clean = vaultId.trim().uppercase()
+    if (clean.isNotBlank()) {
+      prefs(context).edit().putString(KEY_CANONICAL_VAULT_ID, clean).commit()
+    } else {
+      prefs(context).edit().remove(KEY_CANONICAL_VAULT_ID).commit()
+    }
   }
 
   fun syncAll(

@@ -6,16 +6,15 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import kotlin.math.sqrt
 
 /**
- * Global activity-level shake detector for instant panic-lock from any screen.
- * Prefers TYPE_LINEAR_ACCELERATION (gravity-free) with a high-pass gravity-filtered
- * TYPE_ACCELEROMETER fallback, sampled at SENSOR_DELAY_GAME only while unlocked in foreground.
+ * Cross-device calibrated shake detector using SENSOR_DELAY_GAME (~20ms / 50Hz),
+ * preferring TYPE_LINEAR_ACCELERATION with alpha=0.8f gravity-filtered accelerometer fallback,
+ * normalized net acceleration in g-units, and nanosecond event.timestamp windowing.
  */
 class ShakePanicDetector(
   context: Context,
@@ -36,9 +35,9 @@ class ShakePanicDetector(
 
   private val gravity = FloatArray(3)
   private var gravityInitialized = false
-  private var firstPeakAtMs = 0L
-  private var lastPeakAtMs = 0L
-  private var lastTriggerAtMs = 0L
+  private var firstPeakAtNs = 0L
+  private var lastPeakAtNs = 0L
+  private var lastTriggerAtNs = 0L
   private var isRegistered = false
 
   fun start() {
@@ -46,8 +45,8 @@ class ShakePanicDetector(
     val sensor = activeSensor ?: return
     if (isRegistered) return
     gravityInitialized = false
-    firstPeakAtMs = 0L
-    lastPeakAtMs = 0L
+    firstPeakAtNs = 0L
+    lastPeakAtNs = 0L
     isRegistered = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
   }
 
@@ -87,35 +86,35 @@ class ShakePanicDetector(
       else -> return
     }
 
-    val now = SystemClock.elapsedRealtime()
-    if (now - lastTriggerAtMs < COOLDOWN_MS) return
-
-    val threshold = sensitivity.thresholdG
-    val crispFlickThreshold = threshold + 0.7f
-
-    // Trigger immediately on 1 crisp flick above threshold + 0.7g
-    if (gForce >= crispFlickThreshold) {
-      fireShake(now)
+    val eventNs = ev.timestamp
+    if (lastTriggerAtNs > 0L && (eventNs - lastTriggerAtNs) in 0L until COOLDOWN_NS) {
       return
     }
+    // Guard against sensor clock reset across devices
+    if (eventNs < lastPeakAtNs || eventNs < firstPeakAtNs) {
+      firstPeakAtNs = 0L
+      lastPeakAtNs = 0L
+    }
 
-    // Or trigger on 2 quick shakes within 500ms above threshold
-    if (gForce >= threshold && now - lastPeakAtMs >= PEAK_DEBOUNCE_MS) {
-      lastPeakAtMs = now
-      if (firstPeakAtMs > 0L && now - firstPeakAtMs <= DOUBLE_SHAKE_WINDOW_MS) {
-        fireShake(now)
+    val threshold = sensitivity.thresholdG
+
+    // Time-based 2-hit window using event.timestamp (nanoseconds) so 20Hz and 100Hz phones behave identically.
+    if (gForce >= threshold && (lastPeakAtNs == 0L || eventNs - lastPeakAtNs >= PEAK_DEBOUNCE_NS)) {
+      lastPeakAtNs = eventNs
+      if (firstPeakAtNs > 0L && (eventNs - firstPeakAtNs) <= DOUBLE_SHAKE_WINDOW_NS) {
+        fireShake(eventNs)
       } else {
-        firstPeakAtMs = now
+        firstPeakAtNs = eventNs
       }
-    } else if (firstPeakAtMs > 0L && now - firstPeakAtMs > DOUBLE_SHAKE_WINDOW_MS) {
-      firstPeakAtMs = 0L
+    } else if (firstPeakAtNs > 0L && (eventNs - firstPeakAtNs) > DOUBLE_SHAKE_WINDOW_NS) {
+      firstPeakAtNs = 0L
     }
   }
 
-  private fun fireShake(nowMs: Long) {
-    lastTriggerAtMs = nowMs
-    firstPeakAtMs = 0L
-    lastPeakAtMs = 0L
+  private fun fireShake(eventNs: Long) {
+    lastTriggerAtNs = eventNs
+    firstPeakAtNs = 0L
+    lastPeakAtNs = 0L
     triggerSubtleHaptic()
     onShakeDetected()
   }
@@ -143,8 +142,9 @@ class ShakePanicDetector(
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
   companion object {
-    private const val DOUBLE_SHAKE_WINDOW_MS = 500L
-    private const val PEAK_DEBOUNCE_MS = 85L
-    private const val COOLDOWN_MS = 1_500L
+    // 500ms rolling window for 2 distinct peak hits, 95ms debounce per swing, 1000ms cooldown
+    private const val DOUBLE_SHAKE_WINDOW_NS = 500_000_000L
+    private const val PEAK_DEBOUNCE_NS = 95_000_000L
+    private const val COOLDOWN_NS = 1_000_000_000L
   }
 }

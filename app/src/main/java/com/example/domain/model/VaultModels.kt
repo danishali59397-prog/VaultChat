@@ -383,7 +383,9 @@ data class ChatMessage(
   val isEdited: Boolean = false,
   val isDeleted: Boolean = false,
   val isQueuedOffline: Boolean = false,
-  val isSilent: Boolean = false
+  val isSilent: Boolean = false,
+  val senderId: String = "",
+  val sequence: Long = 0L
 )
 
 @Immutable

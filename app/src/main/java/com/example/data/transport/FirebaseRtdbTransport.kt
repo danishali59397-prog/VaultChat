@@ -632,8 +632,8 @@ class FirebaseRtdbTransport(
   }
 
   fun onAppBackgrounded() {
-    stopInboxListener()
-    stopSignalsListener()
+    // Keep inbox and signaling listeners alive inside the Application-scoped hub / Foreground Service
+    // so incoming messages still trigger notifications and P2P stays connected during app switches.
   }
 
   fun onAppForegrounded() {

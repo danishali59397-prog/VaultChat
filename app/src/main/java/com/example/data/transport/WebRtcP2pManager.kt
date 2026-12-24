@@ -145,15 +145,24 @@ class WebRtcP2pManager(
   private var outgoingSignalSender: suspend (peerVcId: String, signalJson: String) -> Unit = { _, _ -> }
 
   private val sessions = ConcurrentHashMap<String, PeerSession>()
-  private val pendingRemoteCandidates = ConcurrentHashMap<String, MutableList<IceCandidate>>()
+  private val pendingRemoteCandidates = ConcurrentHashMap<String, MutableList<TimestampedCandidate>>()
   private val connectTimeoutJobs = ConcurrentHashMap<String, Job>()
   private val iceRestartJobs = ConcurrentHashMap<String, Job>()
+  private val uiDropDebounceJobs = ConcurrentHashMap<String, Job>()
   private val iceRestartAttempts = ConcurrentHashMap<String, Int>()
   private val failedConnectAttempts = ConcurrentHashMap<String, Int>()
   private val lastFailedConnectAtMs = ConcurrentHashMap<String, Long>()
+  private val sessionEpochCounter = java.util.concurrent.atomic.AtomicLong(1L)
   private val incomingTransfers = ConcurrentHashMap<String, IncomingTransferState>()
   private val cancelledMessageIds = ConcurrentHashMap.newKeySet<String>()
   private val activeSendJobs = ConcurrentHashMap<String, Job>()
+  private var keepAliveJob: Job? = null
+
+  @Volatile
+  private var isInBackground: Boolean = false
+
+  @Volatile
+  private var backgroundedAtMs: Long = 0L
 
   @Volatile
   private var turnConfig: TurnServerConfig = TurnServerConfig()
@@ -182,12 +191,22 @@ class WebRtcP2pManager(
   private val _natEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
   val natEvents: SharedFlow<String> = _natEvents.asSharedFlow()
 
+  private class TimestampedCandidate(
+    val candidate: IceCandidate,
+    val createdAtMs: Long
+  )
+
   private class PeerSession(
     val peerVaultId: String,
+    val epoch: Long,
     @Volatile var peerConnection: PeerConnection? = null,
     @Volatile var dataChannel: DataChannel? = null,
     @Volatile var remoteDescriptionSet: Boolean = false,
-    @Volatile var isChannelOpen: Boolean = false
+    @Volatile var isChannelOpen: Boolean = false,
+    @Volatile var makingOffer: Boolean = false,
+    @Volatile var ignoreOffer: Boolean = false,
+    @Volatile var isSettingRemoteAnswerPending: Boolean = false,
+    @Volatile var lastHeartbeatAtMs: Long = System.currentTimeMillis()
   )
 
   private class IncomingTransferState(
@@ -277,6 +296,83 @@ class WebRtcP2pManager(
   }
 
   /**
+   * Deterministic Perfect Negotiation politeness rule using normalized Vault IDs.
+   * Larger Vault ID is polite (rolls back on offer collision); smaller is impolite.
+   */
+  private fun isPolitePeer(myId: String, peerId: String): Boolean = myId > peerId
+
+  fun onAppBackgrounded() {
+    isInBackground = true
+    if (backgroundedAtMs == 0L) {
+      backgroundedAtMs = System.currentTimeMillis()
+    }
+    ensureKeepAliveLoop()
+  }
+
+  fun onAppForegrounded() {
+    isInBackground = false
+    backgroundedAtMs = 0L
+    // Ping open DataChannels immediately; silently renegotiate any that genuinely closed.
+    sessions.entries.toList().forEach { (peerId, session) ->
+      if (isDirectOpen(peerId)) {
+        session.lastHeartbeatAtMs = System.currentTimeMillis()
+        scope.launch {
+          sendEncryptedJson(
+            peerId,
+            JSONObject()
+              .put("type", TYPE_KEEPALIVE_PING)
+              .put("ts", System.currentTimeMillis())
+          )
+        }
+      } else {
+        failedConnectAttempts.remove(peerId)
+        lastFailedConnectAtMs.remove(peerId)
+        connectToPeer(peerId, forceOffer = false)
+      }
+    }
+    ensureKeepAliveLoop()
+  }
+
+  fun onNetworkChanged() {
+    // Clear backoff on Wi-Fi <-> cellular switch and retry non-open peers silently.
+    failedConnectAttempts.clear()
+    lastFailedConnectAtMs.clear()
+    sessions.keys.toList().forEach { peerId ->
+      if (!isDirectOpen(peerId)) {
+        connectToPeer(peerId, forceOffer = false)
+      } else {
+        scope.launch {
+          sendEncryptedJson(
+            peerId,
+            JSONObject()
+              .put("type", TYPE_KEEPALIVE_PING)
+              .put("ts", System.currentTimeMillis())
+          )
+        }
+      }
+    }
+  }
+
+  fun resetBackoffAndRetryPeer(peerVaultId: String) {
+    val cleanPeer = peerVaultId.trim().uppercase()
+    if (cleanPeer.isBlank() || isDirectOpen(cleanPeer)) return
+    failedConnectAttempts.remove(cleanPeer)
+    lastFailedConnectAtMs.remove(cleanPeer)
+    connectToPeer(cleanPeer, forceOffer = true)
+  }
+
+  fun retryDisconnectedPeers(knownPeerIds: List<String>) {
+    knownPeerIds.forEach { raw ->
+      val clean = raw.trim().uppercase()
+      if (clean.isNotBlank() && !isDirectOpen(clean)) {
+        failedConnectAttempts.remove(clean)
+        lastFailedConnectAtMs.remove(clean)
+        connectToPeer(clean, forceOffer = false)
+      }
+    }
+  }
+
+  /**
    * Starts or retries a direct WebRTC DataChannel connection with [peerVaultId].
    * Uses deterministic glare prevention (`myVcId < peerVcId` creates the offer).
    */
@@ -290,16 +386,15 @@ class WebRtcP2pManager(
     if (existing != null && _peerStates.value[cleanPeer] == PeerP2pState.CONNECTING && !forceOffer) {
       return
     }
-    // Silent exponential backoff for opportunistic background retries (30s -> 60s -> 120s -> 300s)
+    // Silent exponential backoff for opportunistic background retries (15s -> 30s -> 60s)
     if (!forceOffer) {
       val lastFailAt = lastFailedConnectAtMs[cleanPeer] ?: 0L
       val fails = failedConnectAttempts[cleanPeer] ?: 0
       if (fails > 0 && lastFailAt > 0L) {
         val cooldownMs = when (fails) {
-          1 -> 30_000L
-          2 -> 60_000L
-          3 -> 120_000L
-          else -> 300_000L
+          1 -> 15_000L
+          2 -> 30_000L
+          else -> 60_000L
         }
         if (System.currentTimeMillis() - lastFailAt < cooldownMs) {
           return
@@ -314,15 +409,16 @@ class WebRtcP2pManager(
       return
     }
 
-    val shouldOffer = forceOffer || (myId < cleanPeer)
+    val shouldOffer = forceOffer || !isPolitePeer(myId, cleanPeer)
     val session = createOrResetSession(cleanPeer, webrtcFactory) ?: run {
       recordSilentBackoff(cleanPeer)
       setPeerState(cleanPeer, PeerP2pState.NAT_FAILED)
       return
     }
 
+    cancelUiDropDebounce(cleanPeer)
     setPeerState(cleanPeer, PeerP2pState.CONNECTING)
-    scheduleConnectTimeout(cleanPeer)
+    scheduleConnectTimeout(cleanPeer, session.epoch)
 
     if (shouldOffer) {
       val dcInit = DataChannel.Init().apply {
@@ -334,11 +430,12 @@ class WebRtcP2pManager(
       }
       createAndSendOffer(cleanPeer, session, myId)
     } else {
-      // Polite/non-offerer peer signals readiness so the offerer sends an SDP offer
+      // Polite peer signals readiness so the impolite offerer starts cleanly
       scope.launch {
         val ping = JSONObject()
           .put("kind", SIGNAL_PING)
           .put("from", myId)
+          .put("epoch", session.epoch)
           .put("ts", System.currentTimeMillis())
           .toString()
         runCatching { outgoingSignalSender(cleanPeer, ping) }
@@ -348,72 +445,188 @@ class WebRtcP2pManager(
 
   /**
    * Handles an already-decrypted WebRTC signal (`offer`, `answer`, `ice`, or `ping`) received
-   * via Firebase `signals/{myVcId}/{signalId}`.
+   * via Firebase `signals/{myVcId}/{signalId}` using standard WebRTC Perfect Negotiation.
    */
   fun handleIncomingSignal(fromVaultId: String, signalJson: JSONObject) {
     val cleanPeer = fromVaultId.trim().uppercase()
     val myId = myVaultIdProvider().trim().uppercase()
     if (cleanPeer.isBlank() || myId.isBlank() || cleanPeer == myId) return
 
+    // Discard stale signals from older abandoned handshakes
+    val ts = signalJson.optLong("ts", 0L)
+    if (ts > 0L && System.currentTimeMillis() - ts > SIGNAL_MAX_AGE_MS) {
+      return
+    }
+
     val kind = signalJson.optString("kind", "")
     val webrtcFactory = ensureFactory() ?: run {
       setPeerState(cleanPeer, PeerP2pState.NAT_FAILED)
       return
     }
+    val polite = isPolitePeer(myId, cleanPeer)
 
     when (kind) {
       SIGNAL_PING -> {
         if (!isDirectOpen(cleanPeer)) {
-          connectToPeer(cleanPeer, forceOffer = true)
+          val existing = sessions[cleanPeer]
+          if (existing == null || !existing.makingOffer) {
+            connectToPeer(cleanPeer, forceOffer = !polite)
+          }
         }
       }
 
       SIGNAL_OFFER -> {
         val sdp = signalJson.optString("sdp", "")
         if (sdp.isBlank()) return
-        // Deterministic glare resolution: if we already have a local offer and we win tiebreak, ignore
         val existing = sessions[cleanPeer]
         if (existing?.isChannelOpen == true) return
-        val session = createOrResetSession(cleanPeer, webrtcFactory) ?: return
+
+        val session = existing ?: createOrResetSession(cleanPeer, webrtcFactory) ?: return
+        val pc = session.peerConnection ?: return
+        val sigState = runCatching { pc.signalingState() }.getOrNull()
+        val readyForOffer = !session.makingOffer &&
+          (sigState == PeerConnection.SignalingState.STABLE || session.isSettingRemoteAnswerPending)
+        val offerCollision = !readyForOffer
+
+        session.ignoreOffer = !polite && offerCollision
+        if (session.ignoreOffer) {
+          // Impolite peer ignores colliding offer and waits for peer to accept ours
+          return
+        }
+
+        cancelUiDropDebounce(cleanPeer)
         setPeerState(cleanPeer, PeerP2pState.CONNECTING)
-        scheduleConnectTimeout(cleanPeer)
+        scheduleConnectTimeout(cleanPeer, session.epoch)
 
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, sdp)
-        session.peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
-          override fun onSetSuccess() {
-            session.remoteDescriptionSet = true
-            drainPendingCandidates(cleanPeer, session)
-            session.peerConnection?.createAnswer(object : SimpleSdpObserver() {
-              override fun onCreateSuccess(answerDesc: SessionDescription?) {
-                if (answerDesc == null) return
-                session.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
-                  override fun onSetSuccess() {
-                    scope.launch {
-                      val payload = JSONObject()
-                        .put("kind", SIGNAL_ANSWER)
-                        .put("from", myId)
-                        .put("sdp", answerDesc.description)
-                        .put("ts", System.currentTimeMillis())
-                        .toString()
-                      runCatching { outgoingSignalSender(cleanPeer, payload) }
-                    }
-                  }
-                }, answerDesc)
-              }
-            }, MediaConstraints())
+        val applyOffer = {
+          pendingRemoteCandidates.remove(cleanPeer)?.let { stale ->
+            val cutoff = System.currentTimeMillis() - SIGNAL_MAX_AGE_MS
+            val fresh = stale.filter { it.createdAtMs >= cutoff }.toMutableList()
+            if (fresh.isNotEmpty()) pendingRemoteCandidates[cleanPeer] = fresh
           }
-        }, remoteDesc)
+          pc.setRemoteDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+              if (sessions[cleanPeer]?.epoch != session.epoch) return
+              session.remoteDescriptionSet = true
+              drainPendingCandidates(cleanPeer, session)
+              pc.createAnswer(object : SimpleSdpObserver() {
+                override fun onCreateSuccess(answerDesc: SessionDescription?) {
+                  if (answerDesc == null || sessions[cleanPeer]?.epoch != session.epoch) return
+                  pc.setLocalDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                      scope.launch {
+                        val payload = JSONObject()
+                          .put("kind", SIGNAL_ANSWER)
+                          .put("from", myId)
+                          .put("sdp", answerDesc.description)
+                          .put("epoch", session.epoch)
+                          .put("ts", System.currentTimeMillis())
+                          .toString()
+                        runCatching { outgoingSignalSender(cleanPeer, payload) }
+                      }
+                    }
+                  }, answerDesc)
+                }
+              }, MediaConstraints())
+            }
+
+            override fun onSetFailure(error: String?) {
+              if (offerCollision && sessions[cleanPeer]?.epoch == session.epoch) {
+                val fresh = createOrResetSession(cleanPeer, webrtcFactory) ?: return
+                fresh.peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+                  override fun onSetSuccess() {
+                    fresh.remoteDescriptionSet = true
+                    drainPendingCandidates(cleanPeer, fresh)
+                    fresh.peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                      override fun onCreateSuccess(answerDesc: SessionDescription?) {
+                        if (answerDesc == null) return
+                        fresh.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
+                          override fun onSetSuccess() {
+                            scope.launch {
+                              val payload = JSONObject()
+                                .put("kind", SIGNAL_ANSWER)
+                                .put("from", myId)
+                                .put("sdp", answerDesc.description)
+                                .put("epoch", fresh.epoch)
+                                .put("ts", System.currentTimeMillis())
+                                .toString()
+                              runCatching { outgoingSignalSender(cleanPeer, payload) }
+                            }
+                          }
+                        }, answerDesc)
+                      }
+                    }, MediaConstraints())
+                  }
+                }, remoteDesc)
+              }
+            }
+          }, remoteDesc)
+        }
+
+        if (offerCollision && polite && sigState != PeerConnection.SignalingState.STABLE) {
+          pc.setLocalDescription(object : SimpleSdpObserver() {
+            override fun onSetSuccess() {
+              applyOffer()
+            }
+
+            override fun onSetFailure(error: String?) {
+              // Fallback: cleanly reset session and accept colliding offer
+              val fresh = createOrResetSession(cleanPeer, webrtcFactory) ?: return
+              fresh.peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+                override fun onSetSuccess() {
+                  fresh.remoteDescriptionSet = true
+                  drainPendingCandidates(cleanPeer, fresh)
+                  fresh.peerConnection?.createAnswer(object : SimpleSdpObserver() {
+                    override fun onCreateSuccess(answerDesc: SessionDescription?) {
+                      if (answerDesc == null) return
+                      fresh.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                          scope.launch {
+                            val payload = JSONObject()
+                              .put("kind", SIGNAL_ANSWER)
+                              .put("from", myId)
+                              .put("sdp", answerDesc.description)
+                              .put("epoch", fresh.epoch)
+                              .put("ts", System.currentTimeMillis())
+                              .toString()
+                            runCatching { outgoingSignalSender(cleanPeer, payload) }
+                          }
+                        }
+                      }, answerDesc)
+                    }
+                  }, MediaConstraints())
+                }
+              }, remoteDesc)
+            }
+          }, SessionDescription(SessionDescription.Type.ROLLBACK, ""))
+        } else {
+          applyOffer()
+        }
       }
 
       SIGNAL_ANSWER -> {
         val sdp = signalJson.optString("sdp", "")
         if (sdp.isBlank()) return
         val session = sessions[cleanPeer] ?: return
+        val pc = session.peerConnection ?: return
+        val sigState = runCatching { pc.signalingState() }.getOrNull()
+        if (sigState != PeerConnection.SignalingState.HAVE_LOCAL_OFFER) {
+          // Ignore stale/duplicate answer from an older negotiation round
+          return
+        }
+        session.isSettingRemoteAnswerPending = true
         val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-        session.peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
+        pc.setRemoteDescription(object : SimpleSdpObserver() {
           override fun onSetSuccess() {
+            session.isSettingRemoteAnswerPending = false
+            if (sessions[cleanPeer]?.epoch != session.epoch) return
             session.remoteDescriptionSet = true
             drainPendingCandidates(cleanPeer, session)
+          }
+
+          override fun onSetFailure(error: String?) {
+            session.isSettingRemoteAnswerPending = false
           }
         }, remoteDesc)
       }
@@ -423,12 +636,19 @@ class WebRtcP2pManager(
         val sdpMLineIndex = signalJson.optInt("sdpMLineIndex", 0)
         val candidateStr = signalJson.optString("candidate", "")
         if (candidateStr.isBlank()) return
-        val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateStr)
         val session = sessions[cleanPeer]
+        if (session?.ignoreOffer == true) return
+        val candidate = IceCandidate(sdpMid, sdpMLineIndex, candidateStr)
         if (session != null && session.remoteDescriptionSet) {
           runCatching { session.peerConnection?.addIceCandidate(candidate) }
         } else {
-          pendingRemoteCandidates.computeIfAbsent(cleanPeer) { mutableListOf() }.add(candidate)
+          val list = pendingRemoteCandidates.computeIfAbsent(cleanPeer) {
+            java.util.Collections.synchronizedList(mutableListOf())
+          }
+          synchronized(list) {
+            if (list.size >= 48) list.removeAt(0)
+            list.add(TimestampedCandidate(candidate, System.currentTimeMillis()))
+          }
         }
       }
     }
@@ -444,16 +664,20 @@ class WebRtcP2pManager(
       iceTransportsType = PeerConnection.IceTransportsType.ALL
       continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
     }
-    val session = PeerSession(peerVaultId)
+    val epoch = sessionEpochCounter.getAndIncrement()
+    val session = PeerSession(peerVaultId, epoch = epoch)
     val observer = object : PeerConnection.Observer {
       override fun onSignalingChange(newState: PeerConnection.SignalingState?) = Unit
 
       override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+        if (sessions[peerVaultId]?.epoch != session.epoch) return
         when (newState) {
           PeerConnection.IceConnectionState.CONNECTED,
           PeerConnection.IceConnectionState.COMPLETED -> {
+            cancelUiDropDebounce(peerVaultId)
             iceRestartAttempts.remove(peerVaultId)
             iceRestartJobs.remove(peerVaultId)?.cancel()
+            session.lastHeartbeatAtMs = System.currentTimeMillis()
           }
           PeerConnection.IceConnectionState.FAILED -> {
             session.isChannelOpen = false
@@ -461,21 +685,19 @@ class WebRtcP2pManager(
             if (!scheduleIceRestart(peerVaultId, session)) {
               cancelConnectTimeout(peerVaultId)
               recordSilentBackoff(peerVaultId)
-              setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
+              scheduleUiDropDebounce(peerVaultId, session.epoch, PeerP2pState.NAT_FAILED)
             }
           }
           PeerConnection.IceConnectionState.DISCONNECTED -> {
-            session.isChannelOpen = false
-            updateGlobalChannelFlag()
-            if (!scheduleIceRestart(peerVaultId, session)) {
-              setPeerState(peerVaultId, PeerP2pState.OFFLINE_STANDBY)
-            }
+            // Brief app-switch or Wi-Fi flicker: keep UI badge steady via 11s hysteresis while restarting ICE
+            scheduleIceRestart(peerVaultId, session)
+            scheduleUiDropDebounce(peerVaultId, session.epoch, PeerP2pState.OFFLINE_STANDBY)
           }
           PeerConnection.IceConnectionState.CLOSED -> {
             iceRestartJobs.remove(peerVaultId)?.cancel()
             session.isChannelOpen = false
             updateGlobalChannelFlag()
-            setPeerState(peerVaultId, PeerP2pState.OFFLINE_STANDBY)
+            scheduleUiDropDebounce(peerVaultId, session.epoch, PeerP2pState.OFFLINE_STANDBY)
           }
           else -> Unit
         }
@@ -528,25 +750,32 @@ class WebRtcP2pManager(
       override fun onBufferedAmountChange(previousAmount: Long) = Unit
 
       override fun onStateChange() {
+        if (sessions[peerVaultId]?.epoch != session.epoch) return
         when (dc.state()) {
           DataChannel.State.OPEN -> {
             cancelConnectTimeout(peerVaultId)
+            cancelUiDropDebounce(peerVaultId)
             iceRestartAttempts.remove(peerVaultId)
             iceRestartJobs.remove(peerVaultId)?.cancel()
             failedConnectAttempts.remove(peerVaultId)
             lastFailedConnectAtMs.remove(peerVaultId)
             session.isChannelOpen = true
+            session.lastHeartbeatAtMs = System.currentTimeMillis()
             updateGlobalChannelFlag()
             setPeerState(peerVaultId, PeerP2pState.P2P_DIRECT)
+            ensureKeepAliveLoop()
             _channelOpenedEvents.tryEmit(peerVaultId)
             scope.launch { requestPendingResumesForPeer(peerVaultId) }
           }
           DataChannel.State.CLOSED, DataChannel.State.CLOSING -> {
             session.isChannelOpen = false
             updateGlobalChannelFlag()
-            if (_peerStates.value[peerVaultId] != PeerP2pState.NAT_FAILED) {
-              setPeerState(peerVaultId, PeerP2pState.OFFLINE_STANDBY)
+            val target = if (_peerStates.value[peerVaultId] == PeerP2pState.NAT_FAILED) {
+              PeerP2pState.NAT_FAILED
+            } else {
+              PeerP2pState.OFFLINE_STANDBY
             }
+            scheduleUiDropDebounce(peerVaultId, session.epoch, target)
           }
           else -> Unit
         }
@@ -554,6 +783,7 @@ class WebRtcP2pManager(
 
       override fun onMessage(buffer: DataChannel.Buffer?) {
         if (buffer == null) return
+        session.lastHeartbeatAtMs = System.currentTimeMillis()
         val data = ByteArray(buffer.data.remaining())
         buffer.data.get(data)
         scope.launch {
@@ -569,8 +799,12 @@ class WebRtcP2pManager(
 
   private fun drainPendingCandidates(peerVaultId: String, session: PeerSession) {
     val queued = pendingRemoteCandidates.remove(peerVaultId) ?: return
-    queued.forEach { candidate ->
-      runCatching { session.peerConnection?.addIceCandidate(candidate) }
+    val cutoff = System.currentTimeMillis() - SIGNAL_MAX_AGE_MS
+    val snapshot = synchronized(queued) { queued.toList() }
+    snapshot.forEach { entry ->
+      if (entry.createdAtMs >= cutoff) {
+        runCatching { session.peerConnection?.addIceCandidate(entry.candidate) }
+      }
     }
   }
 
@@ -579,22 +813,20 @@ class WebRtcP2pManager(
     if (attempt > MAX_ICE_RESTARTS) return false
     iceRestartAttempts[peerVaultId] = attempt
     iceRestartJobs.remove(peerVaultId)?.cancel()
-    setPeerState(peerVaultId, PeerP2pState.CONNECTING)
-    val backoffMs = if (attempt == 1) 800L else 1_800L
+    val backoffMs = if (attempt == 1) 1_000L else 2_500L
     iceRestartJobs[peerVaultId] = scope.launch {
       delay(backoffMs)
-      if (sessions[peerVaultId] !== session || isDirectOpen(peerVaultId)) return@launch
+      if (sessions[peerVaultId]?.epoch != session.epoch || isDirectOpen(peerVaultId)) return@launch
       val myId = myVaultIdProvider().trim().uppercase()
       if (myId.isBlank()) return@launch
-      runCatching {
-        session.peerConnection?.restartIce()
-      }
-      if (myId < peerVaultId) {
+      runCatching { session.peerConnection?.restartIce() }
+      if (!isPolitePeer(myId, peerVaultId)) {
         createAndSendOffer(peerVaultId, session, myId, iceRestart = true)
       } else {
         val ping = JSONObject()
           .put("kind", SIGNAL_PING)
           .put("from", myId)
+          .put("epoch", session.epoch)
           .put("ts", System.currentTimeMillis())
           .toString()
         runCatching { outgoingSignalSender(peerVaultId, ping) }
@@ -614,34 +846,109 @@ class WebRtcP2pManager(
         mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
       }
     }
+    session.makingOffer = true
     session.peerConnection?.createOffer(object : SimpleSdpObserver() {
       override fun onCreateSuccess(offerDesc: SessionDescription?) {
-        if (offerDesc == null) return
+        if (offerDesc == null || sessions[peerVaultId]?.epoch != session.epoch) {
+          session.makingOffer = false
+          return
+        }
         session.peerConnection?.setLocalDescription(object : SimpleSdpObserver() {
           override fun onSetSuccess() {
+            session.makingOffer = false
             scope.launch {
               val payload = JSONObject()
                 .put("kind", SIGNAL_OFFER)
                 .put("from", myId)
                 .put("sdp", offerDesc.description)
+                .put("epoch", session.epoch)
                 .put("ts", System.currentTimeMillis())
                 .toString()
               runCatching { outgoingSignalSender(peerVaultId, payload) }
             }
           }
+
+          override fun onSetFailure(error: String?) {
+            session.makingOffer = false
+          }
         }, offerDesc)
+      }
+
+      override fun onCreateFailure(error: String?) {
+        session.makingOffer = false
       }
     }, constraints)
   }
 
-  private fun scheduleConnectTimeout(peerVaultId: String) {
+  private fun scheduleConnectTimeout(peerVaultId: String, epoch: Long) {
     cancelConnectTimeout(peerVaultId)
     connectTimeoutJobs[peerVaultId] = scope.launch {
       delay(CONNECT_TIMEOUT_MS)
-      if (!isDirectOpen(peerVaultId) && _peerStates.value[peerVaultId] == PeerP2pState.CONNECTING) {
+      if (sessions[peerVaultId]?.epoch == epoch &&
+        !isDirectOpen(peerVaultId) &&
+        _peerStates.value[peerVaultId] == PeerP2pState.CONNECTING
+      ) {
         recordSilentBackoff(peerVaultId)
         setPeerState(peerVaultId, PeerP2pState.NAT_FAILED)
       }
+    }
+  }
+
+  private fun scheduleUiDropDebounce(peerVaultId: String, epoch: Long, fallbackState: PeerP2pState) {
+    if (uiDropDebounceJobs[peerVaultId]?.isActive == true) return
+    val currentUi = _peerStates.value[peerVaultId]
+    if (currentUi != PeerP2pState.P2P_DIRECT) {
+      setPeerState(peerVaultId, fallbackState)
+      return
+    }
+    uiDropDebounceJobs[peerVaultId] = scope.launch {
+      delay(UI_HYSTERESIS_MS)
+      val currentSession = sessions[peerVaultId]
+      if (currentSession?.epoch == epoch && !isDirectOpen(peerVaultId)) {
+        currentSession.isChannelOpen = false
+        updateGlobalChannelFlag()
+        setPeerState(peerVaultId, fallbackState)
+      }
+      uiDropDebounceJobs.remove(peerVaultId)
+    }
+  }
+
+  private fun cancelUiDropDebounce(peerVaultId: String) {
+    uiDropDebounceJobs.remove(peerVaultId)?.cancel()
+  }
+
+  private fun ensureKeepAliveLoop() {
+    if (keepAliveJob?.isActive == true) return
+    keepAliveJob = scope.launch {
+      while (sessions.values.any { it.isChannelOpen }) {
+        val now = System.currentTimeMillis()
+        // Allow 90s background grace period before relaxing keep-alive pings
+        val graceExpired = isInBackground && backgroundedAtMs > 0L && (now - backgroundedAtMs) > BG_GRACE_PERIOD_MS
+        if (graceExpired) {
+          delay(KEEPALIVE_INTERVAL_MS * 2)
+          continue
+        }
+        sessions.entries.toList().forEach { (peerId, session) ->
+          if (!session.isChannelOpen) return@forEach
+          val ageMs = now - session.lastHeartbeatAtMs
+          if (ageMs > HEARTBEAT_TIMEOUT_MS && !isDirectOpen(peerId)) {
+            session.isChannelOpen = false
+            updateGlobalChannelFlag()
+            scheduleUiDropDebounce(peerId, session.epoch, PeerP2pState.OFFLINE_STANDBY)
+            return@forEach
+          }
+          if (isDirectOpen(peerId)) {
+            sendEncryptedJson(
+              peerId,
+              JSONObject()
+                .put("type", TYPE_KEEPALIVE_PING)
+                .put("ts", now)
+            )
+          }
+        }
+        delay(KEEPALIVE_INTERVAL_MS)
+      }
+      keepAliveJob = null
     }
   }
 
@@ -699,6 +1006,18 @@ class WebRtcP2pManager(
     val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
 
     when (json.optString("type", "")) {
+      TYPE_KEEPALIVE_PING -> {
+        sessions[peerVaultId]?.lastHeartbeatAtMs = System.currentTimeMillis()
+        sendEncryptedJson(
+          peerVaultId,
+          JSONObject()
+            .put("type", TYPE_KEEPALIVE_PONG)
+            .put("ts", json.optLong("ts", System.currentTimeMillis()))
+        )
+      }
+      TYPE_KEEPALIVE_PONG -> {
+        sessions[peerVaultId]?.lastHeartbeatAtMs = System.currentTimeMillis()
+      }
       TYPE_FILE_META -> {
         val meta = P2pIncomingFileMeta.fromJson(json) ?: return
         if (cancelledMessageIds.contains(meta.msgId)) return
@@ -1003,6 +1322,7 @@ class WebRtcP2pManager(
   fun closeSession(peerVaultId: String, keepPendingIce: Boolean = false) {
     val cleanPeer = peerVaultId.trim().uppercase()
     cancelConnectTimeout(cleanPeer)
+    cancelUiDropDebounce(cleanPeer)
     iceRestartJobs.remove(cleanPeer)?.cancel()
     if (!keepPendingIce) {
       iceRestartAttempts.remove(cleanPeer)
@@ -1022,6 +1342,8 @@ class WebRtcP2pManager(
   }
 
   fun disconnectAll() {
+    keepAliveJob?.cancel()
+    keepAliveJob = null
     sessions.keys.toList().forEach { closeSession(it) }
     activeSendJobs.values.forEach { it.cancel() }
     activeSendJobs.clear()
@@ -1078,7 +1400,12 @@ class WebRtcP2pManager(
     private const val TAG = "VaultP2P"
     const val CHUNK_BYTES = 32 * 1024 // 32 KB DataChannel frames
     private const val MAX_BUFFERED_BYTES = 1024L * 1024L // 1 MB backpressure cap
-    private const val CONNECT_TIMEOUT_MS = 18_000L
+    private const val CONNECT_TIMEOUT_MS = 14_000L
+    private const val UI_HYSTERESIS_MS = 11_000L
+    private const val KEEPALIVE_INTERVAL_MS = 7_000L
+    private const val HEARTBEAT_TIMEOUT_MS = 24_000L
+    private const val BG_GRACE_PERIOD_MS = 90_000L
+    private const val SIGNAL_MAX_AGE_MS = 30_000L
     private const val MAX_ICE_RESTARTS = 2
     private const val DATA_CHANNEL_LABEL = "vc_e2ee_v2"
     private const val BINARY_FRAME_MAGIC: Byte = 0x56
@@ -1089,6 +1416,8 @@ class WebRtcP2pManager(
     private const val SIGNAL_ANSWER = "answer"
     private const val SIGNAL_ICE = "ice"
 
+    const val TYPE_KEEPALIVE_PING = "keepalive_ping"
+    const val TYPE_KEEPALIVE_PONG = "keepalive_pong"
     const val TYPE_FILE_META = "file_meta"
     const val TYPE_FILE_ACK = "file_ack"
     const val TYPE_FILE_RESUME_REQ = "file_resume_req"
@@ -1096,7 +1425,9 @@ class WebRtcP2pManager(
     private val STUN_SERVERS = listOf(
       PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
       PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-      PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
+      PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+      PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+      PeerConnection.IceServer.builder("stun:stun.stunprotocol.org:3478").createIceServer()
     )
   }
 }

@@ -88,7 +88,8 @@ import java.util.UUID
 data class IncomingNotificationEvent(
   val contactId: String,
   val vibrationPattern: VibrationPattern,
-  val silent: Boolean
+  val silent: Boolean,
+  val messageId: String = ""
 )
 
 class VaultRepository(
@@ -362,6 +363,16 @@ class VaultRepository(
   fun connectPeerP2p(peerVcId: String, forceOffer: Boolean = false) {
     if (!networkMonitor.isCurrentlyOnline() || !rtdbTransport.isSignedIn) return
     webRtcP2pManager.connectToPeer(peerVcId, forceOffer = forceOffer)
+  }
+
+  fun retryPeerP2p(peerVcId: String) {
+    if (!networkMonitor.isCurrentlyOnline() || !rtdbTransport.isSignedIn) return
+    webRtcP2pManager.resetBackoffAndRetryPeer(peerVcId)
+  }
+
+  fun retryDisconnectedPeers(peerIds: List<String>) {
+    if (!networkMonitor.isCurrentlyOnline() || !rtdbTransport.isSignedIn) return
+    webRtcP2pManager.retryDisconnectedPeers(peerIds)
   }
 
   fun isDirectP2pOpen(peerVcId: String): Boolean = webRtcP2pManager.isDirectOpen(peerVcId)
@@ -2068,7 +2079,8 @@ class VaultRepository(
       IncomingNotificationEvent(
         contactId = senderId,
         vibrationPattern = VibrationPattern.fromId(contact.vibrationPattern),
-        silent = meta.silent
+        silent = meta.silent,
+        messageId = meta.msgId
       )
     } finally {
       if (complete.tempFile.exists()) {
@@ -2257,7 +2269,8 @@ class VaultRepository(
             notificationEvent = IncomingNotificationEvent(
               contactId = senderId,
               vibrationPattern = VibrationPattern.fromId(contact.vibrationPattern),
-              silent = effectiveSilent
+              silent = effectiveSilent,
+              messageId = effectiveMsgId
             )
           }
         }

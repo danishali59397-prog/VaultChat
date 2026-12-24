@@ -8,15 +8,12 @@ import android.util.LruCache
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
-import com.example.core.backup.VaultBackupManager
-import com.example.core.crypto.CryptoEngine
-import com.example.core.crypto.EcdhKeyManager
-import com.example.core.crypto.EncryptedMediaStore
 import com.example.core.media.SoundEmojiEngine
 import com.example.core.media.StickerProcessor
 import com.example.core.media.VoiceNoteManager
 import com.example.core.network.NetworkMonitor
 import com.example.core.perf.DevicePerfProfile
+import com.example.core.runtime.VaultTransportHub
 import com.example.core.security.AppDisguiseManager
 import com.example.core.security.LockGatePrefs
 import com.example.core.security.LockGateSnapshot
@@ -26,19 +23,12 @@ import com.example.core.update.AppUpdateDialogState
 import com.example.core.update.AppUpdateInfo
 import com.example.core.update.AppUpdateManager
 import com.example.core.update.UpdateCheckResult
-import com.example.data.VaultRepository
 import java.io.File
-import com.example.data.local.PersonalVaultStore
 import com.example.data.local.PinCheckResult
-import com.example.data.local.VaultDatabase
-import com.example.data.local.VaultPreferences
 import com.example.data.local.VaultSecuritySettings
-import com.example.data.transport.FirebaseRtdbTransport
-import com.example.data.transport.LocalHybridRelayRepository
 import com.example.data.transport.P2pTransferProgress
 import com.example.data.transport.PeerP2pState
 import com.example.data.transport.TransportConnectionState
-import com.example.data.transport.WebRtcP2pManager
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AutoDestructTimer
 import com.example.domain.model.AutoLockTimeout
@@ -82,6 +72,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import java.util.UUID
@@ -135,35 +126,12 @@ sealed interface LockUiState {
 class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private val devicePerf = DevicePerfProfile.detect(application)
-  private val cryptoEngine = CryptoEngine()
-  private val database = VaultDatabase.getInstance(application)
-  private val vaultDao = database.vaultDao()
-  private val mediaStore = EncryptedMediaStore(application, cryptoEngine)
-  private val personalVaultStore = PersonalVaultStore(application, cryptoEngine, mediaStore)
-  private val preferences = VaultPreferences(application, cryptoEngine)
-  private val ecdhKeyManager = EcdhKeyManager(cryptoEngine, preferences)
-  private val relayRepository = LocalHybridRelayRepository(vaultDao)
-  private val rtdbTransport = FirebaseRtdbTransport(application, relayRepository)
-  private val webRtcP2pManager = WebRtcP2pManager(application, ecdhKeyManager)
-  private val networkMonitor = NetworkMonitor(application)
-  private val backupManager = VaultBackupManager(application, vaultDao, cryptoEngine, preferences)
-  private val repository = VaultRepository(
-    vaultDao = vaultDao,
-    cryptoEngine = cryptoEngine,
-    ecdhKeyManager = ecdhKeyManager,
-    mediaStore = mediaStore,
-    personalVaultStore = personalVaultStore,
-    preferences = preferences,
-    relayRepository = relayRepository,
-    rtdbTransport = rtdbTransport,
-    webRtcP2pManager = webRtcP2pManager,
-    realTimeTransport = rtdbTransport,
-    networkMonitor = networkMonitor,
-    backupManager = backupManager,
-    cacheDir = application.cacheDir
-  )
+  private val transportHub = VaultTransportHub.get(application)
+  private val networkMonitor = transportHub.networkMonitor
+  private val repository = transportHub.repository
   private val voiceNoteManager = VoiceNoteManager(application)
   private val soundEmojiEngine = SoundEmojiEngine(application)
+  val myVaultId: StateFlow<String> = transportHub.myVaultId
 
   private val initialGate: LockGateSnapshot = LockGatePrefs.read(application)
   private val initialDisguiseMode: AppDisguiseMode = AppDisguiseMode.fromId(initialGate.selectedDisguiseModeId)
@@ -295,6 +263,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
 
   private val _optimisticTextMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+  private val _pendingNotificationChatId = MutableStateFlow<String?>(null)
+  val pendingNotificationChatId: StateFlow<String?> = _pendingNotificationChatId.asStateFlow()
 
   private val _updateDialogState = MutableStateFlow<AppUpdateDialogState>(AppUpdateDialogState.Hidden)
   val updateDialogState: StateFlow<AppUpdateDialogState> = _updateDialogState.asStateFlow()
@@ -314,21 +284,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   init {
-    observeIncomingRtdbEnvelopes()
-    observeIncomingRtdbSignals()
-    observeWebRtcP2pEvents()
-    observeConnectivityForOutbox()
+    transportHub.isVaultLocked = _isLocked.value
+    transportHub.isDecoySession = _isDecoySession.value
+    transportHub.ensureStarted()
+    viewModelScope.launch {
+      transportHub.toastEvents.collect { _toastEvents.tryEmit(it) }
+    }
+    viewModelScope.launch {
+      _isLocked.collect { transportHub.isVaultLocked = it }
+    }
+    viewModelScope.launch {
+      _isDecoySession.collect { transportHub.isDecoySession = it }
+    }
     startBackgroundMaintenanceLoop()
     viewModelScope.launch(Dispatchers.IO) {
       AppUpdateManager.cleanupOldApks(getApplication())
       checkForUpdates(manual = false)
     }
     viewModelScope.launch(Dispatchers.IO) {
-      repository.initializeIdentity()
+      transportHub.identityReady.first { it }
       identityReady = true
-      repository.purgeExpiredMessages()
-      repository.dispatchDueScheduledMessages()
       val current = repository.settings.first()
+      if (current.vaultId.isNotBlank()) {
+        transportHub.refreshCanonicalVaultId(current.vaultId)
+      }
       val resolvedModeId = when {
         current.disguiseMode != AppDisguiseMode.VAULTCHAT -> current.disguiseMode.id
         current.calculatorLockEnabled -> AppDisguiseMode.CALCULATOR.id
@@ -350,118 +329,47 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       _lockGate.value = updatedGate
       if (_lockState.value is LockUiState.Initializing) {
         if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled && resolvedModeId == AppDisguiseMode.VAULTCHAT.id) {
+          transportHub.isVaultLocked = false
           _isLocked.value = false
           _lockState.value = LockUiState.Unlocked
           prewarmActiveChats()
         } else if (current.hasVaultPin || updatedGate.calculatorDisguiseEnabled || resolvedModeId != AppDisguiseMode.VAULTCHAT.id) {
+          transportHub.isVaultLocked = true
           _isLocked.value = true
           _lockState.value = LockUiState.Locked()
         } else {
+          transportHub.isVaultLocked = true
           _isLocked.value = true
           _lockState.value = LockUiState.SetupPin()
         }
       } else if (!_isLocked.value && _lockState.value is LockUiState.Unlocked) {
         prewarmActiveChats()
       }
-      if (networkMonitor.isCurrentlyOnline()) {
-        val connected = repository.connectRtdbAndRegister()
-        if (connected) {
-          val flushed = repository.flushOfflineOutbox()
-          if (flushed > 0) _toastEvents.tryEmit("$flushed queued message(s) sent")
-          val schedSent = repository.dispatchDueScheduledMessages()
-          if (schedSent > 0) _toastEvents.tryEmit("$schedSent scheduled encrypted message sent")
-        }
-      }
     }
   }
 
-  private fun showIncomingStealthNotification(notif: com.example.data.IncomingNotificationEvent?) {
-    if (notif == null || _isDecoySession.value) return
-    val config = settings.value.stealthNotification
-    if (config.enabled) {
-      StealthNotificationHelper.showStealthNotification(
-        context = getApplication(),
-        config = config,
-        isPreview = false,
-        vibrationPattern = notif.vibrationPattern,
-        silent = notif.silent
-      )
-    }
+  fun onNotificationChatRequested(chatId: String?) {
+    val clean = chatId?.trim()?.uppercase()?.takeIf { it.isNotBlank() } ?: return
+    _pendingNotificationChatId.value = clean
   }
 
-  private fun observeIncomingRtdbEnvelopes() {
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.incomingRtdbEnvelopes.collect { env ->
-        showIncomingStealthNotification(repository.processIncomingRtdbEnvelope(env))
-      }
-    }
-  }
-
-  private fun observeIncomingRtdbSignals() {
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.incomingRtdbSignals.collect { sig ->
-        repository.processIncomingRtdbSignal(sig)
-      }
-    }
-  }
-
-  private fun observeWebRtcP2pEvents() {
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.hasAnyDirectP2pOpen.collect { anyOpen ->
-        repository.setAnyDirectP2pOpen(anyOpen)
-      }
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.p2pChannelOpenedEvents.collect { peerVcId ->
-        val flushed = repository.flushOfflineOutboxForPeer(peerVcId)
-        if (flushed > 0) {
-          _toastEvents.tryEmit("P2P Direct open · sent $flushed queued item(s)")
-        } else {
-          _toastEvents.tryEmit("P2P Direct encrypted link established")
-        }
-      }
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.incomingP2pTextFrames.collect { frame ->
-        showIncomingStealthNotification(repository.processIncomingP2pTextFrame(frame))
-      }
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.incomingP2pFileCompleted.collect { complete ->
-        showIncomingStealthNotification(repository.processIncomingP2pFileComplete(complete))
-      }
-    }
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.incomingP2pResumeRequests.collect { (peerVcId, msgId, nextChunk) ->
-        repository.handleP2pResumeRequest(peerVcId, msgId, nextChunk)
-      }
-    }
-    // P2P/TURN failures fall back silently to the encrypted Firebase RTDB relay with zero noisy toast.
-  }
-
-  private fun observeConnectivityForOutbox() {
-    viewModelScope.launch {
-      networkMonitor.isOnline
-        .drop(1)
-        .filter { it }
-        .collect {
-          if (!repository.isRtdbConnected()) {
-            repository.connectRtdbAndRegister()
-          }
-          val flushed = repository.flushOfflineOutbox()
-          if (flushed > 0) {
-            _toastEvents.tryEmit("Back online · $flushed queued message(s) sent")
-          }
-          val schedSent = repository.dispatchDueScheduledMessages()
-          if (schedSent > 0) {
-            _toastEvents.tryEmit("$schedSent scheduled encrypted message sent")
-          }
-        }
-    }
+  fun consumePendingNotificationChat() {
+    _pendingNotificationChatId.value = null
   }
 
   fun connectPeerP2p(peerVcId: String, forceOffer: Boolean = false) {
-    repository.connectPeerP2p(peerVcId, forceOffer = forceOffer)
+    if (forceOffer) {
+      repository.connectPeerP2p(peerVcId, forceOffer = true)
+    } else {
+      repository.retryPeerP2p(peerVcId)
+    }
+  }
+
+  fun retryAllDisconnectedP2p() {
+    val peerIds = contacts.value.map { it.vaultId }.filter { it.isNotBlank() }
+    if (peerIds.isNotEmpty()) {
+      repository.retryDisconnectedPeers(peerIds)
+    }
   }
 
   private fun startBackgroundMaintenanceLoop() {
@@ -492,6 +400,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun setActiveChatPeer(peerId: String?) {
     val clean = peerId?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
     activeChatPeerId = clean
+    transportHub.activeChatPeerId = clean
     if (clean == null) {
       stopActiveChatPolling()
     } else {
@@ -505,7 +414,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       while (isActive && activeChatPeerId != null) {
         if (identityReady && !_isLocked.value && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
           val notifs = repository.pollInboxNow()
-          notifs.forEach { showIncomingStealthNotification(it) }
+          notifs.forEach { transportHub.maybeNotifyIncoming(it) }
         }
         delay(850L)
       }
@@ -521,7 +430,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch(Dispatchers.IO) {
       if (identityReady && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
         val notifs = repository.pollInboxNow()
-        notifs.forEach { showIncomingStealthNotification(it) }
+        notifs.forEach { transportHub.maybeNotifyIncoming(it) }
       }
     }
   }
@@ -585,9 +494,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
     stopBackgroundMaintenanceLoop()
     stopActiveChatPolling()
-    viewModelScope.launch(Dispatchers.IO) {
-      repository.onAppBackgrounded()
-    }
+    transportHub.onAppBackgrounded()
   }
 
   fun onAppResumed() {
@@ -596,18 +503,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     if (activeChatPeerId != null && !_isLocked.value) {
       startActiveChatPolling()
     }
-    if (identityReady) {
-      viewModelScope.launch(Dispatchers.IO) {
-        repository.onAppForegrounded()
-        if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
-          repository.connectRtdbAndRegister()
-        }
-        if (activeChatPeerId != null && !_isLocked.value) {
-          val notifs = repository.pollInboxNow()
-          notifs.forEach { showIncomingStealthNotification(it) }
-        }
-      }
-    }
+    transportHub.onAppResumed()
     val bgAt = backgroundedAtMs
     if (bgAt == 0L) return
     backgroundedAtMs = 0L
@@ -759,6 +655,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   fun unlockViaBiometric() {
     if (_lockState.value is LockUiState.Locked) {
       backgroundedAtMs = 0L
+      transportHub.isDecoySession = false
+      transportHub.isVaultLocked = false
       _isDecoySession.value = false
       _lockState.value = LockUiState.Unlocked
       _isLocked.value = false
@@ -775,6 +673,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val gate = _lockGate.value
     val hasPin = settings.value.hasVaultPin || gate.hasVaultPin || gate.calculatorDisguiseEnabled
     // 1. Synchronous fail-closed lock gate FIRST — zero work before this line!
+    transportHub.isVaultLocked = true
+    transportHub.isDecoySession = false
     _isLocked.value = true
     _lockState.value = if (hasPin) LockUiState.Locked() else LockUiState.SetupPin()
     _isDecoySession.value = false
@@ -992,35 +892,65 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun mergeOptimisticMessages(
     dbMessages: List<ChatMessage>,
-    optimistic: List<ChatMessage>
+    optimistic: List<ChatMessage>,
+    canonicalMyId: String
   ): List<ChatMessage> {
-    if (optimistic.isEmpty()) return dbMessages
-    val dbIds = dbMessages.asSequence().map { it.id }.toHashSet()
-    val stillPending = optimistic.filterNot { it.id in dbIds }
-    if (stillPending.isEmpty()) return dbMessages
-    return (dbMessages + stillPending).sortedBy { it.createdAt }
+    val byId = LinkedHashMap<String, ChatMessage>(dbMessages.size + optimistic.size)
+    for (msg in dbMessages) {
+      val resolved = if (msg.senderId.isNotBlank() && canonicalMyId.isNotBlank()) {
+        msg.copy(isOutgoing = msg.senderId.equals(canonicalMyId, ignoreCase = true))
+      } else {
+        msg
+      }
+      byId[resolved.id] = resolved
+    }
+    val pendingOptIds = if (optimistic.isEmpty()) emptySet() else HashSet<String>(optimistic.size)
+    for (msg in optimistic) {
+      if (!byId.containsKey(msg.id)) {
+        byId[msg.id] = msg
+        (pendingOptIds as MutableSet<String>).add(msg.id)
+      }
+    }
+    return byId.values.sortedWith(
+      compareBy<ChatMessage> { it.id in pendingOptIds }
+        .thenBy { it.createdAt }
+        .thenBy { it.sequence }
+        .thenBy { it.id }
+    )
   }
 
   fun observeMessages(contactId: String): Flow<List<ChatMessage>> {
     val key = contactId.uppercase()
-    return combine(repository.observeMessages(contactId), _optimisticTextMessages) { list, optMap ->
-      mergeOptimisticMessages(list, optMap[key].orEmpty())
-    }.onEach { list ->
-      if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
-        cachedMessages[key] = list
-      }
+    return combine(
+      repository.observeMessages(contactId),
+      _optimisticTextMessages,
+      myVaultId
+    ) { list, optMap, myId ->
+      mergeOptimisticMessages(list, optMap[key].orEmpty(), myId)
     }
+      .flowOn(Dispatchers.Default)
+      .onEach { list ->
+        if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
+          cachedMessages[key] = list
+        }
+      }
   }
 
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> {
     val key = contactId.uppercase()
-    return combine(repository.observeRecentMessages(contactId, limit), _optimisticTextMessages) { list, optMap ->
-      mergeOptimisticMessages(list, optMap[key].orEmpty())
-    }.onEach { list ->
-      if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
-        cachedMessages[key] = list
-      }
+    return combine(
+      repository.observeRecentMessages(contactId, limit),
+      _optimisticTextMessages,
+      myVaultId
+    ) { list, optMap, myId ->
+      mergeOptimisticMessages(list, optMap[key].orEmpty(), myId)
     }
+      .flowOn(Dispatchers.Default)
+      .onEach { list ->
+        if (list.isNotEmpty() || !cachedMessages.containsKey(key)) {
+          cachedMessages[key] = list
+        }
+      }
   }
 
   fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
@@ -2456,6 +2386,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       _pendingMediaUploads.value = emptyMap()
       repository.clearEphemeralMediaCaches()
       _isDecoySession.value = false
+      transportHub.resetForPanicWipe()
       repository.executePanicWipe(isDuressTrigger = false)
       _wipeUnlockedSignal.tryEmit(Unit)
       _toastEvents.tryEmit("Vault shredded & hardware key rotated")
@@ -2478,9 +2409,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     stopAmplitudePolling()
     stopPlaybackProgressPolling()
     discardVoicePreview()
-    webRtcP2pManager.release()
-    rtdbTransport.detachAll()
-    networkMonitor.unregister()
+    // Transport hub (WebRTC P2P + RTDB relay + NetworkMonitor) stays alive across Activity recreation/switches.
     voiceNoteManager.release()
     soundEmojiEngine.release()
     decryptedBitmapCache.evictAll()

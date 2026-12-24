@@ -303,7 +303,9 @@ fun ContactProfileScreen(
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(8.dp),
-              modifier = Modifier.testTag("profile_peer_p2p_state")
+              modifier = Modifier
+                .clickable(enabled = !peerP2pState.isDirectOpen) { onConnectP2p() }
+                .testTag("profile_peer_p2p_state")
             ) {
               Box(
                 modifier = Modifier
