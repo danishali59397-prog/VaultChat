@@ -507,13 +507,16 @@ fun VaultApp(
                       fadeOut(tween(160))
                   }
                 ) { entry ->
-                  val contactId = entry.arguments?.getString("contactId").orEmpty()
+                  val rawContactId = entry.arguments?.getString("contactId").orEmpty()
+                  val contactId = rawContactId.trim().uppercase()
                   val initialContact = remember(contactId) { viewModel.getCachedContact(contactId) }
                   val contactFlow = remember(contactId) { viewModel.observeContact(contactId) }
                   val emittedContact by contactFlow.collectAsStateWithLifecycle(initialValue = initialContact)
                   val contact = emittedContact ?: initialContact
                   var messageLimit by remember(contactId) { mutableIntStateOf(60) }
-                  val initialMessages = remember(contactId) { viewModel.getCachedMessages(contactId) }
+                  val initialMessages = remember(contactId) {
+                    if (isDecoySession) emptyList() else viewModel.preloadMessagesSync(contactId, 40)
+                  }
                   val messagesFlow = remember(contactId, messageLimit) {
                     viewModel.observeRecentMessages(contactId, messageLimit)
                   }
@@ -530,9 +533,9 @@ fun VaultApp(
                     else -> retainedMessages
                   }
                   val pendingUploadsMap by viewModel.pendingMediaUploads.collectAsStateWithLifecycle()
-                  val pendingUploads = pendingUploadsMap[contactId.uppercase()].orEmpty()
+                  val pendingUploads = pendingUploadsMap[contactId].orEmpty()
                   val totalCountFlow = remember(contactId) { viewModel.observeMessageCount(contactId) }
-                  val totalCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = 0)
+                  val totalCount by totalCountFlow.collectAsStateWithLifecycle(initialValue = initialMessages.size)
                   val initialChatTheme = remember(contactId) { viewModel.getCachedChatTheme(contactId) }
                   val chatThemeFlow = remember(contactId) { viewModel.observeChatTheme(contactId) }
                   val chatTheme by chatThemeFlow.collectAsStateWithLifecycle(initialValue = initialChatTheme)

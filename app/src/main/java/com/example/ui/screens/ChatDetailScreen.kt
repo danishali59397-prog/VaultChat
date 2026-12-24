@@ -628,6 +628,8 @@ fun ChatDetailScreen(
   var lastSeenNewestId by remember(chatKey) { mutableStateOf(messages.lastOrNull()?.id) }
   var showNewMessagePill by remember(chatKey) { mutableStateOf(false) }
   var unreadSinceScrollUp by remember(chatKey) { mutableIntStateOf(0) }
+  // Captures (anchorRowKey, firstVisibleItemScrollOffset) before prepending older pages so the viewport stays frozen
+  var pendingScrollAnchor by remember(chatKey) { mutableStateOf<Pair<String, Int>?>(null) }
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
 
@@ -658,18 +660,39 @@ fun ChatDetailScreen(
     wasImeOpen = imeOpen
   }
 
-  LaunchedEffect(messages.size, messages.lastOrNull()?.id) {
+  LaunchedEffect(messages.size, messages.lastOrNull()?.id, reversedRows) {
     val newest = messages.lastOrNull()
     val delta = (messages.size - lastSeenMessageCount).coerceAtLeast(0)
-    val hasNew = delta > 0 ||
-      (newest != null && newest.id != lastSeenNewestId && lastSeenNewestId != null)
-    if (hasNew) {
+    val anchor = pendingScrollAnchor
+    val newestChanged = newest != null && lastSeenNewestId != null && newest.id != lastSeenNewestId
+
+    if (anchor != null && delta > 0) {
+      val (anchorKey, anchorOffset) = anchor
+      if (anchorKey.isNotBlank()) {
+        val rowIdx = reversedRows.indexOfFirst { it.key == anchorKey }
+        if (rowIdx >= 0) {
+          listState.scrollToItem(
+            index = (rowIdx + pendingUploads.size).coerceAtLeast(0),
+            scrollOffset = anchorOffset
+          )
+        }
+      }
+      pendingScrollAnchor = null
+      lastSeenMessageCount = messages.size
+      lastSeenNewestId = newest?.id
+      return@LaunchedEffect
+    }
+
+    val isPrependOnly = delta > 0 && !newestChanged && lastSeenNewestId != null
+    if (!isPrependOnly && (newestChanged || (delta > 0 && lastSeenNewestId == null))) {
       if (isNearBottom || newest?.isOutgoing == true) {
-        listState.scrollToItem(0)
-        showNewMessagePill = false
-        unreadSinceScrollUp = 0
+        if (pendingScrollAnchor == null) {
+          listState.scrollToItem(0)
+          showNewMessagePill = false
+          unreadSinceScrollUp = 0
+        }
       } else {
-        unreadSinceScrollUp += if (delta > 0) delta else 1
+        unreadSinceScrollUp += 1
         showNewMessagePill = true
       }
     }
@@ -1543,7 +1566,14 @@ fun ChatDetailScreen(
                 contentAlignment = Alignment.Center
               ) {
                 Surface(
-                  onClick = onLoadOlderMessages,
+                  onClick = {
+                    val firstIdx = listState.firstVisibleItemIndex
+                    val firstOffset = listState.firstVisibleItemScrollOffset
+                    val rowIdx = firstIdx - pendingUploads.size
+                    val anchorKey = reversedRows.getOrNull(rowIdx)?.key.orEmpty()
+                    pendingScrollAnchor = anchorKey to firstOffset
+                    onLoadOlderMessages()
+                  },
                   shape = CircleShape,
                   color = palette.surfaceElevated.copy(alpha = 0.85f),
                   border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.45f)),

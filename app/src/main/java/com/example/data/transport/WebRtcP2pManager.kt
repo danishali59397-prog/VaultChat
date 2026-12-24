@@ -284,11 +284,34 @@ class WebRtcP2pManager(
     }
   }
 
+  @Volatile
+  private var justResumedUntilMs: Long = 0L
+
+  fun isRecentlyResumed(): Boolean = System.currentTimeMillis() < justResumedUntilMs
+
   fun isDirectOpen(peerVaultId: String): Boolean {
     val cleanId = peerVaultId.trim().uppercase()
-    val dc = sessions[cleanId]?.dataChannel ?: return false
+    val session = sessions[cleanId] ?: return false
+    val dc = session.dataChannel ?: return false
     return runCatching { dc.state() == DataChannel.State.OPEN }.getOrDefault(false) &&
-      sessions[cleanId]?.isChannelOpen == true
+      session.isChannelOpen
+  }
+
+  /**
+   * Stronger send-time guard: ensures the DataChannel is OPEN, not congested, and has a
+   * recent heartbeat so sends never disappear into a dead/stale buffer after app switching.
+   */
+  fun isChannelResponsive(peerVaultId: String): Boolean {
+    val cleanId = peerVaultId.trim().uppercase()
+    val session = sessions[cleanId] ?: return false
+    val dc = session.dataChannel ?: return false
+    if (!session.isChannelOpen) return false
+    val stateOpen = runCatching { dc.state() == DataChannel.State.OPEN }.getOrDefault(false)
+    if (!stateOpen) return false
+    val bufferedOk = runCatching { dc.bufferedAmount() <= MAX_JSON_BUFFERED_BYTES }.getOrDefault(false)
+    if (!bufferedOk) return false
+    val heartbeatAge = System.currentTimeMillis() - session.lastHeartbeatAtMs
+    return heartbeatAge <= HEARTBEAT_TIMEOUT_MS
   }
 
   fun peerStateOf(peerVaultId: String): PeerP2pState {
@@ -312,6 +335,7 @@ class WebRtcP2pManager(
   fun onAppForegrounded() {
     isInBackground = false
     backgroundedAtMs = 0L
+    justResumedUntilMs = System.currentTimeMillis() + RESUME_DUAL_ROUTE_WINDOW_MS
     // Ping open DataChannels immediately; silently renegotiate any that genuinely closed.
     sessions.entries.toList().forEach { (peerId, session) ->
       if (isDirectOpen(peerId)) {
@@ -985,8 +1009,13 @@ class WebRtcP2pManager(
   suspend fun sendEncryptedJson(peerVaultId: String, payloadJson: JSONObject): Boolean =
     withContext(Dispatchers.IO) {
       val cleanPeer = peerVaultId.trim().uppercase()
-      val dc = sessions[cleanPeer]?.dataChannel ?: return@withContext false
-      if (!isDirectOpen(cleanPeer)) return@withContext false
+      val session = sessions[cleanPeer] ?: return@withContext false
+      val dc = session.dataChannel ?: return@withContext false
+      val isKeepAlive = payloadJson.optString("type", "").let {
+        it == TYPE_KEEPALIVE_PING || it == TYPE_KEEPALIVE_PONG
+      }
+      val ready = if (isKeepAlive) isDirectOpen(cleanPeer) else isChannelResponsive(cleanPeer)
+      if (!ready) return@withContext false
       val key = derivePeerKey(cleanPeer) ?: return@withContext false
       val myId = myVaultIdProvider().trim().uppercase()
       val aad = "p2p_json|$myId->$cleanPeer"
@@ -995,43 +1024,47 @@ class WebRtcP2pManager(
       val sent = runCatching {
         dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
       }.getOrDefault(false)
+      if (!sent && !isKeepAlive) {
+        session.isChannelOpen = false
+      }
       sent
     }
 
   private suspend fun handleIncomingTextFrame(peerVaultId: String, payloadB64: String) {
-    val key = derivePeerKey(peerVaultId) ?: return
+    val cleanPeer = peerVaultId.trim().uppercase()
+    val key = derivePeerKey(cleanPeer) ?: return
     val myId = myVaultIdProvider().trim().uppercase()
-    val aad = "p2p_json|$peerVaultId->$myId"
+    val aad = "p2p_json|$cleanPeer->$myId"
     val jsonStr = ecdhKeyManager.decryptEnvelope(key, payloadB64, aad).getOrNull() ?: return
     val json = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
 
     when (json.optString("type", "")) {
       TYPE_KEEPALIVE_PING -> {
-        sessions[peerVaultId]?.lastHeartbeatAtMs = System.currentTimeMillis()
+        sessions[cleanPeer]?.lastHeartbeatAtMs = System.currentTimeMillis()
         sendEncryptedJson(
-          peerVaultId,
+          cleanPeer,
           JSONObject()
             .put("type", TYPE_KEEPALIVE_PONG)
             .put("ts", json.optLong("ts", System.currentTimeMillis()))
         )
       }
       TYPE_KEEPALIVE_PONG -> {
-        sessions[peerVaultId]?.lastHeartbeatAtMs = System.currentTimeMillis()
+        sessions[cleanPeer]?.lastHeartbeatAtMs = System.currentTimeMillis()
       }
       TYPE_FILE_META -> {
         val meta = P2pIncomingFileMeta.fromJson(json) ?: return
         if (cancelledMessageIds.contains(meta.msgId)) return
-        initOrResumeIncomingTransfer(peerVaultId, meta)
+        initOrResumeIncomingTransfer(cleanPeer, meta)
       }
       TYPE_FILE_RESUME_REQ -> {
         val msgId = json.optString("msgId", "")
         val nextChunk = json.optLong("nextChunkIndex", 0L).coerceAtLeast(0L)
         if (msgId.isNotBlank()) {
-          _incomingResumeRequests.tryEmit(Triple(peerVaultId, msgId, nextChunk))
+          _incomingResumeRequests.tryEmit(Triple(cleanPeer, msgId, nextChunk))
         }
       }
       else -> {
-        _incomingTextFrames.tryEmit(P2pTextFrame(peerVaultId, json))
+        _incomingTextFrames.tryEmit(P2pTextFrame(cleanPeer, json))
       }
     }
   }
@@ -1404,6 +1437,8 @@ class WebRtcP2pManager(
     private const val UI_HYSTERESIS_MS = 11_000L
     private const val KEEPALIVE_INTERVAL_MS = 7_000L
     private const val HEARTBEAT_TIMEOUT_MS = 24_000L
+    private const val RESUME_DUAL_ROUTE_WINDOW_MS = 4_000L
+    private const val MAX_JSON_BUFFERED_BYTES = 512L * 1024L
     private const val BG_GRACE_PERIOD_MS = 90_000L
     private const val SIGNAL_MAX_AGE_MS = 30_000L
     private const val MAX_ICE_RESTARTS = 2

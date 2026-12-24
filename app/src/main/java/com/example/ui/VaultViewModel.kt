@@ -78,7 +78,9 @@ import kotlinx.coroutines.flow.stateIn
 import java.util.UUID
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class VoicePreviewState(
   val contactId: String,
@@ -256,6 +258,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private var prewarmJob: Job? = null
   private var maintenanceJob: Job? = null
   private var activeChatPollJob: Job? = null
+  private var outboxRetryJob: Job? = null
   @Volatile
   private var activeChatPeerId: String? = null
 
@@ -263,6 +266,8 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   val pendingMediaUploads: StateFlow<Map<String, List<PendingMediaUpload>>> = _pendingMediaUploads.asStateFlow()
 
   private val _optimisticTextMessages = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
+  // Real-time stream cache populated directly by VaultRepository on receive so open chats update instantaneously
+  private val _liveIncomingByPeer = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
   private val _pendingNotificationChatId = MutableStateFlow<String?>(null)
   val pendingNotificationChatId: StateFlow<String?> = _pendingNotificationChatId.asStateFlow()
 
@@ -295,6 +300,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
     viewModelScope.launch {
       _isDecoySession.collect { transportHub.isDecoySession = it }
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.liveIncomingMessages.collect { incoming ->
+        val peerKey = incoming.contactId.trim().uppercase()
+        if (peerKey.isBlank()) return@collect
+        val currentMap = _liveIncomingByPeer.value
+        val existingList = currentMap[peerKey].orEmpty()
+        if (existingList.none { it.id == incoming.id }) {
+          val updated = (existingList + incoming).takeLast(40)
+          _liveIncomingByPeer.value = currentMap + (peerKey to updated)
+        }
+      }
     }
     startBackgroundMaintenanceLoop()
     viewModelScope.launch(Dispatchers.IO) {
@@ -405,6 +422,40 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       stopActiveChatPolling()
     } else {
       startActiveChatPolling()
+      triggerCatchUpSyncForPeer(clean)
+    }
+  }
+
+  private fun triggerCatchUpSyncForPeer(peerKey: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      transportHub.identityReady.first { it }
+      if (networkMonitor.isCurrentlyOnline()) {
+        if (!repository.isRtdbConnected()) {
+          repository.connectRtdbAndRegister()
+        }
+        val notifs = repository.pollInboxNow()
+        notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+        repository.flushOfflineOutboxForPeer(peerKey)
+      }
+    }
+  }
+
+  private fun scheduleOutboxRetryBurst() {
+    if (outboxRetryJob?.isActive == true) return
+    outboxRetryJob = viewModelScope.launch(Dispatchers.IO) {
+      val delaysMs = longArrayOf(1_500L, 3_500L, 8_000L)
+      for (waitMs in delaysMs) {
+        delay(waitMs)
+        if (!networkMonitor.isCurrentlyOnline()) continue
+        if (!repository.isRtdbConnected()) {
+          repository.connectRtdbAndRegister()
+        }
+        val flushed = repository.flushOfflineOutbox()
+        if (flushed > 0) {
+          val notifs = repository.pollInboxNow()
+          notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+        }
+      }
     }
   }
 
@@ -412,9 +463,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     if (activeChatPollJob?.isActive == true) return
     activeChatPollJob = viewModelScope.launch(Dispatchers.IO) {
       while (isActive && activeChatPeerId != null) {
-        if (identityReady && !_isLocked.value && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
-          val notifs = repository.pollInboxNow()
-          notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+        if (identityReady && !_isLocked.value && networkMonitor.isCurrentlyOnline()) {
+          if (!repository.isRtdbConnected()) {
+            repository.connectRtdbAndRegister()
+          }
+          if (repository.isRtdbConnected()) {
+            val notifs = repository.pollInboxNow()
+            notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+          }
         }
         delay(850L)
       }
@@ -428,9 +484,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun triggerImmediateInboxPoll() {
     viewModelScope.launch(Dispatchers.IO) {
-      if (identityReady && networkMonitor.isCurrentlyOnline() && repository.isRtdbConnected()) {
-        val notifs = repository.pollInboxNow()
-        notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+      if (identityReady && networkMonitor.isCurrentlyOnline()) {
+        if (!repository.isRtdbConnected()) {
+          repository.connectRtdbAndRegister()
+        }
+        if (repository.isRtdbConnected()) {
+          val notifs = repository.pollInboxNow()
+          notifs.forEach { transportHub.maybeNotifyIncoming(it) }
+        }
       }
     }
   }
@@ -689,6 +750,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     cachedContacts.clear()
     cachedMessages.clear()
     cachedChatThemes.clear()
+    _liveIncomingByPeer.value = emptyMap()
 
     // 2. Async non-blocking teardown behind the already-visible Calculator / Lock screen
     viewModelScope.launch(Dispatchers.IO) {
@@ -820,6 +882,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     cachedContacts.clear()
     cachedMessages.clear()
     cachedChatThemes.clear()
+    _liveIncomingByPeer.value = emptyMap()
     _pendingMediaUploads.value = emptyMap()
     _optimisticTextMessages.value = emptyMap()
     repository.clearEphemeralMediaCaches()
@@ -885,17 +948,41 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun observeContact(vaultId: String): Flow<VaultContact?> =
-    repository.observeContact(vaultId).onEach { found ->
-      if (found != null) cachedContacts[vaultId.uppercase()] = found
+  /**
+   * Synchronously preloads up to [limit] latest messages from Room when entering a chat with a
+   * cold cache so Frame 1 never flashes an empty E2EE banner when local history exists.
+   */
+  fun preloadMessagesSync(contactId: String, limit: Int = 40): List<ChatMessage> {
+    val key = contactId.trim().uppercase()
+    if (key.isBlank() || _isLocked.value || _isDecoySession.value) return emptyList()
+    cachedMessages[key]?.takeIf { it.isNotEmpty() }?.let { return it }
+    val loaded = runCatching {
+      runBlocking(Dispatchers.IO) {
+        withTimeoutOrNull(450L) {
+          repository.getRecentMessagesSnapshot(key, limit)
+        }
+      }
+    }.getOrNull().orEmpty()
+    if (loaded.isNotEmpty()) {
+      cachedMessages[key] = loaded
     }
+    return loaded
+  }
+
+  fun observeContact(vaultId: String): Flow<VaultContact?> {
+    val key = vaultId.trim().uppercase()
+    return repository.observeContact(key).onEach { found ->
+      if (found != null) cachedContacts[key] = found
+    }
+  }
 
   private fun mergeOptimisticMessages(
     dbMessages: List<ChatMessage>,
+    liveIncoming: List<ChatMessage>,
     optimistic: List<ChatMessage>,
     canonicalMyId: String
   ): List<ChatMessage> {
-    val byId = LinkedHashMap<String, ChatMessage>(dbMessages.size + optimistic.size)
+    val byId = LinkedHashMap<String, ChatMessage>(dbMessages.size + liveIncoming.size + optimistic.size)
     for (msg in dbMessages) {
       val resolved = if (msg.senderId.isNotBlank() && canonicalMyId.isNotBlank()) {
         msg.copy(isOutgoing = msg.senderId.equals(canonicalMyId, ignoreCase = true))
@@ -903,6 +990,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         msg
       }
       byId[resolved.id] = resolved
+    }
+    for (msg in liveIncoming) {
+      if (!byId.containsKey(msg.id)) {
+        val resolved = if (msg.senderId.isNotBlank() && canonicalMyId.isNotBlank()) {
+          msg.copy(isOutgoing = msg.senderId.equals(canonicalMyId, ignoreCase = true))
+        } else {
+          msg
+        }
+        byId[resolved.id] = resolved
+      }
     }
     val pendingOptIds = if (optimistic.isEmpty()) emptySet() else HashSet<String>(optimistic.size)
     for (msg in optimistic) {
@@ -919,14 +1016,29 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     )
   }
 
+  private fun prunePersistedLiveIncoming(peerKey: String, dbMessages: List<ChatMessage>) {
+    val existingLive = _liveIncomingByPeer.value[peerKey] ?: return
+    if (existingLive.isEmpty() || dbMessages.isEmpty()) return
+    val dbIds = dbMessages.asSequence().map { it.id }.toHashSet()
+    val remaining = existingLive.filterNot { it.id in dbIds }
+    if (remaining.size != existingLive.size) {
+      _liveIncomingByPeer.value = if (remaining.isEmpty()) {
+        _liveIncomingByPeer.value - peerKey
+      } else {
+        _liveIncomingByPeer.value + (peerKey to remaining)
+      }
+    }
+  }
+
   fun observeMessages(contactId: String): Flow<List<ChatMessage>> {
-    val key = contactId.uppercase()
+    val key = contactId.trim().uppercase()
     return combine(
-      repository.observeMessages(contactId),
+      repository.observeMessages(key).onEach { prunePersistedLiveIncoming(key, it) },
+      _liveIncomingByPeer,
       _optimisticTextMessages,
       myVaultId
-    ) { list, optMap, myId ->
-      mergeOptimisticMessages(list, optMap[key].orEmpty(), myId)
+    ) { list, liveMap, optMap, myId ->
+      mergeOptimisticMessages(list, liveMap[key].orEmpty(), optMap[key].orEmpty(), myId)
     }
       .flowOn(Dispatchers.Default)
       .onEach { list ->
@@ -937,13 +1049,14 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<ChatMessage>> {
-    val key = contactId.uppercase()
+    val key = contactId.trim().uppercase()
     return combine(
-      repository.observeRecentMessages(contactId, limit),
+      repository.observeRecentMessages(key, limit).onEach { prunePersistedLiveIncoming(key, it) },
+      _liveIncomingByPeer,
       _optimisticTextMessages,
       myVaultId
-    ) { list, optMap, myId ->
-      mergeOptimisticMessages(list, optMap[key].orEmpty(), myId)
+    ) { list, liveMap, optMap, myId ->
+      mergeOptimisticMessages(list, liveMap[key].orEmpty(), optMap[key].orEmpty(), myId)
     }
       .flowOn(Dispatchers.Default)
       .onEach { list ->
@@ -953,7 +1066,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       }
   }
 
-  fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId)
+  fun observeMessageCount(contactId: String): Flow<Int> = repository.observeMessageCount(contactId.trim().uppercase())
 
   fun observeChatTheme(contactId: String): Flow<ChatThemeConfig> {
     val key = contactId.uppercase()
@@ -1031,6 +1144,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         _toastEvents.tryEmit("Could not send message")
       } else {
         triggerImmediateInboxPoll()
+        scheduleOutboxRetryBurst()
         if (isSilent) {
           _toastEvents.tryEmit("Sent silently · no sound/vibration")
         }
@@ -2383,6 +2497,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       cachedContacts.clear()
       cachedMessages.clear()
       cachedChatThemes.clear()
+      _liveIncomingByPeer.value = emptyMap()
       _pendingMediaUploads.value = emptyMap()
       repository.clearEphemeralMediaCaches()
       _isDecoySession.value = false

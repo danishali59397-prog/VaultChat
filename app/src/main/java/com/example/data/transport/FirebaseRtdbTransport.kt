@@ -704,6 +704,7 @@ class FirebaseRtdbTransport(
     const val TYPE_BUCKET_UPDATE = "bucket_update"
     const val TYPE_POLL_VOTE = "poll_vote"
     const val TYPE_SECRET_REVEAL = "secret_reveal"
+    const val TYPE_DELIVERY_ACK = "delivery_ack"
 
     private const val PATH_USERS = "users"
     private const val PATH_INBOXES = "inboxes"

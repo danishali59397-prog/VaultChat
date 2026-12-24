@@ -193,16 +193,19 @@ class VaultTransportHub private constructor(context: Context) {
     VaultRelayService.startSafely(appContext)
     repository.onAppForegrounded()
     webRtcP2pManager.onAppForegrounded()
-    if (_identityReady.value) {
-      scope.launch {
-        if (networkMonitor.isCurrentlyOnline() && !repository.isRtdbConnected()) {
+    scope.launch {
+      identityReady.first { it }
+      if (networkMonitor.isCurrentlyOnline()) {
+        if (!repository.isRtdbConnected()) {
           repository.connectRtdbAndRegister()
         }
-        val activePeer = activeChatPeerId
-        if (activePeer != null && !isVaultLocked) {
-          val notifs = repository.pollInboxNow()
-          notifs.forEach { maybeNotifyIncoming(it) }
+        val notifs = repository.pollInboxNow()
+        notifs.forEach { maybeNotifyIncoming(it) }
+        val flushed = repository.flushOfflineOutbox()
+        if (flushed > 0) {
+          _toastEvents.tryEmit("$flushed queued message(s) sent")
         }
+        repository.dispatchDueScheduledMessages()
       }
     }
   }
