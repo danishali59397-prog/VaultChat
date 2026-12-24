@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.inputmethod.InputMethodManager
 // TODO: Re-enable FLAG_SECURE only at final release
 // import android.view.WindowManager
 import androidx.activity.SystemBarStyle
@@ -18,12 +19,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.security.BiometricHelper
 import com.example.core.security.LockGatePrefs
+import com.example.core.security.LockGateSnapshot
 import com.example.core.security.ShakePanicDetector
 import com.example.core.security.StealthNotificationHelper
 import com.example.ui.VaultApp
@@ -52,7 +56,11 @@ class MainActivity : FragmentActivity() {
 
     // Fail closed synchronously BEFORE the first Compose frame so no real screen can flash.
     val initialGate = LockGatePrefs.read(this)
+    applyRecentsScreenshotPolicy(initialGate)
     viewModel.primeLockGate(initialGate)
+    if (initialGate.mustStartLocked) {
+      hideSoftKeyboardSync()
+    }
     handleNotificationIntent(intent)
     requestPostNotificationsIfNeeded()
 
@@ -60,8 +68,8 @@ class MainActivity : FragmentActivity() {
       context = this,
       initialSensitivity = initialGate.shakeSensitivity
     ) {
-      if (!viewModel.isLocked.value && viewModel.lockGate.value.shakeLockEnabled) {
-        viewModel.lockVaultNow()
+      if (!viewModel.isLockedImmediate && viewModel.lockGate.value.shakeLockEnabled) {
+        lockVaultImmediately()
       }
     }
 
@@ -71,10 +79,19 @@ class MainActivity : FragmentActivity() {
     )
 
     lifecycleScope.launch {
+      repeatOnLifecycle(Lifecycle.State.STARTED) {
+        viewModel.lockGate.collect { gate ->
+          applyRecentsScreenshotPolicy(gate)
+        }
+      }
+    }
+
+    lifecycleScope.launch {
       repeatOnLifecycle(Lifecycle.State.RESUMED) {
         combine(viewModel.isLocked, viewModel.lockGate) { locked, gate ->
           locked to gate
         }.collect { (locked, gate) ->
+          applyRecentsScreenshotPolicy(gate)
           shakeDetector?.sensitivity = gate.shakeSensitivity
           if (isResumedForShake && !locked && gate.shakeLockEnabled) {
             shakeDetector?.start()
@@ -134,19 +151,76 @@ class MainActivity : FragmentActivity() {
     }
   }
 
+  private fun applyRecentsScreenshotPolicy(gate: LockGateSnapshot) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      val protect = gate.isDisguiseActive || gate.appLockEnabled
+      setRecentsScreenshotEnabled(!protect)
+    }
+  }
+
+  private fun shouldLockForLifecycle(gate: LockGateSnapshot): Boolean =
+    gate.isDisguiseActive || (gate.appLockEnabled && gate.lockOnBackground)
+
+  private fun hideSoftKeyboardSync() {
+    val decor = window?.decorView ?: return
+    currentFocus?.clearFocus()
+    runCatching {
+      WindowInsetsControllerCompat(window, decor).hide(WindowInsetsCompat.Type.ime())
+    }
+    runCatching {
+      getSystemService(InputMethodManager::class.java)
+        ?.hideSoftInputFromWindow(decor.windowToken, 0)
+    }
+  }
+
+  private fun lockVaultImmediately() {
+    hideSoftKeyboardSync()
+    viewModel.lockVaultNow()
+    hideSoftKeyboardSync()
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    if (!isChangingConfigurations && !viewModel.isAutoLockSuppressed()) {
+      val gate = LockGatePrefs.read(this)
+      applyRecentsScreenshotPolicy(gate)
+      if (shouldLockForLifecycle(gate)) {
+        lockVaultImmediately()
+      }
+    }
+  }
+
+  override fun onRestart() {
+    super.onRestart()
+    val gate = LockGatePrefs.read(this)
+    applyRecentsScreenshotPolicy(gate)
+    if (!isChangingConfigurations && !viewModel.isAutoLockSuppressed() && shouldLockForLifecycle(gate)) {
+      lockVaultImmediately()
+    }
+  }
+
   override fun onStart() {
     super.onStart()
     // Fail closed BEFORE the window becomes visible on warm resume or launcher alias switches.
+    val gate = LockGatePrefs.read(this)
+    applyRecentsScreenshotPolicy(gate)
     viewModel.onAppStarted()
+    if (viewModel.isLockedImmediate) {
+      hideSoftKeyboardSync()
+    }
   }
 
   override fun onResume() {
     super.onResume()
     isResumedForShake = true
     viewModel.onAppResumed()
+    if (viewModel.isLockedImmediate) {
+      hideSoftKeyboardSync()
+    }
     val gate = viewModel.lockGate.value
+    applyRecentsScreenshotPolicy(gate)
     shakeDetector?.sensitivity = gate.shakeSensitivity
-    if (!viewModel.isLocked.value && gate.shakeLockEnabled) {
+    if (!viewModel.isLockedImmediate && gate.shakeLockEnabled) {
       shakeDetector?.start()
     } else {
       shakeDetector?.stop()
@@ -158,12 +232,21 @@ class MainActivity : FragmentActivity() {
     shakeDetector?.stop()
     // Flip lock synchronously on pause so Recents/app-switch never captures VaultChat content.
     viewModel.onAppPaused()
+    if (viewModel.isLockedImmediate) {
+      hideSoftKeyboardSync()
+    }
     super.onPause()
   }
 
   override fun onStop() {
     isResumedForShake = false
     shakeDetector?.stop()
+    if (!isChangingConfigurations && !viewModel.isAutoLockSuppressed()) {
+      val gate = LockGatePrefs.read(this)
+      if (shouldLockForLifecycle(gate)) {
+        lockVaultImmediately()
+      }
+    }
     viewModel.onAppBackgrounded()
     super.onStop()
   }

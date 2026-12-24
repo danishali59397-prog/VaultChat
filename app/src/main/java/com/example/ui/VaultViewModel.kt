@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
@@ -195,6 +198,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   private val _isLocked = MutableStateFlow(_lockGate.value.mustStartLocked)
   val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
 
+  // Synchronous main-thread Compose state so Frame 0 hard-cuts to Lock/Disguise with zero Flow lag
+  var isLockedImmediate by mutableStateOf(_lockGate.value.mustStartLocked)
+    private set
+
+  private fun setLockedState(locked: Boolean) {
+    isLockedImmediate = locked
+    _isLocked.value = locked
+  }
+
   // Tracks whether the user has unlocked the real vault at least once in this process so NavHost
   // stays mounted behind the opaque lock overlay across app switches (zero teardown/black flash).
   private val _hasUnlockedRealSession = MutableStateFlow(!_lockGate.value.mustStartLocked)
@@ -364,16 +376,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
         if (!current.appLockEnabled && !updatedGate.calculatorDisguiseEnabled && resolvedModeId == AppDisguiseMode.VAULTCHAT.id) {
           transportHub.isVaultLocked = false
           _hasUnlockedRealSession.value = true
-          _isLocked.value = false
+          setLockedState(false)
           _lockState.value = LockUiState.Unlocked
           prewarmActiveChats()
         } else if (current.hasVaultPin || updatedGate.calculatorDisguiseEnabled || resolvedModeId != AppDisguiseMode.VAULTCHAT.id) {
           transportHub.isVaultLocked = true
-          _isLocked.value = true
+          setLockedState(true)
           _lockState.value = LockUiState.Locked()
         } else {
           transportHub.isVaultLocked = true
-          _isLocked.value = true
+          setLockedState(true)
           _lockState.value = LockUiState.SetupPin()
         }
       } else if (!_isLocked.value && _lockState.value is LockUiState.Unlocked) {
@@ -520,10 +532,12 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     suppressAutoLockUntilMs = System.currentTimeMillis() + 180_000L
   }
 
+  fun isAutoLockSuppressed(): Boolean = System.currentTimeMillis() < suppressAutoLockUntilMs
+
   fun primeLockGate(snapshot: LockGateSnapshot) {
     _lockGate.value = snapshot
     if (snapshot.mustStartLocked && _lockState.value is LockUiState.Initializing) {
-      _isLocked.value = true
+      setLockedState(true)
       _lockState.value = if (
         snapshot.hasVaultPin ||
         snapshot.calculatorDisguiseEnabled ||
@@ -767,7 +781,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       _isDecoySession.value = false
       _hasUnlockedRealSession.value = true
       _lockState.value = LockUiState.Unlocked
-      _isLocked.value = false
+      setLockedState(false)
       prewarmActiveChats()
     }
   }
@@ -785,7 +799,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // 1. Synchronous fail-closed lock gate FIRST — zero work before this line!
     transportHub.isVaultLocked = true
     transportHub.isDecoySession = false
-    _isLocked.value = true
+    setLockedState(true)
     _lockState.value = if (hasPin) LockUiState.Locked() else LockUiState.SetupPin()
     _isDecoySession.value = false
     _isRecordingVoice.value = false
@@ -829,7 +843,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                 _lockGate.value = _lockGate.value.copy(hasVaultPin = true)
                 _hasUnlockedRealSession.value = true
                 _lockState.value = LockUiState.Unlocked
-                _isLocked.value = false
+                setLockedState(false)
               } finally {
                 isVerifyingPin = false
               }
@@ -858,7 +872,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                   _isDecoySession.value = false
                   _hasUnlockedRealSession.value = true
                   _lockState.value = LockUiState.Unlocked
-                  _isLocked.value = false
+                  setLockedState(false)
                   prewarmActiveChats()
                 }
                 PinCheckResult.DECOY_UNLOCK -> {
@@ -869,7 +883,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
                   _hasUnlockedRealSession.value = false
                   _isDecoySession.value = true
                   _lockState.value = LockUiState.Unlocked
-                  _isLocked.value = false
+                  setLockedState(false)
                 }
                 PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
                   performEmergencyWipeInternal(isDuressTrigger = true)
@@ -913,7 +927,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _isDecoySession.value = false
             _hasUnlockedRealSession.value = true
             _lockState.value = LockUiState.Unlocked
-            _isLocked.value = false
+            setLockedState(false)
             prewarmActiveChats()
           }
           PinCheckResult.DECOY_UNLOCK -> {
@@ -925,7 +939,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
             _hasUnlockedRealSession.value = false
             _isDecoySession.value = true
             _lockState.value = LockUiState.Unlocked
-            _isLocked.value = false
+            setLockedState(false)
           }
           PinCheckResult.DURESS_WIPE, PinCheckResult.PANIC_WIPE -> {
             withContext(Dispatchers.Main.immediate) { onMatched() }
@@ -968,15 +982,15 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     if (isDuressTrigger) {
       _hasUnlockedRealSession.value = true
       _lockState.value = LockUiState.Unlocked
-      _isLocked.value = false
+      setLockedState(false)
     } else if (settings.value.hasVaultPin) {
       _hasUnlockedRealSession.value = false
       _lockState.value = LockUiState.Locked()
-      _isLocked.value = true
+      setLockedState(true)
     } else {
       _hasUnlockedRealSession.value = false
       _lockState.value = LockUiState.SetupPin()
-      _isLocked.value = true
+      setLockedState(true)
     }
   }
 
@@ -2236,10 +2250,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       if (!enabled) {
         backgroundedAtMs = 0L
         _lockState.value = LockUiState.Unlocked
-        _isLocked.value = false
+        setLockedState(false)
         _toastEvents.tryEmit("App Lock disabled")
       } else if (!settings.value.hasVaultPin) {
-        _isLocked.value = true
+        setLockedState(true)
         _lockState.value = LockUiState.SetupPin()
         _toastEvents.tryEmit("Set a 4-digit PIN to enable App Lock")
       } else {

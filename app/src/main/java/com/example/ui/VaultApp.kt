@@ -164,12 +164,12 @@ fun VaultApp(
     val hasSeenWelcomeGuide by viewModel.hasSeenWelcomeGuide.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
     val pendingNotificationChatId by viewModel.pendingNotificationChatId.collectAsStateWithLifecycle()
-    val effectiveLocked = isLocked || lockState !is LockUiState.Unlocked
+    val effectiveLocked = viewModel.isLockedImmediate || isLocked || lockState !is LockUiState.Unlocked
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     var wasLocked by remember { mutableStateOf(effectiveLocked) }
     LaunchedEffect(effectiveLocked) {
-      if (wasLocked && !effectiveLocked) {
+      if (wasLocked != effectiveLocked) {
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
       }
@@ -201,7 +201,67 @@ fun VaultApp(
     // Cached contacts/messages/themes remain warm in ViewModel memory for instant unlock.
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
       Box(modifier = Modifier.fillMaxSize()) {
-        if (!effectiveLocked) {
+        if (effectiveLocked) {
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(ObsidianVoid)
+              .pointerInput(Unit) {}
+          ) {
+            ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
+              when (activeDisguiseMode) {
+                AppDisguiseMode.CALCULATOR -> CalculatorLockScreen(
+                  panicWipeEnabled = panicArmed,
+                  onSubmitSecretCode = { digits, onNotSecret ->
+                    viewModel.submitCalculatorSecretCode(digits, onNotSecret = onNotSecret)
+                  },
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.CLOCK -> ClockDisguiseScreen(
+                  panicWipeEnabled = panicArmed,
+                  biometricEnabled = lockGate.biometricEnabled || settings.biometricEnabled,
+                  canUseBiometrics = canUseBiometrics,
+                  onRequestBiometricUnlock = onRequestBiometricUnlock,
+                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.NOTES -> NotepadDisguiseScreen(
+                  panicWipeEnabled = panicArmed,
+                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
+                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
+                )
+
+                AppDisguiseMode.VAULTCHAT -> if (lockState is LockUiState.Initializing) {
+                  Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    CircularProgressIndicator(
+                      color = palette.accent,
+                      strokeWidth = 2.dp,
+                      modifier = Modifier.size(28.dp)
+                    )
+                  }
+                } else {
+                  LockScreen(
+                    state = lockState,
+                    vaultId = settings.vaultId,
+                    hasDuressPin = settings.hasDuressPin,
+                    panicWipeEnabled = panicArmed,
+                    biometricEnabled = settings.biometricEnabled,
+                    canUseBiometrics = canUseBiometrics,
+                    onRequestBiometricUnlock = onRequestBiometricUnlock,
+                    onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader,
+                    onDigit = viewModel::onPinDigit,
+                    onBackspace = viewModel::onPinBackspace
+                  )
+                }
+              }
+            }
+          }
+        } else {
           Box(modifier = Modifier.fillMaxSize()) {
           val backStackEntry by navController.currentBackStackEntryAsState()
           val currentRoute = backStackEntry?.destination?.route
@@ -707,68 +767,6 @@ fun VaultApp(
               }
             }
           }
-          }
-        }
-
-        if (effectiveLocked) {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .background(ObsidianVoid)
-              .pointerInput(Unit) {}
-          ) {
-            ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
-              when (activeDisguiseMode) {
-                AppDisguiseMode.CALCULATOR -> CalculatorLockScreen(
-                  panicWipeEnabled = panicArmed,
-                  onSubmitSecretCode = { digits, onNotSecret ->
-                    viewModel.submitCalculatorSecretCode(digits, onNotSecret = onNotSecret)
-                  },
-                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-                )
-
-                AppDisguiseMode.CLOCK -> ClockDisguiseScreen(
-                  panicWipeEnabled = panicArmed,
-                  biometricEnabled = lockGate.biometricEnabled || settings.biometricEnabled,
-                  canUseBiometrics = canUseBiometrics,
-                  onRequestBiometricUnlock = onRequestBiometricUnlock,
-                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
-                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-                )
-
-                AppDisguiseMode.NOTES -> NotepadDisguiseScreen(
-                  panicWipeEnabled = panicArmed,
-                  onSubmitSecretCode = viewModel::submitCalculatorSecretCode,
-                  onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader
-                )
-
-                AppDisguiseMode.VAULTCHAT -> if (lockState is LockUiState.Initializing) {
-                  Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                  ) {
-                    CircularProgressIndicator(
-                      color = palette.accent,
-                      strokeWidth = 2.dp,
-                      modifier = Modifier.size(28.dp)
-                    )
-                  }
-                } else {
-                  LockScreen(
-                    state = lockState,
-                    vaultId = settings.vaultId,
-                    hasDuressPin = settings.hasDuressPin,
-                    panicWipeEnabled = panicArmed,
-                    biometricEnabled = settings.biometricEnabled,
-                    canUseBiometrics = canUseBiometrics,
-                    onRequestBiometricUnlock = onRequestBiometricUnlock,
-                    onTriggerPanicWipe = viewModel::triggerPanicWipeFromHeader,
-                    onDigit = viewModel::onPinDigit,
-                    onBackspace = viewModel::onPinBackspace
-                  )
-                }
-              }
-            }
           }
         }
       }

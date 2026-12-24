@@ -606,7 +606,8 @@ fun ChatDetailScreen(
   val reversedIndexForMsg: (Int) -> Int = { msgIdx ->
     val targetId = displayedMessages.getOrNull(msgIdx)?.id
     val rowIdx = if (targetId != null) msgIdToRowIndex[targetId] else null
-    ((rowIdx ?: (displayedMessages.lastIndex - msgIdx)) + pendingUploads.size).coerceAtLeast(0)
+    // +1 accounts for fixed CHAT_BOTTOM_ANCHOR at index 0
+    ((rowIdx ?: (displayedMessages.lastIndex - msgIdx)) + pendingUploads.size + 1).coerceAtLeast(1)
   }
 
   val jumpToSearchMatch: (Int) -> Unit = { targetMatchPos ->
@@ -702,12 +703,14 @@ fun ChatDetailScreen(
 
   val isScrolledUp by remember {
     derivedStateOf {
-      listState.firstVisibleItemIndex > 0
+      // Index 0 is the fixed CHAT_BOTTOM_ANCHOR, index 1 is the newest message
+      listState.firstVisibleItemIndex > 1
     }
   }
   val isPinnedAtBottom by remember {
     derivedStateOf {
-      listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+      listState.firstVisibleItemIndex == 0 ||
+        (listState.firstVisibleItemIndex == 1 && listState.firstVisibleItemScrollOffset == 0)
     }
   }
   var lastSeenMessageCount by remember(chatKey) { mutableIntStateOf(displayedMessages.size) }
@@ -738,8 +741,11 @@ fun ChatDetailScreen(
     wasImeOpen = imeOpen
   }
 
+  val newestMessageId = displayedMessages.lastOrNull()?.id
+  val newestRowIsCommitted = newestMessageId != null && msgIdToRowIndex[newestMessageId] != null
+
   // Never include reversedRows in keys so status transitions (Sending -> Encrypted -> Delivered) never trigger scrolls
-  LaunchedEffect(displayedMessages.size, displayedMessages.lastOrNull()?.id) {
+  LaunchedEffect(displayedMessages.size, newestMessageId, newestRowIsCommitted) {
     val newest = displayedMessages.lastOrNull()
     val delta = (displayedMessages.size - lastSeenMessageCount).coerceAtLeast(0)
     val anchor = pendingScrollAnchor
@@ -754,7 +760,8 @@ fun ChatDetailScreen(
         }
         val rowIdx = matchingRows.indexOfFirst { it.key == anchorKey }
         if (rowIdx >= 0) {
-          val targetIdx = (rowIdx + pendingUploads.size).coerceAtLeast(0)
+          // +1 accounts for fixed CHAT_BOTTOM_ANCHOR at index 0
+          val targetIdx = (rowIdx + pendingUploads.size + 1).coerceAtLeast(1)
           if (listState.firstVisibleItemIndex != targetIdx || listState.firstVisibleItemScrollOffset != anchorOffset) {
             listState.scrollToItem(
               index = targetIdx,
@@ -775,16 +782,15 @@ fun ChatDetailScreen(
       )
     val isPrependOnly = delta > 0 && !newestIsNew
     if (!isPrependOnly && newestIsNew) {
-      if (pendingScrollToUserSend) {
+      // Wait for produceState to commit the new row before scrolling to index 0
+      if (!newestRowIsCommitted) return@LaunchedEffect
+      val isNearBottom = listState.firstVisibleItemIndex <= 2
+      if (pendingScrollToUserSend || newest.isOutgoing || isNearBottom) {
         pendingScrollToUserSend = false
         listState.scrollToItem(0)
         showNewMessagePill = false
         unreadSinceScrollUp = 0
-      } else if (!isScrolledUp && !listState.isScrollInProgress) {
-        listState.scrollToItem(0)
-        showNewMessagePill = false
-        unreadSinceScrollUp = 0
-      } else if (isScrolledUp) {
+      } else {
         unreadSinceScrollUp += 1
         showNewMessagePill = true
       }
@@ -1541,7 +1547,12 @@ fun ChatDetailScreen(
           contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-          // Index 0..pendingUploads.size-1: newest pending media bubbles directly above input bar & keyboard
+          // Permanent index-0 bottom anchor so new messages inserted at index 1 never shift Compose's key anchor
+          item(key = "CHAT_BOTTOM_ANCHOR", contentType = "bottom_anchor") {
+            Spacer(modifier = Modifier.height(1.dp))
+          }
+
+          // Index 1..pendingUploads.size: newest pending media bubbles directly above input bar & keyboard
           items(
             items = reversedPendingUploads,
             key = { it.id },
@@ -1676,7 +1687,7 @@ fun ChatDetailScreen(
                   onClick = {
                     val firstIdx = listState.firstVisibleItemIndex
                     val firstOffset = listState.firstVisibleItemScrollOffset
-                    val rowIdx = firstIdx - pendingUploads.size
+                    val rowIdx = firstIdx - pendingUploads.size - 1
                     val anchorPair = if (rowIdx >= 0) {
                       reversedRows.getOrNull(rowIdx)?.key.orEmpty() to firstOffset
                     } else {
