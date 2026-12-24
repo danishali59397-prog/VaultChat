@@ -516,15 +516,14 @@ fun ChatDetailScreen(
     val isScrolling = listState.isScrollInProgress
     val prevLast = displayedMessages.lastOrNull()
     val nextLast = messages.lastOrNull()
-    val isUserSendAppend = nextLast != null &&
-      nextLast.isOutgoing &&
+    val hasNewTailMessage = nextLast != null &&
       nextLast.id != prevLast?.id &&
       nextLast.createdAt >= (prevLast?.createdAt ?: 0L)
     val mustApplyImmediately = !isScrolling ||
       displayedMessages.isEmpty() ||
       pendingScrollToUserSend ||
       pendingScrollAnchor != null ||
-      isUserSendAppend
+      hasNewTailMessage
     if (mustApplyImmediately) {
       pendingBufferedMessages = null
       displayedMessages = messages

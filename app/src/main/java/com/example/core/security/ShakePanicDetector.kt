@@ -9,12 +9,13 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * Cross-device calibrated shake detector using SENSOR_DELAY_GAME (~20ms / 50Hz),
- * preferring TYPE_LINEAR_ACCELERATION with alpha=0.8f gravity-filtered accelerometer fallback,
- * normalized net acceleration in g-units, and nanosecond event.timestamp windowing.
+ * Cross-device calibrated shake detector using SENSOR_DELAY_GAME (~20ms / 50Hz) with zero batching
+ * latency, preferring TYPE_LINEAR_ACCELERATION with GRAVITY_EARTH-normalized accelerometer fallback
+ * and nanosecond event.timestamp windowing.
  */
 class ShakePanicDetector(
   context: Context,
@@ -47,7 +48,7 @@ class ShakePanicDetector(
     gravityInitialized = false
     firstPeakAtNs = 0L
     lastPeakAtNs = 0L
-    isRegistered = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+    isRegistered = sm.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, 0)
   }
 
   fun stop() {
@@ -67,21 +68,28 @@ class ShakePanicDetector(
         sqrt(lx * lx + ly * ly + lz * lz) / SensorManager.GRAVITY_EARTH
       }
       Sensor.TYPE_ACCELEROMETER -> {
+        val ax = ev.values[0]
+        val ay = ev.values[1]
+        val az = ev.values[2]
+        val totalG = sqrt(ax * ax + ay * ay + az * az)
+        val deltaFromEarthG = abs(totalG - SensorManager.GRAVITY_EARTH) / SensorManager.GRAVITY_EARTH
         if (!gravityInitialized) {
-          gravity[0] = ev.values[0]
-          gravity[1] = ev.values[1]
-          gravity[2] = ev.values[2]
+          gravity[0] = ax
+          gravity[1] = ay
+          gravity[2] = az
           gravityInitialized = true
-          return
+          deltaFromEarthG
+        } else {
+          val alpha = 0.8f
+          gravity[0] = alpha * gravity[0] + (1f - alpha) * ax
+          gravity[1] = alpha * gravity[1] + (1f - alpha) * ay
+          gravity[2] = alpha * gravity[2] + (1f - alpha) * az
+          val lx = ax - gravity[0]
+          val ly = ay - gravity[1]
+          val lz = az - gravity[2]
+          val linearG = sqrt(lx * lx + ly * ly + lz * lz) / SensorManager.GRAVITY_EARTH
+          maxOf(linearG, deltaFromEarthG)
         }
-        val alpha = 0.8f
-        gravity[0] = alpha * gravity[0] + (1f - alpha) * ev.values[0]
-        gravity[1] = alpha * gravity[1] + (1f - alpha) * ev.values[1]
-        gravity[2] = alpha * gravity[2] + (1f - alpha) * ev.values[2]
-        val lx = ev.values[0] - gravity[0]
-        val ly = ev.values[1] - gravity[1]
-        val lz = ev.values[2] - gravity[2]
-        sqrt(lx * lx + ly * ly + lz * lz) / SensorManager.GRAVITY_EARTH
       }
       else -> return
     }
@@ -142,9 +150,9 @@ class ShakePanicDetector(
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
   companion object {
-    // 500ms rolling window for 2 distinct peak hits, 95ms debounce per swing, 1000ms cooldown
-    private const val DOUBLE_SHAKE_WINDOW_NS = 500_000_000L
-    private const val PEAK_DEBOUNCE_NS = 95_000_000L
+    // 600ms rolling window for 2 distinct peak hits, 90ms debounce per swing, 1000ms cooldown
+    private const val DOUBLE_SHAKE_WINDOW_NS = 600_000_000L
+    private const val PEAK_DEBOUNCE_NS = 90_000_000L
     private const val COOLDOWN_NS = 1_000_000_000L
   }
 }

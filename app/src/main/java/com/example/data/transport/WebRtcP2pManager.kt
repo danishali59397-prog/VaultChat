@@ -955,7 +955,7 @@ class WebRtcP2pManager(
         sessions.entries.toList().forEach { (peerId, session) ->
           if (!session.isChannelOpen) return@forEach
           val ageMs = now - session.lastHeartbeatAtMs
-          if (ageMs > HEARTBEAT_TIMEOUT_MS && !isDirectOpen(peerId)) {
+          if (ageMs > HEARTBEAT_TIMEOUT_MS || !isDirectOpen(peerId)) {
             session.isChannelOpen = false
             updateGlobalChannelFlag()
             scheduleUiDropDebounce(peerId, session.epoch, PeerP2pState.OFFLINE_STANDBY)
@@ -992,7 +992,13 @@ class WebRtcP2pManager(
   }
 
   private fun updateGlobalChannelFlag() {
-    _hasAnyOpenChannel.value = sessions.values.any { it.isChannelOpen }
+    val now = System.currentTimeMillis()
+    _hasAnyOpenChannel.value = sessions.entries.any { (_, session) ->
+      val dc = session.dataChannel ?: return@any false
+      session.isChannelOpen &&
+        runCatching { dc.state() == DataChannel.State.OPEN }.getOrDefault(false) &&
+        (now - session.lastHeartbeatAtMs) <= HEARTBEAT_TIMEOUT_MS
+    }
   }
 
   private suspend fun derivePeerKey(peerVaultId: String): SecretKey? {
@@ -1026,6 +1032,8 @@ class WebRtcP2pManager(
       }.getOrDefault(false)
       if (!sent && !isKeepAlive) {
         session.isChannelOpen = false
+        updateGlobalChannelFlag()
+        scheduleUiDropDebounce(cleanPeer, session.epoch, PeerP2pState.OFFLINE_STANDBY)
       }
       sent
     }
@@ -1434,9 +1442,9 @@ class WebRtcP2pManager(
     const val CHUNK_BYTES = 32 * 1024 // 32 KB DataChannel frames
     private const val MAX_BUFFERED_BYTES = 1024L * 1024L // 1 MB backpressure cap
     private const val CONNECT_TIMEOUT_MS = 14_000L
-    private const val UI_HYSTERESIS_MS = 11_000L
-    private const val KEEPALIVE_INTERVAL_MS = 7_000L
-    private const val HEARTBEAT_TIMEOUT_MS = 24_000L
+    private const val UI_HYSTERESIS_MS = 3_000L
+    private const val KEEPALIVE_INTERVAL_MS = 5_000L
+    private const val HEARTBEAT_TIMEOUT_MS = 15_000L
     private const val RESUME_DUAL_ROUTE_WINDOW_MS = 4_000L
     private const val MAX_JSON_BUFFERED_BYTES = 512L * 1024L
     private const val BG_GRACE_PERIOD_MS = 90_000L

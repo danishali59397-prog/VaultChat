@@ -20,10 +20,10 @@ interface VaultDao {
   @Query("SELECT * FROM contacts ORDER BY addedAt DESC")
   fun observeContacts(): Flow<List<ContactEntity>>
 
-  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId LIMIT 1")
+  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId COLLATE NOCASE LIMIT 1")
   fun observeContact(vaultId: String): Flow<ContactEntity?>
 
-  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId LIMIT 1")
+  @Query("SELECT * FROM contacts WHERE vaultId = :vaultId COLLATE NOCASE LIMIT 1")
   suspend fun getContactById(vaultId: String): ContactEntity?
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -69,16 +69,16 @@ interface VaultDao {
   suspend fun deleteContact(vaultId: String)
 
   // Messages (windowed pagination keeps memory tiny on <4GB RAM phones)
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId COLLATE NOCASE ORDER BY createdAt DESC, id DESC LIMIT :limit")
   fun observeRecentMessages(contactId: String, limit: Int): Flow<List<MessageEntity>>
 
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId COLLATE NOCASE ORDER BY createdAt DESC, id DESC LIMIT :limit")
   suspend fun getRecentMessagesSnapshot(contactId: String, limit: Int): List<MessageEntity>
 
-  @Query("SELECT COUNT(*) FROM messages WHERE contactId = :contactId")
+  @Query("SELECT COUNT(*) FROM messages WHERE contactId = :contactId COLLATE NOCASE")
   fun observeMessageCount(contactId: String): Flow<Int>
 
-  @Query("SELECT * FROM messages WHERE contactId = :contactId ORDER BY createdAt ASC, id ASC")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId COLLATE NOCASE ORDER BY createdAt ASC, id ASC")
   fun observeMessages(contactId: String): Flow<List<MessageEntity>>
 
   @Query("SELECT * FROM messages ORDER BY createdAt DESC")

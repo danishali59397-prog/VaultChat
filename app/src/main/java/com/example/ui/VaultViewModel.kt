@@ -1007,18 +1007,18 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun getCachedContact(vaultId: String): VaultContact? {
-    val key = vaultId.uppercase()
+    val key = vaultId.trim().uppercase()
     cachedContacts[key]?.let { return it }
-    return contacts.value.firstOrNull { it.vaultId.equals(vaultId, ignoreCase = true) }?.also {
+    return contacts.value.firstOrNull { it.vaultId.trim().equals(key, ignoreCase = true) }?.also {
       cachedContacts[key] = it
     }
   }
 
   fun getCachedMessages(contactId: String): List<ChatMessage> =
-    cachedMessages[contactId.uppercase()].orEmpty()
+    cachedMessages[contactId.trim().uppercase()].orEmpty()
 
   fun getCachedChatTheme(contactId: String): ChatThemeConfig =
-    cachedChatThemes[contactId.uppercase()] ?: globalChatTheme.value
+    cachedChatThemes[contactId.trim().uppercase()] ?: globalChatTheme.value
 
   fun prewarmActiveChats() {
     if (_isLocked.value || _isDecoySession.value) return
@@ -1210,7 +1210,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     // Insert optimistic bubble synchronously on main thread at tap time — zero delay waiting for AES/Firebase
     val optimistic = ChatMessage(
       id = messageId,
-      contactId = contactId,
+      contactId = key,
       isOutgoing = true,
       type = MessageType.TEXT,
       decryptedBody = trimmed,

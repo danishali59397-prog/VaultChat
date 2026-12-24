@@ -724,21 +724,27 @@ fun VaultApp(
                       fadeOut(tween(160))
                   }
                 ) { entry ->
-                  val contactId = entry.arguments?.getString("contactId").orEmpty()
-                  val contact by viewModel.observeContact(contactId)
-                    .collectAsStateWithLifecycle(initialValue = null)
-                  val allMessages by viewModel.observeMessages(contactId)
-                    .collectAsStateWithLifecycle(initialValue = emptyList())
+                  val rawContactId = entry.arguments?.getString("contactId").orEmpty()
+                  val contactId = rawContactId.trim().uppercase()
+                  val initialContact = remember(contactId) { viewModel.getCachedContact(contactId) }
+                  val contactFlow = remember(contactId) { viewModel.observeContact(contactId) }
+                  val emittedContact by contactFlow.collectAsStateWithLifecycle(initialValue = initialContact)
+                  val contact = emittedContact ?: initialContact
+                  val initialProfileMessages = remember(contactId) {
+                    if (isDecoySession) emptyList() else viewModel.getCachedMessages(contactId)
+                  }
+                  val allMessagesFlow = remember(contactId) { viewModel.observeMessages(contactId) }
+                  val allMessages by allMessagesFlow.collectAsStateWithLifecycle(initialValue = initialProfileMessages)
                   val initialProfileTheme = remember(contactId) { viewModel.getCachedChatTheme(contactId) }
-                  val chatTheme by viewModel.observeChatTheme(contactId)
-                    .collectAsStateWithLifecycle(initialValue = initialProfileTheme)
+                  val chatThemeFlow = remember(contactId) { viewModel.observeChatTheme(contactId) }
+                  val chatTheme by chatThemeFlow.collectAsStateWithLifecycle(initialValue = initialProfileTheme)
 
                   val shownProfileContact = if (isDecoySession) null else contact
                   val shownProfileMessages = if (isDecoySession) emptyList() else allMessages
                   val shownPeerP2pState = if (isDecoySession) {
                     com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
                   } else {
-                    peerP2pStates[contactId.uppercase()]
+                    peerP2pStates[contactId]
                       ?: com.example.data.transport.PeerP2pState.OFFLINE_STANDBY
                   }
 

@@ -8,9 +8,9 @@ enum class ShakeSensitivity(
   val label: String,
   val thresholdG: Float
 ) {
-  LIGHT("light", "Light", 1.25f),
-  MEDIUM("medium", "Medium", 1.45f),
-  HARD("hard", "Hard", 1.80f);
+  LIGHT("light", "Light", 0.85f),
+  MEDIUM("medium", "Medium", 1.10f),
+  HARD("hard", "Hard", 1.45f);
 
   companion object {
     fun fromId(id: String?): ShakeSensitivity =
