@@ -75,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.security.VaultHaptics
+import com.example.core.util.TimeFormatCache
 import com.example.data.transport.PeerP2pState
 import com.example.data.transport.TransportConnectionState
 import com.example.domain.model.AttachmentFileMeta
@@ -95,10 +96,7 @@ import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VaultAmber
 import com.example.ui.theme.VaultEmerald
 import com.example.ui.theme.VaultTheme
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun ContactProfileScreen(
@@ -588,7 +586,7 @@ fun ContactProfileScreen(
                 AttachmentFileMeta.fromJsonOrFallback(msg.decryptedBody, msg.mediaMimeType)
               }
               val dateLabel = remember(msg.createdAt) {
-                SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(msg.createdAt))
+                TimeFormatCache.formatMonthDayTime(msg.createdAt)
               }
               Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -641,7 +639,7 @@ fun ContactProfileScreen(
                 }
               }
               val dateLabel = remember(msg.createdAt) {
-                SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()).format(Date(msg.createdAt))
+                TimeFormatCache.formatMonthDayTime(msg.createdAt)
               }
               Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -827,9 +825,10 @@ private fun SharedMediaThumbCell(
       .background(palette.surface.copy(alpha = 0.85f)),
     contentAlignment = Alignment.Center
   ) {
-    if (message.type == MessageType.PHOTO && bitmap != null) {
+    val bmp = bitmap
+    if (message.type == MessageType.PHOTO && bmp != null) {
       Image(
-        bitmap = bitmap!!.asImageBitmap(),
+        bitmap = bmp.asImageBitmap(),
         contentDescription = "Shared encrypted photo",
         contentScale = ContentScale.Crop,
         modifier = Modifier.fillMaxSize()
@@ -867,20 +866,22 @@ private fun SharedEmptyCard(message: String) {
 
 private fun groupMessagesByDateLabel(messages: List<ChatMessage>): List<Pair<String, List<ChatMessage>>> {
   if (messages.isEmpty()) return emptyList()
-  val todayCal = Calendar.getInstance()
-  val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-  val msgCal = Calendar.getInstance()
-  val dateFmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+  val cal = Calendar.getInstance()
+  val todayYear = cal.get(Calendar.YEAR)
+  val todayDay = cal.get(Calendar.DAY_OF_YEAR)
+  cal.add(Calendar.DAY_OF_YEAR, -1)
+  val yesterdayYear = cal.get(Calendar.YEAR)
+  val yesterdayDay = cal.get(Calendar.DAY_OF_YEAR)
 
   val linked = linkedMapOf<String, MutableList<ChatMessage>>()
   for (msg in messages) {
-    msgCal.timeInMillis = msg.createdAt
+    cal.timeInMillis = msg.createdAt
+    val msgYear = cal.get(Calendar.YEAR)
+    val msgDay = cal.get(Calendar.DAY_OF_YEAR)
     val label = when {
-      msgCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
-        msgCal.get(Calendar.DAY_OF_YEAR) == todayCal.get(Calendar.DAY_OF_YEAR) -> "Today"
-      msgCal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
-        msgCal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR) -> "Yesterday"
-      else -> dateFmt.format(Date(msg.createdAt))
+      msgYear == todayYear && msgDay == todayDay -> "Today"
+      msgYear == yesterdayYear && msgDay == yesterdayDay -> "Yesterday"
+      else -> TimeFormatCache.formatFullDate(msg.createdAt)
     }
     linked.getOrPut(label) { mutableListOf() }.add(msg)
   }
@@ -896,7 +897,7 @@ private fun MemoryStarredCard(
 ) {
   val palette = VaultTheme.palette
   val timeLabel = remember(message.createdAt) {
-    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.createdAt))
+    TimeFormatCache.formatShortTime(message.createdAt)
   }
   val bitmap by produceState<Bitmap?>(initialValue = null, message.id) {
     if (message.type == MessageType.PHOTO && !message.isConsumed && !message.isViewOnce) {
@@ -917,9 +918,10 @@ private fun MemoryStarredCard(
         .padding(12.dp),
       verticalAlignment = Alignment.CenterVertically
     ) {
-      if (message.type == MessageType.PHOTO && bitmap != null) {
+      val bmp = bitmap
+      if (message.type == MessageType.PHOTO && bmp != null) {
         Image(
-          bitmap = bitmap!!.asImageBitmap(),
+          bitmap = bmp.asImageBitmap(),
           contentDescription = "Starred encrypted photo",
           contentScale = ContentScale.Crop,
           modifier = Modifier

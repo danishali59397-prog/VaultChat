@@ -109,6 +109,7 @@ class MainActivity : FragmentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    viewModel.onAppStarted()
     handleNotificationIntent(intent)
   }
 
@@ -131,6 +132,12 @@ class MainActivity : FragmentActivity() {
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
       }
     }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    // Fail closed BEFORE the window becomes visible on warm resume or launcher alias switches.
+    viewModel.onAppStarted()
   }
 
   override fun onResume() {

@@ -20,8 +20,11 @@ class VaultRelayService : Service() {
 
   override fun onCreate() {
     super.onCreate()
-    startQuietForeground()
+    val fgOk = startQuietForeground()
     VaultTransportHub.get(applicationContext).ensureStarted()
+    if (!fgOk) {
+      stopSelf()
+    }
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -29,13 +32,17 @@ class VaultRelayService : Service() {
       stopSelf()
       return START_NOT_STICKY
     }
-    startQuietForeground()
+    val fgOk = startQuietForeground()
     VaultTransportHub.get(applicationContext).ensureStarted()
+    if (!fgOk) {
+      stopSelf()
+      return START_NOT_STICKY
+    }
     return START_STICKY
   }
 
-  private fun startQuietForeground() {
-    runCatching {
+  private fun startQuietForeground(): Boolean {
+    return runCatching {
       val notification = StealthNotificationHelper.buildServiceNotification(this)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -52,7 +59,8 @@ class VaultRelayService : Service() {
       } else {
         startForeground(StealthNotificationHelper.SERVICE_NOTIFICATION_ID, notification)
       }
-    }
+      true
+    }.getOrElse { false }
   }
 
   companion object {

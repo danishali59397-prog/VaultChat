@@ -1002,7 +1002,7 @@ private fun VaultMediaViewerDialog(
             }
           }
           item.isVideo && tempVideoFile != null -> {
-            val file = tempVideoFile!!
+            val file = tempVideoFile ?: return@Box
             AndroidView(
               factory = { ctx ->
                 VideoView(ctx).apply {
@@ -1024,8 +1024,9 @@ private fun VaultMediaViewerDialog(
             )
           }
           bitmap != null -> {
+            val bmp = bitmap ?: return@Box
             Image(
-              bitmap = bitmap!!.asImageBitmap(),
+              bitmap = bmp.asImageBitmap(),
               contentDescription = item.displayName,
               contentScale = ContentScale.Fit,
               modifier = Modifier

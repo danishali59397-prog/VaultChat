@@ -291,6 +291,17 @@ private fun formatDateDividerLabel(timestampMs: Long, dayKey: Int, todayKey: Int
 
 private fun buildReversedChatRows(messages: List<ChatMessage>): List<ChatListRow> {
   if (messages.isEmpty()) return emptyList()
+  // Deduplicate by message ID strictly BEFORE grouping/mapping so LazyColumn keys are guaranteed 100% unique.
+  val uniqueMessages = ArrayList<ChatMessage>(messages.size)
+  val seenIds = HashSet<String>(messages.size * 2)
+  for (i in messages.indices) {
+    val msg = messages[i]
+    if (seenIds.add(msg.id)) {
+      uniqueMessages.add(msg)
+    }
+  }
+  if (uniqueMessages.isEmpty()) return emptyList()
+
   val cal = Calendar.getInstance()
   val nowMs = System.currentTimeMillis()
   val todayKey = dayBucketKey(nowMs, cal)
@@ -298,24 +309,27 @@ private fun buildReversedChatRows(messages: List<ChatMessage>): List<ChatListRow
   cal.add(Calendar.DAY_OF_YEAR, -1)
   val yesterdayKey = cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
 
-  val chronological = ArrayList<ChatListRow>(messages.size + 8)
+  val chronological = ArrayList<ChatListRow>(uniqueMessages.size + 8)
+  val seenDateKeys = HashSet<Int>(8)
   var prevDayKey = Int.MIN_VALUE
   var prevMsg: ChatMessage? = null
 
-  for (i in messages.indices) {
-    val msg = messages[i]
+  for (i in uniqueMessages.indices) {
+    val msg = uniqueMessages[i]
     val dayKey = dayBucketKey(msg.createdAt, cal)
     if (dayKey != prevDayKey) {
-      chronological.add(
-        ChatListRow.DateHeaderRow(
-          key = "date_$dayKey",
-          label = formatDateDividerLabel(msg.createdAt, dayKey, todayKey, yesterdayKey)
+      if (seenDateKeys.add(dayKey)) {
+        chronological.add(
+          ChatListRow.DateHeaderRow(
+            key = "date_$dayKey",
+            label = formatDateDividerLabel(msg.createdAt, dayKey, todayKey, yesterdayKey)
+          )
         )
-      )
+      }
       prevDayKey = dayKey
       prevMsg = null
     }
-    val nextMsg = messages.getOrNull(i + 1)
+    val nextMsg = uniqueMessages.getOrNull(i + 1)
     val nextDayKey = if (nextMsg != null) dayBucketKey(nextMsg.createdAt, cal) else Int.MIN_VALUE
 
     val isSystem = msg.type == MessageType.THEME_EVENT
@@ -686,9 +700,9 @@ fun ChatDetailScreen(
     derivedStateOf { displayedMessages.filter { it.isStarred } }
   }
 
-  val isNearBottom by remember {
+  val isScrolledUp by remember {
     derivedStateOf {
-      listState.firstVisibleItemIndex <= 1
+      listState.firstVisibleItemIndex > 0
     }
   }
   val isPinnedAtBottom by remember {
@@ -704,19 +718,19 @@ fun ChatDetailScreen(
   val imeBottomPx = WindowInsets.ime.getBottom(density)
   var wasImeOpen by remember(chatKey) { mutableStateOf(false) }
 
-  // Keep index 0 anchored above the composer/reply strip ONLY when literally pinned at bottom
+  // Keep index 0 anchored above the composer/reply strip ONLY when literally pinned at bottom and idle
   LaunchedEffect(replyTarget?.id) {
-    if (isPinnedAtBottom) {
+    if (isPinnedAtBottom && !listState.isScrollInProgress) {
       listState.scrollToItem(0)
       showNewMessagePill = false
       unreadSinceScrollUp = 0
     }
   }
 
-  // Keep newest message anchored on IME open/close ONLY when literally pinned at bottom
+  // Keep newest message anchored on IME open/close ONLY when literally pinned at bottom and idle
   LaunchedEffect(imeBottomPx > 0) {
     val imeOpen = imeBottomPx > 0
-    if (wasImeOpen != imeOpen && isPinnedAtBottom) {
+    if (wasImeOpen != imeOpen && isPinnedAtBottom && !listState.isScrollInProgress) {
       listState.scrollToItem(0)
       showNewMessagePill = false
       unreadSinceScrollUp = 0
@@ -740,10 +754,13 @@ fun ChatDetailScreen(
         }
         val rowIdx = matchingRows.indexOfFirst { it.key == anchorKey }
         if (rowIdx >= 0) {
-          listState.scrollToItem(
-            index = (rowIdx + pendingUploads.size).coerceAtLeast(0),
-            scrollOffset = anchorOffset
-          )
+          val targetIdx = (rowIdx + pendingUploads.size).coerceAtLeast(0)
+          if (listState.firstVisibleItemIndex != targetIdx || listState.firstVisibleItemScrollOffset != anchorOffset) {
+            listState.scrollToItem(
+              index = targetIdx,
+              scrollOffset = anchorOffset
+            )
+          }
         }
       }
       pendingScrollAnchor = null
@@ -763,11 +780,11 @@ fun ChatDetailScreen(
         listState.scrollToItem(0)
         showNewMessagePill = false
         unreadSinceScrollUp = 0
-      } else if (isNearBottom) {
+      } else if (!isScrolledUp && !listState.isScrollInProgress) {
         listState.scrollToItem(0)
         showNewMessagePill = false
         unreadSinceScrollUp = 0
-      } else {
+      } else if (isScrolledUp) {
         unreadSinceScrollUp += 1
         showNewMessagePill = true
       }
@@ -785,8 +802,8 @@ fun ChatDetailScreen(
     prevPendingUploadsSize = pendingUploads.size
   }
 
-  LaunchedEffect(isNearBottom) {
-    if (isNearBottom) {
+  LaunchedEffect(isScrolledUp) {
+    if (!isScrolledUp) {
       showNewMessagePill = false
       unreadSinceScrollUp = 0
     }
@@ -1521,7 +1538,7 @@ fun ChatDetailScreen(
           modifier = Modifier
             .fillMaxSize()
             .testTag("chat_messages_list"),
-          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
+          contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
           verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
           // Index 0..pendingUploads.size-1: newest pending media bubbles directly above input bar & keyboard
@@ -1716,7 +1733,7 @@ fun ChatDetailScreen(
         }
 
         androidx.compose.animation.AnimatedVisibility(
-          visible = !isNearBottom || showNewMessagePill,
+          visible = isScrolledUp || showNewMessagePill,
           enter = fadeIn(tween(150)),
           exit = fadeOut(tween(150)),
           modifier = Modifier
@@ -1785,8 +1802,14 @@ fun ChatDetailScreen(
       AnimatedVisibility(visible = showSoundBar) {
         SoundEmojiBar(
           silentModeEnabled = silentSoundEmojis,
-          onSelectEmoji = onSendSoundEmoji,
-          onSendMastiCard = onSendMastiCard
+          onSelectEmoji = { emoji ->
+            pendingScrollToUserSend = true
+            onSendSoundEmoji(emoji)
+          },
+          onSendMastiCard = { card ->
+            pendingScrollToUserSend = true
+            onSendMastiCard(card)
+          }
         )
       }
 
@@ -1794,8 +1817,14 @@ fun ChatDetailScreen(
         StickerPickerPanel(
           customStickers = customStickers,
           loadDecryptedBitmap = loadDecryptedBitmap,
-          onSendBuiltInSticker = onSendBuiltInSticker,
-          onResendCustomSticker = onResendCustomSticker,
+          onSendBuiltInSticker = { sticker ->
+            pendingScrollToUserSend = true
+            onSendBuiltInSticker(sticker)
+          },
+          onResendCustomSticker = { src ->
+            pendingScrollToUserSend = true
+            onResendCustomSticker(src)
+          },
           onCreateFromPhotoClick = {
             onSuppressAutoLock()
             stickerPhotoPicker.launch("image/*", "photo picker")
@@ -4276,7 +4305,7 @@ private fun FullScreenMediaViewerDialog(
           }
         }
         isVideo && tempVideoFile != null -> {
-          val file = tempVideoFile!!
+          val file = tempVideoFile ?: return@Box
           AndroidView(
             factory = { ctx ->
               VideoView(ctx).apply {
@@ -4314,8 +4343,9 @@ private fun FullScreenMediaViewerDialog(
           }
         }
         !isVideo && imageBitmap != null -> {
+          val img = imageBitmap ?: return@Box
           Image(
-            bitmap = imageBitmap!!.asImageBitmap(),
+            bitmap = img.asImageBitmap(),
             contentDescription = "Full-screen decrypted image",
             contentScale = ContentScale.Fit,
             modifier = Modifier

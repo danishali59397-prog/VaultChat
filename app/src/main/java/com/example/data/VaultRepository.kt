@@ -722,8 +722,9 @@ class VaultRepository(
     runCatching {
       val trimmed = plainText.trim()
       if (trimmed.isEmpty()) return@runCatching
+      val cleanContactId = contactId.trim().uppercase()
       persistAndDispatch(
-        contactId = contactId,
+        contactId = cleanContactId,
         messageType = MessageType.TEXT,
         plainCaption = trimmed,
         mediaBlobName = null,
@@ -739,7 +740,7 @@ class VaultRepository(
         preAssignedCreatedAt = preAssignedCreatedAt,
         isSilent = isSilent
       )
-      vaultDao.saveEncryptedDraft(contactId, null)
+      vaultDao.saveEncryptedDraft(cleanContactId, null)
     }
   }
 
@@ -753,7 +754,8 @@ class VaultRepository(
     runCatching {
       val trimmed = plainText.trim()
       if (trimmed.isEmpty()) return@runCatching
-      val contact = vaultDao.getContactById(contactId) ?: error("Peer not found")
+      val cleanContactId = contactId.trim().uppercase()
+      val contact = vaultDao.getContactById(cleanContactId) ?: error("Peer not found")
       val messageId = UUID.randomUUID().toString()
       val now = System.currentTimeMillis()
       val mode = TransportMode.fromName(contact.transportPreference)
@@ -765,7 +767,7 @@ class VaultRepository(
       vaultDao.insertMessage(
         MessageEntity(
           id = messageId,
-          contactId = contactId,
+          contactId = cleanContactId,
           isOutgoing = true,
           messageType = MessageType.TEXT.name,
           encryptedBody = ciphertext,
@@ -854,7 +856,7 @@ class VaultRepository(
     val recentSealed = vaultDao.getRecentSealedLocalOutgoing(
       sinceMs = nowMs - 30L * 60L * 1000L,
       limit = 20
-    ).filter { (reAckAttempts[it.id] ?: 0) < 2 }
+    ).filter { nowMs - it.createdAt >= 4_500L && (reAckAttempts[it.id] ?: 0) < 2 }
     if (queued.isEmpty() && recentSealed.isEmpty()) return@withContext 0
 
     // Prioritize non-media relay writes first so slow P2P media never stalls text messages

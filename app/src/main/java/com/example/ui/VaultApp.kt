@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
@@ -162,7 +161,6 @@ fun VaultApp(
     }
 
     val isLocked by viewModel.isLocked.collectAsStateWithLifecycle()
-    val hasUnlockedRealSession by viewModel.hasUnlockedRealSession.collectAsStateWithLifecycle()
     val hasSeenWelcomeGuide by viewModel.hasSeenWelcomeGuide.collectAsStateWithLifecycle()
     val lockGate by viewModel.lockGate.collectAsStateWithLifecycle()
     val pendingNotificationChatId by viewModel.pendingNotificationChatId.collectAsStateWithLifecycle()
@@ -197,19 +195,14 @@ fun VaultApp(
         AppDisguiseMode.VAULTCHAT
     }
     val panicArmed = lockGate.panicWipeEnabled || settings.panicWipeEnabled
-    val keepAppMounted = !effectiveLocked || (hasUnlockedRealSession && !isDecoySession)
 
-    // Keep NavHost mounted behind an opaque lock overlay after the first real unlock so
-    // switching apps and unlocking is instant (1 frame, zero black teardown/recreation).
-    // Cold start remains strictly fail-closed because hasUnlockedRealSession starts false.
+    // Strictly fail-closed 3-state gate (Checking -> Locked -> Unlocked):
+    // NEVER compose or mount the real NavHost/home/chat screens until lockGate is Unlocked.
+    // Cached contacts/messages/themes remain warm in ViewModel memory for instant unlock.
     ObsidianBackdrop(modifier = Modifier.fillMaxSize()) {
       Box(modifier = Modifier.fillMaxSize()) {
-        if (keepAppMounted) {
-          Box(
-            modifier = Modifier
-              .fillMaxSize()
-              .then(if (effectiveLocked) Modifier.clearAndSetSemantics {} else Modifier)
-          ) {
+        if (!effectiveLocked) {
+          Box(modifier = Modifier.fillMaxSize()) {
           val backStackEntry by navController.currentBackStackEntryAsState()
           val currentRoute = backStackEntry?.destination?.route
           val showBottomBar = currentRoute == VaultRoutes.HOME || currentRoute == null
@@ -506,8 +499,9 @@ fun VaultApp(
                       retainedMessages = latest
                     }
                   }
+                  val latestEmitted = emittedMessages
                   val messages = when {
-                    emittedMessages != null && (emittedMessages!!.isNotEmpty() || retainedMessages.isEmpty()) -> emittedMessages!!
+                    latestEmitted != null && (latestEmitted.isNotEmpty() || retainedMessages.isEmpty()) -> latestEmitted
                     else -> retainedMessages
                   }
                   val isLoadingMessages = !isDecoySession && emittedMessages == null && retainedMessages.isEmpty()

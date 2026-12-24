@@ -176,8 +176,9 @@ fun CalculatorLockScreen(
     if (isError) clearAll()
     val current = parseCurrent() ?: return
     val left = accumulator
-    if (left != null && pendingOp != null && !startNewEntry) {
-      val result = compute(left, current, pendingOp!!)
+    val activeOp = pendingOp
+    if (left != null && activeOp != null && !startNewEntry) {
+      val result = compute(left, current, activeOp)
       if (result == null) {
         display = "Error"
         expression = ""

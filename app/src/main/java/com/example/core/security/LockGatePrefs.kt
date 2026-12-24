@@ -31,14 +31,17 @@ data class LockGateSnapshot(
   val themePresetId: String = "obsidian_glass",
   val bubbleAccentId: String = "cyan"
 ) {
+  val isDisguiseActive: Boolean
+    get() = calculatorDisguiseEnabled || selectedDisguiseModeId != "vaultchat"
+
   val mustStartLocked: Boolean
-    get() = appLockEnabled || calculatorDisguiseEnabled || selectedDisguiseModeId != "vaultchat"
+    get() = appLockEnabled || isDisguiseActive
 }
 
 /**
  * Synchronous SharedPreferences mirror of lightweight lock, stealth, and theme flags.
- * Pre-read on the main thread before Compose setContent{} so VaultChat always fails closed
- * on cold launch and background resume with the exact matching disguise screen and theme.
+ * Cached in memory and written with commit() for critical gate keys so cold launch,
+ * activity-alias disguise switches, and background resume always fail closed on Frame 0.
  */
 object LockGatePrefs {
   private const val PREFS_NAME = "vaultchat_lock_gate"
@@ -56,10 +59,14 @@ object LockGatePrefs {
   private const val KEY_CANONICAL_VAULT_ID = "canonical_vault_id"
   private const val KEY_HAS_SEEN_WELCOME_GUIDE = "has_seen_welcome_guide"
 
+  @Volatile
+  private var cachedSnapshot: LockGateSnapshot? = null
+
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
   fun read(context: Context): LockGateSnapshot {
+    cachedSnapshot?.let { return it }
     val p = prefs(context)
     val calcFlag = p.getBoolean(KEY_CALCULATOR_DISGUISE, false)
     val rawMode = p.getString(KEY_SELECTED_DISGUISE_MODE, null)
@@ -80,50 +87,65 @@ object LockGatePrefs {
       biometricEnabled = p.getBoolean(KEY_BIOMETRIC_ENABLED, false),
       themePresetId = p.getString(KEY_THEME_PRESET_ID, null).takeUnless { it.isNullOrBlank() } ?: "obsidian_glass",
       bubbleAccentId = p.getString(KEY_BUBBLE_ACCENT_ID, null).takeUnless { it.isNullOrBlank() } ?: "cyan"
-    )
+    ).also { cachedSnapshot = it }
+  }
+
+  private fun updateCache(transform: (LockGateSnapshot) -> LockGateSnapshot) {
+    cachedSnapshot?.let { cachedSnapshot = transform(it) }
   }
 
   fun setAppLockEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean(KEY_APP_LOCK_ENABLED, enabled).apply()
+    updateCache { it.copy(appLockEnabled = enabled) }
+    prefs(context).edit().putBoolean(KEY_APP_LOCK_ENABLED, enabled).commit()
   }
 
   fun setCalculatorDisguiseEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean(KEY_CALCULATOR_DISGUISE, enabled).apply()
+    updateCache { it.copy(calculatorDisguiseEnabled = enabled) }
+    prefs(context).edit().putBoolean(KEY_CALCULATOR_DISGUISE, enabled).commit()
   }
 
   fun setSelectedDisguiseModeId(context: Context, modeId: String) {
-    prefs(context).edit().putString(KEY_SELECTED_DISGUISE_MODE, modeId).apply()
+    updateCache { it.copy(selectedDisguiseModeId = modeId) }
+    prefs(context).edit().putString(KEY_SELECTED_DISGUISE_MODE, modeId).commit()
   }
 
   fun setLockOnBackground(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean(KEY_LOCK_ON_BG, enabled).apply()
+    updateCache { it.copy(lockOnBackground = enabled) }
+    prefs(context).edit().putBoolean(KEY_LOCK_ON_BG, enabled).commit()
   }
 
   fun setShakeLockEnabled(context: Context, enabled: Boolean) {
+    updateCache { it.copy(shakeLockEnabled = enabled) }
     prefs(context).edit().putBoolean(KEY_SHAKE_LOCK_ENABLED, enabled).apply()
   }
 
   fun setShakeSensitivity(context: Context, sensitivity: ShakeSensitivity) {
+    updateCache { it.copy(shakeSensitivity = sensitivity) }
     prefs(context).edit().putString(KEY_SHAKE_SENSITIVITY, sensitivity.id).apply()
   }
 
   fun setHasVaultPin(context: Context, hasPin: Boolean) {
-    prefs(context).edit().putBoolean(KEY_HAS_VAULT_PIN, hasPin).apply()
+    updateCache { it.copy(hasVaultPin = hasPin) }
+    prefs(context).edit().putBoolean(KEY_HAS_VAULT_PIN, hasPin).commit()
   }
 
   fun setPanicWipeEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean(KEY_PANIC_WIPE_ENABLED, enabled).apply()
+    updateCache { it.copy(panicWipeEnabled = enabled) }
+    prefs(context).edit().putBoolean(KEY_PANIC_WIPE_ENABLED, enabled).commit()
   }
 
   fun setBiometricEnabled(context: Context, enabled: Boolean) {
-    prefs(context).edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).apply()
+    updateCache { it.copy(biometricEnabled = enabled) }
+    prefs(context).edit().putBoolean(KEY_BIOMETRIC_ENABLED, enabled).commit()
   }
 
   fun setThemePresetId(context: Context, presetId: String) {
+    updateCache { it.copy(themePresetId = presetId) }
     prefs(context).edit().putString(KEY_THEME_PRESET_ID, presetId).apply()
   }
 
   fun setBubbleAccentId(context: Context, accentId: String) {
+    updateCache { it.copy(bubbleAccentId = accentId) }
     prefs(context).edit().putString(KEY_BUBBLE_ACCENT_ID, accentId).apply()
   }
 
@@ -160,6 +182,19 @@ object LockGatePrefs {
     themePresetId: String,
     bubbleAccentId: String
   ) {
+    cachedSnapshot = LockGateSnapshot(
+      appLockEnabled = appLockEnabled,
+      calculatorDisguiseEnabled = calculatorDisguiseEnabled,
+      selectedDisguiseModeId = selectedDisguiseModeId,
+      lockOnBackground = lockOnBackground,
+      shakeLockEnabled = shakeLockEnabled,
+      shakeSensitivity = shakeSensitivity,
+      hasVaultPin = hasVaultPin,
+      panicWipeEnabled = panicWipeEnabled,
+      biometricEnabled = biometricEnabled,
+      themePresetId = themePresetId,
+      bubbleAccentId = bubbleAccentId
+    )
     prefs(context).edit()
       .putBoolean(KEY_APP_LOCK_ENABLED, appLockEnabled)
       .putBoolean(KEY_CALCULATOR_DISGUISE, calculatorDisguiseEnabled)
@@ -172,6 +207,6 @@ object LockGatePrefs {
       .putBoolean(KEY_BIOMETRIC_ENABLED, biometricEnabled)
       .putString(KEY_THEME_PRESET_ID, themePresetId)
       .putString(KEY_BUBBLE_ACCENT_ID, bubbleAccentId)
-      .apply()
+      .commit()
   }
 }

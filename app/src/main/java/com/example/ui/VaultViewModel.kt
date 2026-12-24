@@ -537,6 +537,30 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /**
+   * Called synchronously from MainActivity.onStart() and onNewIntent() so any disguise
+   * alias launch (Notepad, Clock, Calculator) or warm resume after timeout locks BEFORE
+   * Compose renders a single visible frame.
+   */
+  fun onAppStarted() {
+    val latestGate = LockGatePrefs.read(getApplication())
+    _lockGate.value = latestGate
+    val now = System.currentTimeMillis()
+    if (now < suppressAutoLockUntilMs) return
+    val bgAt = backgroundedAtMs
+    if (bgAt > 0L) {
+      val elapsed = now - bgAt
+      val mustRelock = latestGate.isDisguiseActive ||
+        (latestGate.appLockEnabled && latestGate.lockOnBackground && elapsed >= settings.value.autoLockTimeout.millis)
+      if (mustRelock && !_isLocked.value) {
+        backgroundedAtMs = 0L
+        lockVaultNow()
+      }
+    } else if (latestGate.isDisguiseActive && !_hasUnlockedRealSession.value && !_isLocked.value) {
+      lockVaultNow()
+    }
+  }
+
+  /**
    * Called synchronously from MainActivity.onPause() so the lock gate flips BEFORE
    * Android captures the Recents thumbnail or displays any frame on resume.
    */
@@ -546,9 +570,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     val gate = _lockGate.value
-    val shouldLockForBg = (gate.lockOnBackground || gate.calculatorDisguiseEnabled) && gate.appLockEnabled
+    val shouldLockForBg = gate.isDisguiseActive || (gate.lockOnBackground && gate.appLockEnabled)
     if (!shouldLockForBg || _isLocked.value) return
-    if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE || gate.calculatorDisguiseEnabled) {
+    if (gate.isDisguiseActive || settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
+      backgroundedAtMs = 0L
       lockVaultNow()
     } else if (backgroundedAtMs == 0L) {
       backgroundedAtMs = now
@@ -562,9 +587,10 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     val gate = _lockGate.value
-    val shouldLockForBg = (gate.lockOnBackground || gate.calculatorDisguiseEnabled) && gate.appLockEnabled
+    val shouldLockForBg = gate.isDisguiseActive || (gate.lockOnBackground && gate.appLockEnabled)
     if (shouldLockForBg && !_isLocked.value) {
-      if (settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE || gate.calculatorDisguiseEnabled) {
+      if (gate.isDisguiseActive || settings.value.autoLockTimeout == AutoLockTimeout.IMMEDIATE) {
+        backgroundedAtMs = 0L
         lockVaultNow()
       } else if (backgroundedAtMs == 0L) {
         backgroundedAtMs = now
@@ -583,13 +609,16 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     }
     transportHub.onAppResumed()
     val bgAt = backgroundedAtMs
-    if (bgAt == 0L) return
-    backgroundedAtMs = 0L
-    val gate = _lockGate.value
-    if (!gate.appLockEnabled || !(gate.lockOnBackground || gate.calculatorDisguiseEnabled) || _isLocked.value) return
-    val elapsed = System.currentTimeMillis() - bgAt
-    if (elapsed >= settings.value.autoLockTimeout.millis) {
-      lockVaultNow()
+    if (bgAt != 0L) {
+      backgroundedAtMs = 0L
+      val gate = _lockGate.value
+      val shouldLockForBg = gate.isDisguiseActive || (gate.appLockEnabled && gate.lockOnBackground)
+      if (shouldLockForBg && !_isLocked.value) {
+        val elapsed = System.currentTimeMillis() - bgAt
+        if (gate.isDisguiseActive || elapsed >= settings.value.autoLockTimeout.millis) {
+          lockVaultNow()
+        }
+      }
     }
     if (awaitingUnknownSourcesPermission) {
       val apk = pendingInstallApk
@@ -1158,6 +1187,7 @@ class VaultViewModel(application: Application) : AndroidViewModel(application) {
     val messageId = UUID.randomUUID().toString()
     val tailTs = maxOf(
       cachedMessages[key]?.lastOrNull()?.createdAt ?: 0L,
+      _liveIncomingByPeer.value[key]?.lastOrNull()?.createdAt ?: 0L,
       _optimisticTextMessages.value[key]?.lastOrNull()?.createdAt ?: 0L
     )
     // Monotonic timestamp guarantees optimistic -> Room -> Delivered never changes sort order or key
