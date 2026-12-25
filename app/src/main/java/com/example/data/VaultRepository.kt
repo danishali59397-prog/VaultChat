@@ -37,6 +37,7 @@ import com.example.data.transport.TurnServerConfig
 import com.example.data.transport.WebRtcP2pManager
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import org.json.JSONArray
 import org.json.JSONObject
 import com.example.domain.model.AppDisguiseMode
 import com.example.domain.model.AttachmentFileMeta
@@ -709,8 +710,17 @@ class VaultRepository(
     vaultDao.saveEncryptedDraft(vaultId, encrypted)
   }
 
-  suspend fun markThreadReadLocally(contactId: String) {
-    vaultDao.markConversationReadLocally(contactId.trim().uppercase())
+  suspend fun markThreadReadLocally(contactId: String) = withContext(Dispatchers.IO) {
+    val cleanId = contactId.trim().uppercase()
+    if (cleanId.isBlank()) return@withContext
+    val unread = vaultDao.getUnreadIncomingForContact(cleanId)
+    vaultDao.markConversationReadLocally(cleanId)
+    if (unread.isNotEmpty()) {
+      val readIds = unread.map { it.id }.takeLast(120)
+      dispatchScope.launch {
+        runCatching { sendEncryptedReadAck(cleanId, readIds) }
+      }
+    }
   }
 
   suspend fun sendTextMessage(
@@ -1665,12 +1675,12 @@ class VaultRepository(
       else -> false
     }
 
-    // Fast local commit: encrypt + insert directly as SEALED_LOCAL ("Encrypted") when online/P2P-ready
-    // so "Sending" clears in <100ms instead of blocking 2–3s on the Firebase RTDB network round-trip.
+    // Fast local commit: insert immediately as SENDING (clock icon) so the bubble renders at 0ms,
+    // then promote to SEALED_LOCAL (single grey tick) once RTDB upload or P2P dispatch confirms.
     val initialDeliveryState = if (initialQueued) {
       DeliveryState.QUEUED_OFFLINE.name
     } else {
-      DeliveryState.SEALED_LOCAL.name
+      DeliveryState.SENDING.name
     }
 
     val entity = MessageEntity(
@@ -1993,9 +2003,8 @@ class VaultRepository(
       .put("body", jsonPayload)
 
     // Dispatch P2P (only when DataChannel is genuinely OPEN & responsive) and Firebase RTDB relay
-    // in parallel on Dispatchers.IO so P2P never blocks on RTDB connect/timeout and vice versa.
-    val tryP2p = type != FirebaseRtdbTransport.TYPE_DELIVERY_ACK &&
-      webRtcP2pManager.isChannelResponsive(cleanPeer)
+    // in parallel on Dispatchers.IO so a slow/closed P2P link never delays RTDB delivery (and vice versa).
+    val tryP2p = webRtcP2pManager.isChannelResponsive(cleanPeer)
     val tryRelay = networkMonitor.isCurrentlyOnline()
 
     val (p2pSucceeded, relaySucceeded) = coroutineScope {
@@ -2072,21 +2081,10 @@ class VaultRepository(
       .put("messageId", ackedMessageId)
       .put("transport", effectiveTransport.name)
       .toString()
-    // Fast direct P2P ACK whenever DataChannel is genuinely OPEN & responsive (even if message raced via RTDB first)
-    if (isP2pOpen) {
-      val directJson = JSONObject()
-        .put("from", myId)
-        .put("msgId", "ack_$ackedMessageId")
-        .put("type", FirebaseRtdbTransport.TYPE_DELIVERY_ACK)
-        .put("ts", System.currentTimeMillis())
-        .put("ttlSec", 0L)
-        .put("silent", true)
-        .put("body", ackBody)
-      if (webRtcP2pManager.sendEncryptedJson(cleanPeer, directJson)) return
-    }
-    // Dispatch encrypted relay ACK asynchronously with up to 2 retries so incoming batches never stall
+    // Dispatch encrypted delivery ACK over BOTH P2P and Firebase RTDB relay in parallel on Dispatchers.IO
+    // so sender sees double-grey tick immediately regardless of which route arrives first.
     dispatchScope.launch {
-      val retryDelays = longArrayOf(0L, 400L, 1_200L)
+      val retryDelays = longArrayOf(0L, 450L, 1_400L)
       for (waitMs in retryDelays) {
         if (waitMs > 0L) delay(waitMs)
         val res = pushControlEvent(
@@ -2101,6 +2099,41 @@ class VaultRepository(
         if (waitMs == retryDelays.last()) {
           Log.w("VaultRepo", "Encrypted delivery ACK failed for $ackedMessageId -> $cleanPeer: ${res.exceptionOrNull()?.message}")
         }
+      }
+    }
+  }
+
+  private suspend fun sendEncryptedReadAck(
+    peerVcId: String,
+    readMessageIds: List<String>
+  ) {
+    val cleanPeer = peerVcId.trim().uppercase()
+    if (cleanPeer.isBlank() || readMessageIds.isEmpty()) return
+    val myId = preferences.ensureVaultIdentity().trim().uppercase()
+    if (cleanPeer == myId) return
+    val idsJson = JSONArray()
+    readMessageIds.forEach { id -> if (id.isNotBlank()) idsJson.put(id) }
+    if (idsJson.length() == 0) return
+    val lastId = readMessageIds.last()
+    val readAckBody = JSONObject()
+      .put("messageIds", idsJson)
+      .put("readAt", System.currentTimeMillis())
+      .toString()
+    val ackMsgId = "read_${lastId}"
+    val retryDelays = longArrayOf(0L, 500L, 1_600L)
+    for (waitMs in retryDelays) {
+      if (waitMs > 0L) delay(waitMs)
+      val res = pushControlEvent(
+        peerVcId = cleanPeer,
+        msgId = ackMsgId,
+        type = FirebaseRtdbTransport.TYPE_READ_ACK,
+        jsonPayload = readAckBody,
+        ttlSec = 0L,
+        silent = true
+      )
+      if (res.isSuccess) return
+      if (waitMs == retryDelays.last()) {
+        Log.w("VaultRepo", "Encrypted READ_ACK failed for $lastId -> $cleanPeer: ${res.exceptionOrNull()?.message}")
       }
     }
   }
@@ -2342,6 +2375,35 @@ class VaultRepository(
           vaultDao.markDeliveredIfOutgoing(ackMsgId, deliveredState)
           reAckAttempts.remove(ackMsgId)
         }
+      }
+      return null
+    }
+    if (normalizedType == FirebaseRtdbTransport.TYPE_READ_ACK) {
+      val readIds = mutableListOf<String>()
+      val arr = json.optJSONArray("messageIds")
+      if (arr != null) {
+        for (i in 0 until arr.length()) {
+          val id = arr.optString(i, "").trim()
+          if (id.isNotBlank()) readIds.add(id)
+        }
+      }
+      val singleId = json.optString("messageId", "").trim()
+      if (singleId.isNotBlank()) readIds.add(singleId)
+      if (readIds.isNotEmpty()) {
+        val distinctIds = readIds.distinct()
+        val updatedCount = vaultDao.markOutgoingReadByIds(cleanSenderId, distinctIds)
+        val maxAckedTs = vaultDao.getMaxCreatedAtByIds(cleanSenderId, distinctIds)
+        if (maxAckedTs != null) {
+          vaultDao.markOutgoingReadUpTo(cleanSenderId, maxAckedTs)
+        } else if (updatedCount == 0) {
+          // Handle rare race where outgoing row is still committing locally
+          delay(120L)
+          vaultDao.markOutgoingReadByIds(cleanSenderId, distinctIds)
+          vaultDao.getMaxCreatedAtByIds(cleanSenderId, distinctIds)?.let {
+            vaultDao.markOutgoingReadUpTo(cleanSenderId, it)
+          }
+        }
+        distinctIds.forEach { reAckAttempts.remove(it) }
       }
       return null
     }

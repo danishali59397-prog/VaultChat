@@ -578,7 +578,10 @@ fun VaultApp(
                   val shownPendingUploads = if (isDecoySession) emptyList() else pendingUploads
                   val shownTotalCount = if (isDecoySession) 0 else totalCount
 
-                  LaunchedEffect(contactId, shownChatMessages.size, isDecoySession, effectiveLocked) {
+                  val lastIncomingId = remember(shownChatMessages) {
+                    shownChatMessages.lastOrNull { !it.isOutgoing }?.id
+                  }
+                  LaunchedEffect(contactId, shownChatMessages.size, lastIncomingId, isDecoySession, effectiveLocked) {
                     if (!isDecoySession && !effectiveLocked) viewModel.markThreadReadLocally(contactId)
                   }
                   androidx.compose.runtime.DisposableEffect(contactId, isDecoySession, effectiveLocked) {

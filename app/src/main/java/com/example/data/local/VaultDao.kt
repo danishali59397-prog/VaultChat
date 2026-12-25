@@ -168,10 +168,22 @@ interface VaultDao {
   @Query("SELECT * FROM messages WHERE messageType = 'STICKER' AND mediaBlobName IS NOT NULL ORDER BY createdAt DESC LIMIT 24")
   fun observeCustomStickers(): Flow<List<MessageEntity>>
 
-  @Query("UPDATE messages SET isUnreadLocal = 0 WHERE contactId = :contactId AND isUnreadLocal = 1")
+  @Query("SELECT * FROM messages WHERE contactId = :contactId COLLATE NOCASE AND isOutgoing = 0 AND isUnreadLocal = 1 AND isDeleted = 0 AND messageType != 'THEME_EVENT' ORDER BY createdAt ASC")
+  suspend fun getUnreadIncomingForContact(contactId: String): List<MessageEntity>
+
+  @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = 'READ_LOCAL' WHERE contactId = :contactId COLLATE NOCASE AND isOutgoing = 1 AND isDeleted = 0 AND id IN (:ids) AND deliveryState != 'READ_LOCAL'")
+  suspend fun markOutgoingReadByIds(contactId: String, ids: List<String>): Int
+
+  @Query("SELECT MAX(createdAt) FROM messages WHERE contactId = :contactId COLLATE NOCASE AND isOutgoing = 1 AND id IN (:ids)")
+  suspend fun getMaxCreatedAtByIds(contactId: String, ids: List<String>): Long?
+
+  @Query("UPDATE messages SET isQueuedOffline = 0, deliveryState = 'READ_LOCAL' WHERE contactId = :contactId COLLATE NOCASE AND isOutgoing = 1 AND isDeleted = 0 AND createdAt <= :upToCreatedAt AND deliveryState != 'READ_LOCAL'")
+  suspend fun markOutgoingReadUpTo(contactId: String, upToCreatedAt: Long): Int
+
+  @Query("UPDATE messages SET isUnreadLocal = 0 WHERE contactId = :contactId COLLATE NOCASE AND isUnreadLocal = 1")
   suspend fun markConversationReadLocally(contactId: String)
 
-  @Query("DELETE FROM messages WHERE contactId = :contactId")
+  @Query("DELETE FROM messages WHERE contactId = :contactId COLLATE NOCASE")
   suspend fun deleteMessagesForContact(contactId: String)
 
   @Query("DELETE FROM messages WHERE expiresAt IS NOT NULL AND expiresAt <= :nowMs")

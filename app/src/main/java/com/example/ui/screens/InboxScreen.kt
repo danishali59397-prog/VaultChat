@@ -217,7 +217,7 @@ fun InboxScreen(
               border = BorderStroke(0.75.dp, badgeTint.copy(alpha = 0.42f)),
               modifier = Modifier
                 .clickable {
-                  if (!connectionState.isLive) {
+                  if (connectionState != TransportConnectionState.CONNECTED_E2EE) {
                     onRetryP2p()
                   }
                   showBackendInfoDialog = true
@@ -441,7 +441,7 @@ fun InboxScreen(
         Text(
           when (connectionState) {
             TransportConnectionState.CONNECTED_E2EE -> "P2P Direct Connected"
-            TransportConnectionState.RELAY_STANDBY -> "Relay (Offline Queue)"
+            TransportConnectionState.RELAY_STANDBY -> "Relay Online"
             TransportConnectionState.CONNECTING -> "Connecting…"
             TransportConnectionState.LOCAL_ONLY -> "Local-Only Mode"
           },

@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.emptyFlow
 enum class TransportConnectionState(val badgeLabel: String, val isLive: Boolean) {
   LOCAL_ONLY("Local-Only", false),
   CONNECTING("Connecting…", false),
-  RELAY_STANDBY("Relay (Offline Queue)", false),
+  RELAY_STANDBY("Relay Online", true),
   CONNECTED_E2EE("P2P Direct", true)
 }
 

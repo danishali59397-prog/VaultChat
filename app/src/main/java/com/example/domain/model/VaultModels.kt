@@ -64,7 +64,7 @@ enum class MessageType {
 enum class DeliveryState(val label: String) {
   QUEUED_OFFLINE("Queued"),
   SENDING("Sending…"),
-  SEALED_LOCAL("Encrypted"),
+  SEALED_LOCAL("Sent"),
   RELAYED_PURGED("Delivered"),
   P2P_DELIVERED("Delivered"),
   READ_LOCAL("Read");

@@ -133,6 +133,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -465,7 +466,7 @@ fun ChatDetailScreen(
   }
   val listState = remember(chatKey) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = 0) }
 
-  var draftField by remember(contact?.vaultId) { mutableStateOf(TextFieldValue("")) }
+  val draftFieldState = remember(contact?.vaultId) { mutableStateOf(TextFieldValue("")) }
   var draftRestored by remember(contact?.vaultId) { mutableStateOf(false) }
   var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
   var highlightedMessageId by remember { mutableStateOf<String?>(null) }
@@ -676,8 +677,8 @@ fun ChatDetailScreen(
   // Restore encrypted draft once per chat open with cursor placed cleanly at the end
   LaunchedEffect(contact?.vaultId, contact?.draftText) {
     if (!draftRestored && contact != null) {
-      if (contact.draftText.isNotEmpty() && draftField.text.isEmpty()) {
-        draftField = TextFieldValue(
+      if (contact.draftText.isNotEmpty() && draftFieldState.value.text.isEmpty()) {
+        draftFieldState.value = TextFieldValue(
           text = contact.draftText,
           selection = TextRange(contact.draftText.length)
         )
@@ -2139,19 +2140,12 @@ fun ChatDetailScreen(
             ) {
               Icon(Icons.Rounded.Add, contentDescription = "Attach media or file", tint = palette.accent, modifier = Modifier.size(22.dp))
             }
-            // Schedule encrypted message trigger
-            IconButton(
-              enabled = draftField.text.isNotBlank(),
-              onClick = { showScheduleDialog = true },
-              modifier = Modifier.testTag("chat_schedule_button")
-            ) {
-              Icon(
-                Icons.Rounded.Schedule,
-                contentDescription = "Schedule encrypted message",
-                tint = if (draftField.text.isNotBlank()) palette.accent else TextTertiary.copy(alpha = 0.5f),
-                modifier = Modifier.size(20.dp)
-              )
-            }
+            // Schedule encrypted message trigger (isolated from parent recomposition)
+            DraftScheduleButton(
+              draftFieldState = draftFieldState,
+              accentColor = palette.accent,
+              onClick = { showScheduleDialog = true }
+            )
             Spacer(modifier = Modifier.weight(1f))
             Surface(
               onClick = { viewOnceArmed = !viewOnceArmed },
@@ -2180,200 +2174,66 @@ fun ChatDetailScreen(
             }
           }
 
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(start = 10.dp, end = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.Bottom
-          ) {
-            Surface(
-              modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp, max = 148.dp),
-              shape = RoundedCornerShape(22.dp),
-              color = palette.surfaceElevated.copy(alpha = 0.85f),
-              border = BorderStroke(1.dp, palette.glassBorder)
-            ) {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 16.dp, vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart
-              ) {
-                if (draftField.text.isEmpty()) {
-                  Text(
-                    text = stringResource(R.string.chat_input_placeholder),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = TextTertiary
-                  )
-                }
-                BasicTextField(
-                  value = draftField,
-                  onValueChange = { next ->
-                    draftField = next
-                    onSaveDraft(next.text)
-                  },
-                  textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
-                  cursorBrush = SolidColor(palette.accent),
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("chat_message_input")
-                )
-              }
-            }
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            if (draftField.text.isNotBlank()) {
-              Box {
-                Box(
-                  modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .combinedClickable(
-                      onClick = {
-                        val payload = draftField.text
-                        val rId = replyTarget?.id
-                        val rText = replyTarget?.let { replyPreviewTextFor(it) }
-                        draftField = TextFieldValue("")
-                        replyTarget = null
-                        onSaveDraft("")
-                        pendingScrollToUserSend = true
-                        onSendText(payload, rId, rText, false)
-                        detectBurstStyle(payload)?.let(triggerBurst)
-                      },
-                      onLongClick = {
-                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        showSendOptionsMenu = true
-                      }
-                    )
-                    .testTag("chat_send_button"),
-                  contentAlignment = Alignment.Center
-                ) {
-                  Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.chat_send), tint = ObsidianVoid, modifier = Modifier.size(21.dp))
-                }
-                DropdownMenu(
-                  expanded = showSendOptionsMenu,
-                  onDismissRequest = { showSendOptionsMenu = false },
-                  containerColor = palette.surfaceElevated
-                ) {
-                  DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.accent) },
-                    text = { Text("Send Silently (no sound/vibe)", color = TextPrimary) },
-                    onClick = {
-                      showSendOptionsMenu = false
-                      val payload = draftField.text
-                      val rId = replyTarget?.id
-                      val rText = replyTarget?.let { replyPreviewTextFor(it) }
-                      draftField = TextFieldValue("")
-                      replyTarget = null
-                      onSaveDraft("")
-                      pendingScrollToUserSend = true
-                      onSendText(payload, rId, rText, true)
-                    },
-                    modifier = Modifier.testTag("send_silently_option")
-                  )
-                  DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = VaultAmber) },
-                    text = { Text("Schedule Message", color = TextPrimary) },
-                    onClick = {
-                      showSendOptionsMenu = false
-                      showScheduleDialog = true
-                    },
-                    modifier = Modifier.testTag("send_schedule_option")
-                  )
-                }
-              }
-            } else {
-              Box(contentAlignment = Alignment.Center) {
-                if (pendingMicDragHint || (isRecordingVoice && !isVoiceLocked)) {
-                  Surface(
-                    shape = CircleShape,
-                    color = palette.surfaceElevated,
-                    border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                      .offset { IntOffset(0, (-58).dp.roundToPx() + micLockOffsetY.value.roundToInt().coerceAtLeast(-20)) }
-                  ) {
-                    Icon(
-                      imageVector = if (isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.KeyboardArrowUp,
-                      contentDescription = "Slide up to lock recording",
-                      tint = palette.accent,
-                      modifier = Modifier.padding(6.dp).size(16.dp)
-                    )
+          DraftInputAndActionRow(
+            draftFieldState = draftFieldState,
+            palette = palette,
+            isRecordingVoice = isRecordingVoice,
+            isVoiceLocked = isVoiceLocked,
+            pendingMicDragHint = pendingMicDragHint,
+            onPendingMicDragHintChange = { pendingMicDragHint = it },
+            micLockOffsetY = micLockOffsetY,
+            lockSlideThresholdPx = lockSlideThresholdPx,
+            showSendOptionsMenu = showSendOptionsMenu,
+            onShowSendOptionsMenuChange = { showSendOptionsMenu = it },
+            onSaveDraft = onSaveDraft,
+            onSendNow = { payload, isSilent ->
+              val rId = replyTarget?.id
+              val rText = replyTarget?.let { replyPreviewTextFor(it) }
+              replyTarget = null
+              onSaveDraft("")
+              pendingScrollToUserSend = true
+              onSendText(payload, rId, rText, isSilent)
+              if (!isSilent) detectBurstStyle(payload)?.let(triggerBurst)
+            },
+            onOpenScheduleDialog = { showScheduleDialog = true },
+            onMicClick = {
+              runCatching {
+                if (isRecordingVoice) {
+                  val once = viewOnceArmed
+                  viewOnceArmed = false
+                  onStopVoiceForPreview(once)
+                } else {
+                  val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                  if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
+                    onSuppressAutoLock()
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                   }
                 }
-                Surface(
-                  onClick = {
-                    runCatching {
-                      if (isRecordingVoice) {
-                        val once = viewOnceArmed
-                        viewOnceArmed = false
-                        onStopVoiceForPreview(once)
-                      } else {
-                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                        if (hasMic) onToggleVoiceRecord(viewOnceArmed) else {
-                          onSuppressAutoLock()
-                          micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                      }
-                    }.onFailure {
-                      onShowToast("Microphone unavailable")
-                    }
-                  },
-                  shape = CircleShape,
-                  color = if (isRecordingVoice) VaultCrimson else palette.surfaceElevated,
-                  border = BorderStroke(1.dp, if (isRecordingVoice) VaultCrimson else palette.accent.copy(alpha = 0.45f)),
-                  modifier = Modifier
-                    .size(48.dp)
-                    .pointerInput(isRecordingVoice, isVoiceLocked) {
-                      detectVerticalDragGestures(
-                        onDragStart = { pendingMicDragHint = true },
-                        onDragEnd = {
-                          pendingMicDragHint = false
-                          scope.launch { micLockOffsetY.animateTo(0f, spring()) }
-                        },
-                        onDragCancel = {
-                          pendingMicDragHint = false
-                          scope.launch { micLockOffsetY.animateTo(0f, spring()) }
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                          val next = (micLockOffsetY.value + dragAmount).coerceIn(-lockSlideThresholdPx * 1.4f, 0f)
-                          if (next < 0f) change.consume()
-                          scope.launch { micLockOffsetY.snapTo(next) }
-                          if (next <= -lockSlideThresholdPx && !isVoiceLocked) {
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            if (isRecordingVoice) {
-                              onLockVoiceRecord()
-                            } else {
-                              val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                              if (hasMic) {
-                                onToggleVoiceRecord(viewOnceArmed)
-                                onLockVoiceRecord()
-                              } else {
-                                onSuppressAutoLock()
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                              }
-                            }
-                            pendingMicDragHint = false
-                          }
-                        }
-                      )
-                    }
-                    .testTag("chat_voice_button")
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                      imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                      contentDescription = if (isRecordingVoice) stringResource(R.string.chat_stop_voice) else stringResource(R.string.chat_record_voice),
-                      tint = if (isRecordingVoice) ObsidianVoid else palette.accent,
-                      modifier = Modifier.size(21.dp)
-                    )
-                  }
+              }.onFailure {
+                onShowToast("Microphone unavailable")
+              }
+            },
+            onMicLockTriggered = {
+              view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              if (isRecordingVoice) {
+                onLockVoiceRecord()
+              } else {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (hasMic) {
+                  onToggleVoiceRecord(viewOnceArmed)
+                  onLockVoiceRecord()
+                } else {
+                  onSuppressAutoLock()
+                  micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
               }
+              pendingMicDragHint = false
+            },
+            onSendLongClick = {
+              view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+              showSendOptionsMenu = true
             }
-          }
+          )
         }
       }
     }
@@ -2793,10 +2653,10 @@ fun ChatDetailScreen(
           options.forEach { (label, delayMs) ->
             Surface(
               onClick = {
-                val payload = draftField.text
+                val payload = draftFieldState.value.text
                 val rId = replyTarget?.id
                 val rText = replyTarget?.let { replyPreviewTextFor(it) }
-                draftField = TextFieldValue("")
+                draftFieldState.value = TextFieldValue("")
                 replyTarget = null
                 showScheduleDialog = false
                 onSaveDraft("")
@@ -2821,7 +2681,7 @@ fun ChatDetailScreen(
           }
           Surface(
             onClick = {
-              val payload = draftField.text
+              val payload = draftFieldState.value.text
               val rId = replyTarget?.id
               val rText = replyTarget?.let { replyPreviewTextFor(it) }
               val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, 10) }
@@ -2837,7 +2697,7 @@ fun ChatDetailScreen(
                         set(Calendar.MILLISECOND, 0)
                       }.timeInMillis
                       val targetMs = chosen.coerceAtLeast(System.currentTimeMillis() + 15_000L)
-                      draftField = TextFieldValue("")
+                      draftFieldState.value = TextFieldValue("")
                       replyTarget = null
                       onSaveDraft("")
                       onScheduleText(payload, targetMs, rId, rText)
@@ -3924,38 +3784,33 @@ private fun MessageBubble(
             }
           }
           if (message.isOutgoing && !message.isScheduledPending) {
-            AnimatedContent(
-              targetState = message.deliveryState,
-              transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(100))) using null },
-              label = "delivery_state_morph"
-            ) { state ->
-              val (icon, tint, caption) = when {
-                message.isQueuedOffline || state == DeliveryState.QUEUED_OFFLINE -> Triple(Icons.Rounded.Schedule, VaultAmber, "Queued")
-                state == DeliveryState.SENDING -> Triple(Icons.Rounded.Schedule, TextTertiary, "Sending")
-                state == DeliveryState.SEALED_LOCAL -> Triple(Icons.Rounded.Done, TextSecondary, "Encrypted")
-                state == DeliveryState.P2P_DELIVERED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
-                state == DeliveryState.RELAYED_PURGED -> Triple(Icons.Rounded.DoneAll, VaultEmerald.copy(alpha = 0.9f), "Delivered")
-                else -> Triple(Icons.Rounded.DoneAll, palette.accent, "Read")
-              }
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-              ) {
-                Icon(
-                  imageVector = icon,
-                  contentDescription = caption,
-                  tint = tint,
-                  modifier = Modifier.size(13.dp)
-                )
-                Text(
-                  text = caption,
-                  style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                  color = tint,
-                  maxLines = 1,
-                  softWrap = false
-                )
-              }
+            val state = message.deliveryState
+            val icon = when {
+              message.isQueuedOffline || state == DeliveryState.QUEUED_OFFLINE -> Icons.Rounded.Schedule
+              state == DeliveryState.SENDING -> Icons.Rounded.Schedule
+              state == DeliveryState.SEALED_LOCAL -> Icons.Rounded.Done
+              else -> Icons.Rounded.DoneAll
             }
+            val tint = when {
+              message.isQueuedOffline || state == DeliveryState.QUEUED_OFFLINE -> VaultAmber
+              state == DeliveryState.SENDING -> TextTertiary
+              state == DeliveryState.READ_LOCAL -> ReadTickBlue
+              else -> GreyTickColor
+            }
+            val description = when {
+              message.isQueuedOffline || state == DeliveryState.QUEUED_OFFLINE -> "Queued"
+              state == DeliveryState.SENDING -> "Sending"
+              state == DeliveryState.SEALED_LOCAL -> "Sent"
+              state == DeliveryState.P2P_DELIVERED || state == DeliveryState.RELAYED_PURGED -> "Delivered"
+              else -> "Read"
+            }
+            val iconSize = if (icon == Icons.Rounded.Schedule) 13.dp else 15.dp
+            Icon(
+              imageVector = icon,
+              contentDescription = description,
+              tint = tint,
+              modifier = Modifier.size(iconSize)
+            )
           }
         }
       }
@@ -4434,6 +4289,205 @@ private fun FullScreenMediaViewerDialog(
             tint = Color.White,
             modifier = Modifier.size(26.dp)
           )
+        }
+      }
+    }
+  }
+}
+
+private val GreyTickColor = Color(0xFF9AA3B2)
+private val ReadTickBlue = Color(0xFF34B7F1)
+
+@Composable
+private fun DraftScheduleButton(
+  draftFieldState: MutableState<TextFieldValue>,
+  accentColor: Color,
+  onClick: () -> Unit
+) {
+  val hasText = draftFieldState.value.text.isNotBlank()
+  IconButton(
+    enabled = hasText,
+    onClick = onClick,
+    modifier = Modifier.testTag("chat_schedule_button")
+  ) {
+    Icon(
+      Icons.Rounded.Schedule,
+      contentDescription = "Schedule encrypted message",
+      tint = if (hasText) accentColor else TextTertiary.copy(alpha = 0.5f),
+      modifier = Modifier.size(20.dp)
+    )
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DraftInputAndActionRow(
+  draftFieldState: MutableState<TextFieldValue>,
+  palette: com.example.ui.theme.VaultPalette,
+  isRecordingVoice: Boolean,
+  isVoiceLocked: Boolean,
+  pendingMicDragHint: Boolean,
+  onPendingMicDragHintChange: (Boolean) -> Unit,
+  micLockOffsetY: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+  lockSlideThresholdPx: Float,
+  showSendOptionsMenu: Boolean,
+  onShowSendOptionsMenuChange: (Boolean) -> Unit,
+  onSaveDraft: (String) -> Unit,
+  onSendNow: (String, Boolean) -> Unit,
+  onOpenScheduleDialog: () -> Unit,
+  onMicClick: () -> Unit,
+  onMicLockTriggered: () -> Unit,
+  onSendLongClick: () -> Unit
+) {
+  val scope = rememberCoroutineScope()
+  val draftField = draftFieldState.value
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(start = 10.dp, end = 8.dp, bottom = 8.dp),
+    verticalAlignment = Alignment.Bottom
+  ) {
+    Surface(
+      modifier = Modifier
+        .weight(1f)
+        .heightIn(min = 48.dp, max = 148.dp),
+      shape = RoundedCornerShape(22.dp),
+      color = palette.surfaceElevated.copy(alpha = 0.85f),
+      border = BorderStroke(1.dp, palette.glassBorder)
+    ) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp, vertical = 12.dp),
+        contentAlignment = Alignment.CenterStart
+      ) {
+        if (draftField.text.isEmpty()) {
+          Text(
+            text = stringResource(R.string.chat_input_placeholder),
+            style = MaterialTheme.typography.bodyLarge,
+            color = TextTertiary
+          )
+        }
+        BasicTextField(
+          value = draftField,
+          onValueChange = { next ->
+            draftFieldState.value = next
+            onSaveDraft(next.text)
+          },
+          textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextPrimary),
+          cursorBrush = SolidColor(palette.accent),
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chat_message_input")
+        )
+      }
+    }
+
+    Spacer(modifier = Modifier.width(6.dp))
+
+    if (draftField.text.isNotBlank()) {
+      Box {
+        Box(
+          modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(palette.accent)
+            .combinedClickable(
+              onClick = {
+                val payload = draftFieldState.value.text
+                draftFieldState.value = TextFieldValue("")
+                onSendNow(payload, false)
+              },
+              onLongClick = onSendLongClick
+            )
+            .testTag("chat_send_button"),
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.chat_send), tint = ObsidianVoid, modifier = Modifier.size(21.dp))
+        }
+        DropdownMenu(
+          expanded = showSendOptionsMenu,
+          onDismissRequest = { onShowSendOptionsMenuChange(false) },
+          containerColor = palette.surfaceElevated
+        ) {
+          DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Rounded.NotificationsOff, contentDescription = null, tint = palette.accent) },
+            text = { Text("Send Silently (no sound/vibe)", color = TextPrimary) },
+            onClick = {
+              onShowSendOptionsMenuChange(false)
+              val payload = draftFieldState.value.text
+              draftFieldState.value = TextFieldValue("")
+              onSendNow(payload, true)
+            },
+            modifier = Modifier.testTag("send_silently_option")
+          )
+          DropdownMenuItem(
+            leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, tint = VaultAmber) },
+            text = { Text("Schedule Message", color = TextPrimary) },
+            onClick = {
+              onShowSendOptionsMenuChange(false)
+              onOpenScheduleDialog()
+            },
+            modifier = Modifier.testTag("send_schedule_option")
+          )
+        }
+      }
+    } else {
+      Box(contentAlignment = Alignment.Center) {
+        if (pendingMicDragHint || (isRecordingVoice && !isVoiceLocked)) {
+          Surface(
+            shape = CircleShape,
+            color = palette.surfaceElevated,
+            border = BorderStroke(0.75.dp, palette.accent.copy(alpha = 0.55f)),
+            modifier = Modifier
+              .offset { IntOffset(0, (-58).dp.roundToPx() + micLockOffsetY.value.roundToInt().coerceAtLeast(-20)) }
+          ) {
+            Icon(
+              imageVector = if (isVoiceLocked) Icons.Rounded.Lock else Icons.Rounded.KeyboardArrowUp,
+              contentDescription = "Slide up to lock recording",
+              tint = palette.accent,
+              modifier = Modifier.padding(6.dp).size(16.dp)
+            )
+          }
+        }
+        Surface(
+          onClick = onMicClick,
+          shape = CircleShape,
+          color = if (isRecordingVoice) VaultCrimson else palette.surfaceElevated,
+          border = BorderStroke(1.dp, if (isRecordingVoice) VaultCrimson else palette.accent.copy(alpha = 0.45f)),
+          modifier = Modifier
+            .size(48.dp)
+            .pointerInput(isRecordingVoice, isVoiceLocked) {
+              detectVerticalDragGestures(
+                onDragStart = { onPendingMicDragHintChange(true) },
+                onDragEnd = {
+                  onPendingMicDragHintChange(false)
+                  scope.launch { micLockOffsetY.animateTo(0f, spring()) }
+                },
+                onDragCancel = {
+                  onPendingMicDragHintChange(false)
+                  scope.launch { micLockOffsetY.animateTo(0f, spring()) }
+                },
+                onVerticalDrag = { change, dragAmount ->
+                  val next = (micLockOffsetY.value + dragAmount).coerceIn(-lockSlideThresholdPx * 1.4f, 0f)
+                  if (next < 0f) change.consume()
+                  scope.launch { micLockOffsetY.snapTo(next) }
+                  if (next <= -lockSlideThresholdPx && !isVoiceLocked) {
+                    onMicLockTriggered()
+                  }
+                }
+              )
+            }
+            .testTag("chat_voice_button")
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+              contentDescription = if (isRecordingVoice) stringResource(R.string.chat_stop_voice) else stringResource(R.string.chat_record_voice),
+              tint = if (isRecordingVoice) ObsidianVoid else palette.accent,
+              modifier = Modifier.size(21.dp)
+            )
+          }
         }
       }
     }
